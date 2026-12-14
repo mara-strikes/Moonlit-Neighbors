@@ -1,14 +1,14 @@
 using System;
-using Hysteria.Common.Config;
-using Hysteria.Common.Features;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.Ledger;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.NPCs
+namespace MoonlitNeighbors.Common.NPCs
 {
 	// Morale and fleeing. Context decides everything:
 	// - Bosses, event enemies, ambient grind, segments, critters, and
@@ -91,13 +91,13 @@ namespace Hysteria.Common.NPCs
 		// is snuck back in.
 		public static float FleeChanceMultiplier()
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			float level = config.Level switch
 			{
-				HysteriaLevel.Calm => 0f,
-				HysteriaLevel.Stirring => 0.7f,
-				HysteriaLevel.Frenzy => 1.0f,
-				HysteriaLevel.Hysteria => 1.4f,
+				MoonlitNeighborsLevel.Calm => 0f,
+				MoonlitNeighborsLevel.Stirring => 0.7f,
+				MoonlitNeighborsLevel.Frenzy => 1.0f,
+				MoonlitNeighborsLevel.Hysteria => 1.4f,
 				_ => 0.7f
 			};
 			float era = !Main.hardMode ? 0.5f
@@ -271,7 +271,7 @@ namespace Hysteria.Common.NPCs
 			Player p = attacker >= 0 && attacker < Main.maxPlayers
 				? Main.player[attacker] : null;
 			lastAttackerKey = p != null
-				? p.GetModPlayer<HysteriaPlayer>().PlayerKey : "";
+				? p.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey : "";
 		}
 
 		public override void OnKill(NPC npc)
@@ -449,7 +449,7 @@ namespace Hysteria.Common.NPCs
 				(int)Main.GameUpdateCount - lastAttackerTick < 60 * 10)
 			{
 				Player p = Main.player[lastAttacker];
-				if (p != null && p.active && !p.dead && p.GetModPlayer<HysteriaPlayer>().PlayerKey == lastAttackerKey)
+				if (p != null && p.active && !p.dead && p.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey == lastAttackerKey)
 					return p.Center;
 			}
 			int target = npc.target;

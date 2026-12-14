@@ -1,12 +1,12 @@
 using System.ComponentModel;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Ledger;
 using Terraria;
 using Terraria.ModLoader.Config;
 
-namespace Hysteria.Common.Config
+namespace MoonlitNeighbors.Common.Config
 {
 	// Personal settings. These only affect you.
-	public class HysteriaClientConfig : ModConfig
+	public class MoonlitNeighborsClientConfig : ModConfig
 	{
 		public override ConfigScope Mode => ConfigScope.ClientSide;
 
@@ -26,7 +26,7 @@ namespace Hysteria.Common.Config
 		public override void OnChanged()
 		{
 			if (Main.LocalPlayer != null && Main.LocalPlayer.active)
-				Main.LocalPlayer.GetModPlayer<HysteriaPlayer>()
+				Main.LocalPlayer.GetModPlayer<MoonlitNeighborsPlayer>()
 					.ApplyPersonalPressure(PersonalPressure);
 		}
 	}

@@ -1,14 +1,14 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Config;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.Ambient
+namespace MoonlitNeighbors.Common.Ambient
 {
 	// Critters as a warning language, not a simulation.
 	//
@@ -107,9 +107,9 @@ namespace Hysteria.Common.Ambient
 		// lifetime and its fields are read live, so toggles
 		// still apply the tick they change. Null (too early)
 		// is never cached.
-		private static HysteriaServerConfig _cachedConfig;
-		private static HysteriaServerConfig Config =>
-			_cachedConfig ??= ModContent.GetInstance<HysteriaServerConfig>();
+		private static MoonlitNeighborsServerConfig _cachedConfig;
+		private static MoonlitNeighborsServerConfig Config =>
+			_cachedConfig ??= ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 
 		private static bool TrySpendBudget()
 		{
@@ -134,7 +134,7 @@ namespace Hysteria.Common.Ambient
 			// in-flight freeze stops instead of playing out. The
 			// threat may be real (boss, blood moon); on Calm the
 			// critters just do not perform it.
-			if (config.Level == HysteriaLevel.Calm)
+			if (config.Level == MoonlitNeighborsLevel.Calm)
 			{
 				_freezeTicks = 0;
 				return;

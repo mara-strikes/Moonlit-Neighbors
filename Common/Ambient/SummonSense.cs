@@ -1,11 +1,11 @@
 using System;
-using Hysteria.Common.Config;
+using MoonlitNeighbors.Common.Config;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.Ambient
+namespace MoonlitNeighbors.Common.Ambient
 {
 	// Summon sense: minions that act like they are on your side.
 	//
@@ -43,9 +43,9 @@ namespace Hysteria.Common.Ambient
 		private const float BiasCap = 1.1f;            // px/tick, under cruise
 		private const float ReturnCap = 0.7f;
 
-		private static HysteriaServerConfig _cachedConfig;
-		private static HysteriaServerConfig Config =>
-			_cachedConfig ??= ModContent.GetInstance<HysteriaServerConfig>();
+		private static MoonlitNeighborsServerConfig _cachedConfig;
+		private static MoonlitNeighborsServerConfig Config =>
+			_cachedConfig ??= ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 
 		public override void PostAI(Projectile proj)
 		{

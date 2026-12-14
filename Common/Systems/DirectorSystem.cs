@@ -4,9 +4,9 @@ using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
-using Hysteria.Common.Config;
+using MoonlitNeighbors.Common.Config;
 
-namespace Hysteria.Common.Systems
+namespace MoonlitNeighbors.Common.Systems
 {
 	// The director paces pressure over nights. It does not spawn anything
 	// itself; it decides whether tonight is a probe night, a rest night,
@@ -31,8 +31,8 @@ namespace Hysteria.Common.Systems
 		private int broadcastTimer;
 		private static float lastBroadcastAttention;
 
-		public static HysteriaServerConfig ServerConfig =>
-			ModContent.GetInstance<HysteriaServerConfig>();
+		public static MoonlitNeighborsServerConfig ServerConfig =>
+			ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 
 		// Reset in ClearWorld, not OnWorldLoad: LoadWorldData runs
 		// before OnWorldLoad, so zeroing there wipes saved state.
@@ -197,7 +197,7 @@ namespace Hysteria.Common.Systems
 				BroadcastState();
 				return;
 			}
-			if (!ServerConfig.ProbesEnabled || ServerConfig.Level == HysteriaLevel.Calm)
+			if (!ServerConfig.ProbesEnabled || ServerConfig.Level == MoonlitNeighborsLevel.Calm)
 			{
 				BroadcastState();
 				return;
@@ -226,7 +226,7 @@ namespace Hysteria.Common.Systems
 
 			// Rest nights are guaranteed: never probe two nights running,
 			// and higher levels only shorten the gap, never remove it.
-			int minGap = ServerConfig.Level == HysteriaLevel.Hysteria ? 2 : 3;
+			int minGap = ServerConfig.Level == MoonlitNeighborsLevel.Hysteria ? 2 : 3;
 			if (NightCount - LastProbeNight < minGap)
 			{
 				BroadcastState();
@@ -245,8 +245,8 @@ namespace Hysteria.Common.Systems
 			// raid 16 (RaidSystem). Scouts precede raids.
 			float threshold = ServerConfig.Level switch
 			{
-				HysteriaLevel.Frenzy => 7f,
-				HysteriaLevel.Hysteria => 5f,
+				MoonlitNeighborsLevel.Frenzy => 7f,
+				MoonlitNeighborsLevel.Hysteria => 5f,
 				_ => 10f // Stirring
 			};
 
@@ -259,7 +259,7 @@ namespace Hysteria.Common.Systems
 		{
 			return !Main.dayTime
 				&& ServerConfig.ProbesEnabled
-				&& ServerConfig.Level != HysteriaLevel.Calm
+				&& ServerConfig.Level != MoonlitNeighborsLevel.Calm
 				&& !Main.bloodMoon && !Main.eclipse
 				&& Main.invasionType == InvasionID.None
 				&& !Ledger.RaidSystem.IsRaidActive
@@ -322,7 +322,7 @@ namespace Hysteria.Common.Systems
 			lastBroadcastAttention = Attention;
 			if (Main.netMode != NetmodeID.Server || Main.gameMenu)
 				return; // load-time: packet not registered yet
-			ModPacket packet = ModContent.GetInstance<global::Hysteria.Hysteria>().GetPacket();
+			ModPacket packet = ModContent.GetInstance<global::MoonlitNeighbors.MoonlitNeighbors>().GetPacket();
 			packet.Write(SyncPacketId);
 			WriteState(packet);
 			packet.Send(-1, -1);

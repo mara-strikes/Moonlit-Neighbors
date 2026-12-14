@@ -1,9 +1,9 @@
 using System;
-using Hysteria.Common.Ambient;
-using Hysteria.Common.Config;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Ambient;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Ledger;
 using Microsoft.Xna.Framework;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Systems;
 using Terraria;
 using Terraria.Chat;
 using Terraria.ID;
@@ -11,7 +11,7 @@ using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 
-namespace Hysteria.Common.Features
+namespace MoonlitNeighbors.Common.Features
 {
 	// Hollow Hours: the rare night the world feels wrong. Temporal-storm
 	// energy, anti-masochism rules: forecast a minute ahead by flicker
@@ -60,8 +60,8 @@ namespace Hysteria.Common.Features
 			// forecast to false every tick.
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			bool enabled = config != null && config.Level != HysteriaLevel.Calm
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool enabled = config != null && config.Level != MoonlitNeighborsLevel.Calm
 				&& Presets.Current.HollowHoursEnabled;
 
 			// The kill switch works mid-night (#49): Active
@@ -131,7 +131,7 @@ namespace Hysteria.Common.Features
 			ThreatCache.SetExternalThreat(RaidSystem.TownAnchor(), 1f, 900);
 		}
 
-		private bool DecideTonight(HysteriaServerConfig config)
+		private bool DecideTonight(MoonlitNeighborsServerConfig config)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return false;
@@ -144,8 +144,8 @@ namespace Hysteria.Common.Features
 				return false;
 
 			float chance = config.Level switch {
-				HysteriaLevel.Frenzy => 0.10f,
-				HysteriaLevel.Hysteria => 0.14f,
+				MoonlitNeighborsLevel.Frenzy => 0.10f,
+				MoonlitNeighborsLevel.Hysteria => 0.14f,
 				_ => 0.07f
 			};
 			// A loud world gets stranger nights. Capped, still rare.
@@ -212,7 +212,7 @@ namespace Hysteria.Common.Features
 		{
 			if (Main.netMode != NetmodeID.Server || Main.gameMenu)
 				return; // load-time: packet not registered yet
-			ModPacket packet = ModContent.GetInstance<global::Hysteria.Hysteria>().GetPacket();
+			ModPacket packet = ModContent.GetInstance<global::MoonlitNeighbors.MoonlitNeighbors>().GetPacket();
 			packet.Write(SyncPacketId);
 			packet.Write(Active);
 			packet.Write(ForecastTonight);
@@ -300,12 +300,12 @@ namespace Hysteria.Common.Features
 			if (player == null || !player.active)
 				return;
 
-			var serverConfig = ModContent.GetInstance<HysteriaServerConfig>();
+			var serverConfig = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			// Client copy of the server config is synced, so the
 			// kill switch gates local feel too (#49) instead of
 			// flickering on until the next broadcast lands.
 			bool enabled = serverConfig == null ||
-				(serverConfig.Level != HysteriaLevel.Calm &&
+				(serverConfig.Level != MoonlitNeighborsLevel.Calm &&
 				 Presets.Current.HollowHoursEnabled);
 			if (HollowHoursSystem.ForecastTonight && enabled && Main.dayTime && Main.time > 46000 &&
 				(serverConfig == null || serverConfig.ForecastEnabled))

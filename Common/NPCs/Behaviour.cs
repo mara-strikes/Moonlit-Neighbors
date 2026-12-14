@@ -1,15 +1,15 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Config;
-using Hysteria.Common.Features;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.Ledger;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.NPCs
+namespace MoonlitNeighbors.Common.NPCs
 {
 	// How much brain this enemy is allowed to have. Appropriateness is
 	// the whole point: a slime that kites you is wrong, a caster that
@@ -182,8 +182,8 @@ namespace Hysteria.Common.NPCs
 		// side gives up and drifts off after a while.
 		private static void AmbientSkirmishes()
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config == null || config.Level == HysteriaLevel.Calm)
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			if (TraitClassifier.EventActive())
 				return;
@@ -284,10 +284,10 @@ namespace Hysteria.Common.NPCs
 		// and truce players are skipped, same as everywhere else.
 		private static void FarApartPressure()
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config == null || config.Level == HysteriaLevel.Calm)
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm)
 				return;
-			if (Main.dayTime && config.Level == HysteriaLevel.Stirring)
+			if (Main.dayTime && config.Level == MoonlitNeighborsLevel.Stirring)
 				return; // daytime stirring stays gentle
 			// Never stack on an event night: that player already
 			// has a problem with a health bar. A boss only exempts
@@ -315,7 +315,7 @@ namespace Hysteria.Common.NPCs
 					continue; // near town: the raid already covers them
 				if (MoraleSystem.IsPlayerIdle(i))
 					continue;
-				var hp = p.GetModPlayer<HysteriaPlayer>();
+				var hp = p.GetModPlayer<MoonlitNeighborsPlayer>();
 				if (hp.TargetWeight < 0.3f)
 					continue; // low-pressure player asked for quiet
 				if (BossThreatens(i, p.Center))
@@ -564,7 +564,7 @@ namespace Hysteria.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient || weapon == null)
 				return;
-			string key = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			string key = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			if (perceivedPlayer != player.whoAmI || perceivedKey != key)
 			{
 				perceivedPlayer = player.whoAmI;
@@ -583,7 +583,7 @@ namespace Hysteria.Common.NPCs
 		private float PerceptionRangeFor(NPC npc, Player target,
 			EnemyTraits traits)
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config != null && config.MutualDarknessEnabled)
 				return Math.Min(1200f, Affinities.PerceptionRange(
 					npc, target, Affinities.ProfileFor(npc, traits)));
@@ -598,7 +598,7 @@ namespace Hysteria.Common.NPCs
 		{
 			if (tier < Intelligence.Cunning)
 				return;
-			string key = target.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			string key = target.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			if (perceivedPlayer != target.whoAmI || perceivedKey != key)
 			{
 				perceivedPlayer = target.whoAmI;
@@ -662,8 +662,8 @@ namespace Hysteria.Common.NPCs
 			// idle/truce gates, exactly as in PostAI; Calm has
 			// no exemptions. Gated hits are not recorded either,
 			// so lifting Calm does not resurrect a stale attacker.
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config != null && config.Level == HysteriaLevel.Calm)
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config != null && config.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			Player p = attacker >= 0 && attacker < Main.maxPlayers
 				? Main.player[attacker]
@@ -678,12 +678,12 @@ namespace Hysteria.Common.NPCs
 				ThreatLedger ledger = ThreatLedger.Instance;
 				if (ledger != null &&
 					ledger.Of(ModCallApi.FactionFor(npc))
-						.IsAtTruce(p.GetModPlayer<HysteriaPlayer>().PlayerKey))
+						.IsAtTruce(p.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
 					return;
 			}
 			lastAttacker = attacker;
 			lastAttackerTick = (int)Main.GameUpdateCount;
-			lastAttackerKey = p.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			lastAttackerKey = p.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			EnsureTier(npc);
 			int now = (int)Main.GameUpdateCount;
 			if (now < repositionCooldownUntilTick || Panic != PanicMode.None)
@@ -740,8 +740,8 @@ namespace Hysteria.Common.NPCs
 			if (!wasLeader)
 				return;
 
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config != null && config.Level == HysteriaLevel.Calm)
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config != null && config.Level == MoonlitNeighborsLevel.Calm)
 				return;
 
 			Faction faction = npc.GetGlobalNPC<RaidNPC>().IsRaid
@@ -781,7 +781,7 @@ namespace Hysteria.Common.NPCs
 					Player tp = Main.player[other.target];
 					if (tp != null && tp.active &&
 						ledger.Of(faction).IsAtTruce(
-							tp.GetModPlayer<HysteriaPlayer>().PlayerKey))
+							tp.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
 						continue;
 				}
 
@@ -814,8 +814,8 @@ namespace Hysteria.Common.NPCs
 			// Calm stops in-flight panic steering too, not just
 			// new tactics: the panic timer runs out on its own,
 			// but nothing steers while Calm is set.
-			var serverConfig = ModContent.GetInstance<HysteriaServerConfig>();
-			if (serverConfig != null && serverConfig.Level == HysteriaLevel.Calm)
+			var serverConfig = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (serverConfig != null && serverConfig.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			EnsureTier(npc);
 			if (tier == Intelligence.Dumb && Panic == PanicMode.None)
@@ -830,7 +830,7 @@ namespace Hysteria.Common.NPCs
 			// Personal pressure is real ambiently too: a low-pressure
 			// player does not get stalked/adapted against.
 			if (!npc.GetGlobalNPC<RaidNPC>().IsRaid &&
-				target.GetModPlayer<HysteriaPlayer>().TargetWeight < 0.3f)
+				target.GetModPlayer<MoonlitNeighborsPlayer>().TargetWeight < 0.3f)
 				return;
 
 			EnemyTraits traits = TraitClassifier.Classify(npc);
@@ -904,7 +904,7 @@ namespace Hysteria.Common.NPCs
 				: ModCallApi.FactionFor(npc);
 			if (ledger != null && !npc.GetGlobalNPC<RaidNPC>().IsRaid &&
 				ledger.Of(faction).IsAtTruce(
-				target.GetModPlayer<HysteriaPlayer>().PlayerKey))
+				target.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
 				return;
 
 			// Leader discipline: fall into line. Cohesion toward a
@@ -937,11 +937,11 @@ namespace Hysteria.Common.NPCs
 					if (leaderTarget != null && leaderTarget.active &&
 						!leaderTarget.dead && canPerceiveLeaderTarget &&
 						(isRaid || !MoraleSystem.IsPlayerIdle(leader.target)) &&
-						(isRaid || leaderTarget.GetModPlayer<HysteriaPlayer>()
+						(isRaid || leaderTarget.GetModPlayer<MoonlitNeighborsPlayer>()
 							.TargetWeight >= 0.3f) &&
 						(isRaid || ledger == null ||
 						 !ledger.Of(faction).IsAtTruce(
-							leaderTarget.GetModPlayer<HysteriaPlayer>().PlayerKey)))
+							leaderTarget.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey)))
 						npc.target = leader.target;
 				}
 				float leaderDist = Vector2.Distance(npc.Center, leader.Center);
@@ -1015,7 +1015,7 @@ namespace Hysteria.Common.NPCs
 			int now = (int)Main.GameUpdateCount;
 			bool knowsTarget = perceivedPlayer == target.whoAmI &&
 				perceivedKey ==
-					target.GetModPlayer<HysteriaPlayer>().PlayerKey;
+					target.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			DamageClass weapon = knowsTarget &&
 				now - weaponSeenTick < 60 * 20
 				? perceivedWeapon
@@ -1173,7 +1173,7 @@ namespace Hysteria.Common.NPCs
 			{
 				Player attacker = Main.player[lastAttacker];
 				if (attacker != null && attacker.active && !attacker.dead &&
-					attacker.GetModPlayer<HysteriaPlayer>().PlayerKey ==
+					attacker.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey ==
 					lastAttackerKey &&
 					Vector2.Distance(npc.Center, attacker.Center) < 1600f)
 					return attacker;

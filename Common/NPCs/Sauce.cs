@@ -1,14 +1,14 @@
 using System;
-using Hysteria.Common.Config;
-using Hysteria.Common.Features;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.Ledger;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.NPCs
+namespace MoonlitNeighbors.Common.NPCs
 {
 	// The sauce, made explicit: two kinds of knowledge.
 	//
@@ -90,7 +90,7 @@ namespace Hysteria.Common.NPCs
 			if (Phase != SaucePhase.None || OnCooldown)
 				return false;
 			targetPlayer = player.whoAmI;
-			targetKey = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			targetKey = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			orbitSign = npc.whoAmI % 2 == 0 ? 1f : -1f;
 			perception = Snapshot(npc, player, now);
 			phase = tier switch
@@ -150,7 +150,7 @@ namespace Hysteria.Common.NPCs
 			Player player = targetPlayer >= 0 && targetPlayer < Main.maxPlayers
 				? Main.player[targetPlayer] : null;
 			bool playerValid = player != null && player.active && !player.dead &&
-				player.GetModPlayer<HysteriaPlayer>().PlayerKey == targetKey;
+				player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey == targetKey;
 			if (!playerValid || !BehaviourSystem.Usable(npc) ||
 				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
 			{
@@ -159,8 +159,8 @@ namespace Hysteria.Common.NPCs
 				return;
 			}
 
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config != null && config.Level == HysteriaLevel.Calm)
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config != null && config.Level == MoonlitNeighborsLevel.Calm)
 			{
 				phase = SaucePhase.None;
 				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
@@ -247,8 +247,8 @@ namespace Hysteria.Common.NPCs
 				return;
 			timer = 0;
 
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config == null || config.Level == HysteriaLevel.Calm)
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			if (TraitClassifier.EventActive() || RaidSystem.IsRaidActive)
 				return;
@@ -276,7 +276,7 @@ namespace Hysteria.Common.NPCs
 					continue;
 				if (MoraleSystem.IsPlayerIdle(p))
 					continue; // builder/farmer: no audience required
-				var hp = player.GetModPlayer<HysteriaPlayer>();
+				var hp = player.GetModPlayer<MoonlitNeighborsPlayer>();
 				if (hp.TargetWeight < 0.3f)
 					continue; // asked for quiet, gets quiet
 				// At town, town life is the show. Watchers are for
@@ -295,7 +295,7 @@ namespace Hysteria.Common.NPCs
 		private static bool TryAssignWatcher(Player player, bool night)
 		{
 			ThreatLedger ledger = ThreatLedger.Instance;
-			string key = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			string key = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC npc = Main.npc[i];

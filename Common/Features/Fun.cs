@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Ambient;
-using Hysteria.Common.Config;
-using Hysteria.Common.Ledger;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Ambient;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.Chat;
@@ -13,7 +13,7 @@ using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 
-namespace Hysteria.Common.Features
+namespace MoonlitNeighbors.Common.Features
 {
 	// Fun pass. Observer-only: this file edits no other system, it
 	// watches raid/probe state through public hooks and adds the
@@ -147,7 +147,7 @@ namespace Hysteria.Common.Features
 				Era.PostPlantera => 12000,
 				_ => 16000
 			};
-			DropCoins(npc.Center, copper, "HysteriaScoutReward");
+			DropCoins(npc.Center, copper, "MoonlitNeighborsScoutReward");
 
 			if (!taughtFirstOutcome)
 			{
@@ -216,7 +216,7 @@ namespace Hysteria.Common.Features
 
 		private void SnapshotPayoutInputs()
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			payoutEraMult = ThreatLedger.CurrentEra() switch {
 				Era.PreBoss => 1f,
 				Era.Probing => 1.6f,
@@ -225,9 +225,9 @@ namespace Hysteria.Common.Features
 				_ => 6f
 			};
 			payoutLevelMult = config == null ? 1f : config.Level switch {
-				HysteriaLevel.Stirring => 1f,
-				HysteriaLevel.Frenzy => 1.3f,
-				HysteriaLevel.Hysteria => 1.6f,
+				MoonlitNeighborsLevel.Stirring => 1f,
+				MoonlitNeighborsLevel.Frenzy => 1.3f,
+				MoonlitNeighborsLevel.Hysteria => 1.6f,
 				_ => 0.8f
 			};
 			payoutDefenceMult = DefenceSystem.PayoutMultiplier;
@@ -323,7 +323,7 @@ namespace Hysteria.Common.Features
 			int remainder = (int)(target - alreadyPaid);
 			if (remainder < 100) // less than a silver: not worth a drop
 				return;
-			DropCoins(RaidSystem.TownAnchor(), remainder, "HysteriaRaidPayoutTopUp");
+			DropCoins(RaidSystem.TownAnchor(), remainder, "MoonlitNeighborsRaidPayoutTopUp");
 		}
 
 		// Mixed denominations, so the drop reads like loot instead of
@@ -387,7 +387,7 @@ namespace Hysteria.Common.Features
 				{
 					Vector2 pos = RaidSystem.FindOpenSpawn(anchor
 						+ new Vector2(Main.rand.Next(-30, 31) * 16f, -6f * 16f));
-					NPC.NewNPC(new EntitySource_Misc("HysteriaDawnCritters"),
+					NPC.NewNPC(new EntitySource_Misc("MoonlitNeighborsDawnCritters"),
 						(int)pos.X, (int)pos.Y, dawnCritters[Main.rand.Next(dawnCritters.Length)]);
 				}
 			}

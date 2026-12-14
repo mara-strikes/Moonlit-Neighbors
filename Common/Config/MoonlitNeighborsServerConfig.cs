@@ -1,23 +1,23 @@
 using System;
 using System.ComponentModel;
 using Terraria.ModLoader.Config;
-using Hysteria.Common.Features;
+using MoonlitNeighbors.Common.Features;
 using Terraria;
 using Terraria.ID;
 
-namespace Hysteria.Common.Config
+namespace MoonlitNeighbors.Common.Config
 {
 	// World rules. The host sets these; clients inherit them.
 	// Preset knobs are real fields here, not hidden state
 	// (issue #41): applying a preset writes them, manual tweaks
 	// show in the menu and flip the preset name to Custom.
-	public class HysteriaServerConfig : ModConfig
+	public class MoonlitNeighborsServerConfig : ModConfig
 	{
 		public override ConfigScope Mode => ConfigScope.ServerSide;
 
 		[Header("Director")]
-		[DefaultValue(HysteriaLevel.Stirring)]
-		public HysteriaLevel Level;
+		[DefaultValue(MoonlitNeighborsLevel.Stirring)]
+		public MoonlitNeighborsLevel Level;
 
 		[DefaultValue(true)]
 		public bool ProbesEnabled;
@@ -97,17 +97,17 @@ namespace Hysteria.Common.Config
 
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]
-		[DefaultValue(HysteriaPreset.Vanilla)]
-		public HysteriaPreset Preset;
+		[DefaultValue(MoonlitNeighborsPreset.Vanilla)]
+		public MoonlitNeighborsPreset Preset;
 
 		public override void OnChanged()
 		{
 			// Invalid enums from a hand-edited config file reset
 			// to safe defaults instead of poisoning systems (#42).
-			if (!Enum.IsDefined(typeof(HysteriaLevel), Level))
-				Level = HysteriaLevel.Stirring;
-			if (!Enum.IsDefined(typeof(HysteriaPreset), Preset))
-				Preset = HysteriaPreset.Vanilla;
+			if (!Enum.IsDefined(typeof(MoonlitNeighborsLevel), Level))
+				Level = MoonlitNeighborsLevel.Stirring;
+			if (!Enum.IsDefined(typeof(MoonlitNeighborsPreset), Preset))
+				Preset = MoonlitNeighborsPreset.Vanilla;
 
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 			{
@@ -129,7 +129,7 @@ namespace Hysteria.Common.Config
 		}
 	}
 
-	public enum HysteriaLevel
+	public enum MoonlitNeighborsLevel
 	{
 		Calm,
 		Stirring,

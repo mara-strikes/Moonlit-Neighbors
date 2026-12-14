@@ -1,11 +1,11 @@
 using System;
-using Hysteria.Common.Config;
+using MoonlitNeighbors.Common.Config;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.Ambient
+namespace MoonlitNeighbors.Common.Ambient
 {
 	// Friendly AI lite: town NPCs who would rather not die.
 	//
@@ -35,9 +35,9 @@ namespace Hysteria.Common.Ambient
 
 		// Config instance cached once (#50), same reasoning as
 		// CritterWarnings: fields read live, instance stable.
-		private static HysteriaServerConfig _cachedConfig;
-		private static HysteriaServerConfig Config =>
-			_cachedConfig ??= ModContent.GetInstance<HysteriaServerConfig>();
+		private static MoonlitNeighborsServerConfig _cachedConfig;
+		private static MoonlitNeighborsServerConfig Config =>
+			_cachedConfig ??= ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 
 		public override void PostAI(NPC npc)
 		{
@@ -54,7 +54,7 @@ namespace Hysteria.Common.Ambient
 			var config = Config;
 			if (config != null && !config.FriendlyAIEnabled)
 				return; // kill switch
-			bool calm = config != null && config.Level == HysteriaLevel.Calm;
+			bool calm = config != null && config.Level == MoonlitNeighborsLevel.Calm;
 
 			bool hurt = npc.life < npc.lifeMax * 0.35f;
 			// Local danger sense: a hostile actually near this NPC

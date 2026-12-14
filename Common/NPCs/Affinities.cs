@@ -1,15 +1,15 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Config;
-using Hysteria.Common.Features;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.Ledger;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.NPCs
+namespace MoonlitNeighbors.Common.NPCs
 {
 	// World reactivity: phobias and philias.
 	//
@@ -373,9 +373,9 @@ namespace Hysteria.Common.NPCs
 		{
 			get
 			{
-				var config = ModContent.GetInstance<HysteriaServerConfig>();
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 				return config != null && config.MutualDarknessEnabled &&
-					config.Level != HysteriaLevel.Calm;
+					config.Level != MoonlitNeighborsLevel.Calm;
 			}
 		}
 
@@ -614,8 +614,8 @@ namespace Hysteria.Common.NPCs
 			// on the same think but is Ambient weather.
 			if ((now + npc.whoAmI * 7) % 15 != 0)
 				return;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config == null || config.Level == HysteriaLevel.Calm ||
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm ||
 				(!config.AffinitiesEnabled && !config.MutualDarknessEnabled))
 				return;
 			if (!npc.active || npc.life <= 0)

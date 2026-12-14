@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Terraria;
 
-namespace Hysteria.Common.Systems
+namespace MoonlitNeighbors.Common.Systems
 {
 	public enum EntryArc
 	{

@@ -1,14 +1,14 @@
 using System;
 using System.IO;
-using Hysteria.Common.Config;
+using MoonlitNeighbors.Common.Config;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Systems;
 
-namespace Hysteria.Common.Features
+namespace MoonlitNeighbors.Common.Features
 {
 	// Presets: five named bundles over the server config, plus the
 	// extra knobs (raid budget, adaptation speed, pacing) other
@@ -18,7 +18,7 @@ namespace Hysteria.Common.Features
 	// tweak individual sliders and the preset name just stops
 	// matching, which is fine. Presets are a starting point, not
 	// a mode you are locked into.
-	public enum HysteriaPreset
+	public enum MoonlitNeighborsPreset
 	{
 		Custom,
 		CozyBuilder,
@@ -47,38 +47,38 @@ namespace Hysteria.Common.Features
 
 	public static class Presets
 	{
-		public static HysteriaPreset CurrentPreset { get; private set; } = HysteriaPreset.Vanilla;
-		public static PresetKnobs Current { get; private set; } = KnobsFor(HysteriaPreset.Vanilla);
+		public static MoonlitNeighborsPreset CurrentPreset { get; private set; } = MoonlitNeighborsPreset.Vanilla;
+		public static PresetKnobs Current { get; private set; } = KnobsFor(MoonlitNeighborsPreset.Vanilla);
 
-		public static string DisplayName(HysteriaPreset preset) => preset switch {
-			HysteriaPreset.CozyBuilder => Loc.T("PresetCozyBuilder"),
-			HysteriaPreset.Vanilla => Loc.T("PresetVanilla"),
-			HysteriaPreset.HyperModded => Loc.T("PresetHyperModded"),
-			HysteriaPreset.Spice => Loc.T("PresetSpice"),
-			HysteriaPreset.Hardcore => Loc.T("PresetHardcore"),
-			HysteriaPreset.HoldTheTown => Loc.T("PresetHoldTheTown"),
+		public static string DisplayName(MoonlitNeighborsPreset preset) => preset switch {
+			MoonlitNeighborsPreset.CozyBuilder => Loc.T("PresetCozyBuilder"),
+			MoonlitNeighborsPreset.Vanilla => Loc.T("PresetVanilla"),
+			MoonlitNeighborsPreset.HyperModded => Loc.T("PresetHyperModded"),
+			MoonlitNeighborsPreset.Spice => Loc.T("PresetSpice"),
+			MoonlitNeighborsPreset.Hardcore => Loc.T("PresetHardcore"),
+			MoonlitNeighborsPreset.HoldTheTown => Loc.T("PresetHoldTheTown"),
 			_ => Loc.T("PresetCustom")
 		};
 
 		// Plain descriptions, house voice, no sales pitch.
-		public static string Description(HysteriaPreset preset) => preset switch {
-			HysteriaPreset.CozyBuilder =>
+		public static string Description(MoonlitNeighborsPreset preset) => preset switch {
+			MoonlitNeighborsPreset.CozyBuilder =>
 				Loc.T("PresetCozyBuilderDesc"),
-			HysteriaPreset.Vanilla =>
+			MoonlitNeighborsPreset.Vanilla =>
 				Loc.T("PresetVanillaDesc"),
-			HysteriaPreset.HyperModded =>
+			MoonlitNeighborsPreset.HyperModded =>
 				Loc.T("PresetHyperModdedDesc"),
-			HysteriaPreset.Spice =>
+			MoonlitNeighborsPreset.Spice =>
 				Loc.T("PresetSpiceDesc"),
-			HysteriaPreset.Hardcore =>
+			MoonlitNeighborsPreset.Hardcore =>
 				Loc.T("PresetHardcoreDesc"),
-			HysteriaPreset.HoldTheTown =>
+			MoonlitNeighborsPreset.HoldTheTown =>
 				Loc.T("PresetHoldTheTownDesc"),
 			_ => Loc.T("PresetCustomDesc")
 		};
 
-		public static PresetKnobs KnobsFor(HysteriaPreset preset) => preset switch {
-			HysteriaPreset.CozyBuilder => new PresetKnobs {
+		public static PresetKnobs KnobsFor(MoonlitNeighborsPreset preset) => preset switch {
+			MoonlitNeighborsPreset.CozyBuilder => new PresetKnobs {
 				RaidBudgetMultiplier = 0f,
 				AdaptationSpeed = 0.5f,
 				AttentionGainMultiplier = 0.5f,
@@ -90,8 +90,8 @@ namespace Hysteria.Common.Features
 				HollowHoursEnabled = false,
 				TributeEnabled = false
 			},
-			HysteriaPreset.HyperModded => HyperModdedKnobs(),
-			HysteriaPreset.Spice => new PresetKnobs {
+			MoonlitNeighborsPreset.HyperModded => HyperModdedKnobs(),
+			MoonlitNeighborsPreset.Spice => new PresetKnobs {
 				RaidBudgetMultiplier = 1.35f,
 				AdaptationSpeed = 1.5f,
 				AttentionGainMultiplier = 1.4f,
@@ -99,7 +99,7 @@ namespace Hysteria.Common.Features
 				HollowHoursEnabled = true,
 				TributeEnabled = true
 			},
-			HysteriaPreset.Hardcore => new PresetKnobs {
+			MoonlitNeighborsPreset.Hardcore => new PresetKnobs {
 				RaidBudgetMultiplier = 1.6f,
 				AdaptationSpeed = 2.0f,
 				AttentionGainMultiplier = 1.6f,
@@ -107,7 +107,7 @@ namespace Hysteria.Common.Features
 				HollowHoursEnabled = true,
 				TributeEnabled = true
 			},
-			HysteriaPreset.HoldTheTown => new PresetKnobs {
+			MoonlitNeighborsPreset.HoldTheTown => new PresetKnobs {
 				RaidBudgetMultiplier = 1.15f,
 				AdaptationSpeed = 1.25f,
 				AttentionGainMultiplier = 1.1f,
@@ -146,17 +146,17 @@ namespace Hysteria.Common.Features
 		// server config now, which tModLoader syncs itself.
 		public struct PresetBundle
 		{
-			public HysteriaLevel Level;
+			public MoonlitNeighborsLevel Level;
 			public bool ProbesEnabled;
 			public bool CritterWarningsEnabled;
 			public bool ForecastEnabled;
 			public PresetKnobs Knobs;
 		}
 
-		public static PresetBundle BundleFor(HysteriaPreset preset)
+		public static PresetBundle BundleFor(MoonlitNeighborsPreset preset)
 		{
 			var bundle = new PresetBundle {
-				Level = HysteriaLevel.Stirring,
+				Level = MoonlitNeighborsLevel.Stirring,
 				ProbesEnabled = true,
 				CritterWarningsEnabled = true,
 				ForecastEnabled = true,
@@ -164,24 +164,24 @@ namespace Hysteria.Common.Features
 			};
 			switch (preset)
 			{
-				case HysteriaPreset.CozyBuilder:
-					bundle.Level = HysteriaLevel.Calm;
+				case MoonlitNeighborsPreset.CozyBuilder:
+					bundle.Level = MoonlitNeighborsLevel.Calm;
 					bundle.ProbesEnabled = false;
 					break;
-				case HysteriaPreset.HyperModded:
-				case HysteriaPreset.Spice:
-				case HysteriaPreset.HoldTheTown:
-					bundle.Level = HysteriaLevel.Frenzy;
+				case MoonlitNeighborsPreset.HyperModded:
+				case MoonlitNeighborsPreset.Spice:
+				case MoonlitNeighborsPreset.HoldTheTown:
+					bundle.Level = MoonlitNeighborsLevel.Frenzy;
 					break;
-				case HysteriaPreset.Hardcore:
-					bundle.Level = HysteriaLevel.Hysteria;
+				case MoonlitNeighborsPreset.Hardcore:
+					bundle.Level = MoonlitNeighborsLevel.Hysteria;
 					break;
 			}
 			return bundle;
 		}
 
 		internal static void WriteBundleToConfig(PresetBundle bundle,
-			HysteriaServerConfig config)
+			MoonlitNeighborsServerConfig config)
 		{
 			config.Level = bundle.Level;
 			config.ProbesEnabled = bundle.ProbesEnabled;
@@ -197,7 +197,7 @@ namespace Hysteria.Common.Features
 		}
 
 		internal static PresetBundle ReadBundleFromConfig(
-			HysteriaServerConfig config) => new PresetBundle {
+			MoonlitNeighborsServerConfig config) => new PresetBundle {
 			Level = config.Level,
 			ProbesEnabled = config.ProbesEnabled,
 			CritterWarningsEnabled = config.CritterWarningsEnabled,
@@ -217,17 +217,17 @@ namespace Hysteria.Common.Features
 		// only in multiplayer: the host's config is the world's rules,
 		// clients inherit it. Broadcasts the full bundle so client
 		// config copies cannot go stale (issue #41).
-		public static bool Apply(HysteriaPreset preset)
+		public static bool Apply(MoonlitNeighborsPreset preset)
 		{
-			if (!Enum.IsDefined(typeof(HysteriaPreset), preset))
+			if (!Enum.IsDefined(typeof(MoonlitNeighborsPreset), preset))
 				return false;
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return false; // host rules only
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null)
 				return false;
 
-			if (preset != HysteriaPreset.Custom)
+			if (preset != MoonlitNeighborsPreset.Custom)
 				WriteBundleToConfig(BundleFor(preset), config);
 			// Custom: leave the config exactly as the player set it.
 			CurrentPreset = preset;
@@ -238,7 +238,7 @@ namespace Hysteria.Common.Features
 			return true;
 		}
 
-		internal static void SetCurrent(HysteriaPreset preset)
+		internal static void SetCurrent(MoonlitNeighborsPreset preset)
 		{
 			CurrentPreset = preset;
 			Current = KnobsFor(preset);
@@ -246,31 +246,31 @@ namespace Hysteria.Common.Features
 
 		// Mirror live config fields into Current without touching
 		// them: manual tweaks keep their (visible) knob values.
-		public static void SyncCurrentFromConfig(HysteriaPreset preset)
+		public static void SyncCurrentFromConfig(MoonlitNeighborsPreset preset)
 		{
-			CurrentPreset = Enum.IsDefined(typeof(HysteriaPreset), preset)
-				? preset : HysteriaPreset.Custom;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			CurrentPreset = Enum.IsDefined(typeof(MoonlitNeighborsPreset), preset)
+				? preset : MoonlitNeighborsPreset.Custom;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config != null)
 				Current = ReadBundleFromConfig(config).Knobs;
 		}
 
 		// Which preset the live config currently matches exactly,
 		// or Custom. Called on every config change (issue #41).
-		public static HysteriaPreset Detect()
+		public static MoonlitNeighborsPreset Detect()
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null)
-				return HysteriaPreset.Custom;
+				return MoonlitNeighborsPreset.Custom;
 			PresetBundle live = ReadBundleFromConfig(config);
-			foreach (HysteriaPreset preset in Enum.GetValues(typeof(HysteriaPreset)))
+			foreach (MoonlitNeighborsPreset preset in Enum.GetValues(typeof(MoonlitNeighborsPreset)))
 			{
-				if (preset == HysteriaPreset.Custom)
+				if (preset == MoonlitNeighborsPreset.Custom)
 					continue;
 				if (BundlesMatch(live, BundleFor(preset)))
 					return preset;
 			}
-			return HysteriaPreset.Custom;
+			return MoonlitNeighborsPreset.Custom;
 		}
 
 		private static bool BundlesMatch(PresetBundle a, PresetBundle b) =>
@@ -300,20 +300,20 @@ namespace Hysteria.Common.Features
 		{
 			// New world starts Vanilla; LoadWorldData then restores
 			// this world's own bundle over it.
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config != null)
 			{
 				Presets.WriteBundleToConfig(
-					Presets.BundleFor(HysteriaPreset.Vanilla), config);
-				config.Preset = HysteriaPreset.Vanilla;
+					Presets.BundleFor(MoonlitNeighborsPreset.Vanilla), config);
+				config.Preset = MoonlitNeighborsPreset.Vanilla;
 			}
-			Presets.SetCurrent(HysteriaPreset.Vanilla);
+			Presets.SetCurrent(MoonlitNeighborsPreset.Vanilla);
 		}
 
 		public override void SaveWorldData(TagCompound tag)
 		{
 			tag["preset"] = (int)Presets.CurrentPreset;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null)
 				return;
 			Presets.PresetBundle b = Presets.ReadBundleFromConfig(config);
@@ -333,10 +333,10 @@ namespace Hysteria.Common.Features
 		public override void LoadWorldData(TagCompound tag)
 		{
 			int value = tag.ContainsKey("preset") ? tag.GetInt("preset")
-				: (int)HysteriaPreset.Vanilla;
-			var preset = Enum.IsDefined(typeof(HysteriaPreset), value)
-				? (HysteriaPreset)value : HysteriaPreset.Vanilla;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+				: (int)MoonlitNeighborsPreset.Vanilla;
+			var preset = Enum.IsDefined(typeof(MoonlitNeighborsPreset), value)
+				? (MoonlitNeighborsPreset)value : MoonlitNeighborsPreset.Vanilla;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null)
 			{
 				Presets.SetCurrent(preset);
@@ -346,8 +346,8 @@ namespace Hysteria.Common.Features
 			{
 				int level = tag.GetInt("bundleLevel");
 				var bundle = new Presets.PresetBundle {
-					Level = Enum.IsDefined(typeof(HysteriaLevel), level)
-						? (HysteriaLevel)level : HysteriaLevel.Stirring,
+					Level = Enum.IsDefined(typeof(MoonlitNeighborsLevel), level)
+						? (MoonlitNeighborsLevel)level : MoonlitNeighborsLevel.Stirring,
 					ProbesEnabled = tag.GetBool("bundleProbes"),
 					CritterWarningsEnabled = tag.GetBool("bundleCritters"),
 					ForecastEnabled = tag.GetBool("bundleForecast"),
@@ -380,7 +380,7 @@ namespace Hysteria.Common.Features
 
 		private static void WriteBundle(BinaryWriter writer)
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			Presets.PresetBundle b = config != null
 				? Presets.ReadBundleFromConfig(config)
 				: Presets.BundleFor(Presets.CurrentPreset);
@@ -407,11 +407,11 @@ namespace Hysteria.Common.Features
 				return false;
 			byte presetByte = reader.ReadByte();
 			byte levelByte = reader.ReadByte();
-			if (!Enum.IsDefined(typeof(HysteriaPreset), (int)presetByte)
-				|| !Enum.IsDefined(typeof(HysteriaLevel), (int)levelByte))
+			if (!Enum.IsDefined(typeof(MoonlitNeighborsPreset), (int)presetByte)
+				|| !Enum.IsDefined(typeof(MoonlitNeighborsLevel), (int)levelByte))
 				return false;
 			var bundle = new Presets.PresetBundle {
-				Level = (HysteriaLevel)levelByte,
+				Level = (MoonlitNeighborsLevel)levelByte,
 				ProbesEnabled = reader.ReadBoolean(),
 				CritterWarningsEnabled = reader.ReadBoolean(),
 				ForecastEnabled = reader.ReadBoolean(),
@@ -425,13 +425,13 @@ namespace Hysteria.Common.Features
 					TowerDefenceEnabled = reader.ReadBoolean()
 				}
 			};
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config != null)
 			{
 				Presets.WriteBundleToConfig(bundle, config);
-				config.Preset = (HysteriaPreset)presetByte;
+				config.Preset = (MoonlitNeighborsPreset)presetByte;
 			}
-			Presets.SyncCurrentFromConfig((HysteriaPreset)presetByte);
+			Presets.SyncCurrentFromConfig((MoonlitNeighborsPreset)presetByte);
 			return true;
 		}
 
@@ -443,7 +443,7 @@ namespace Hysteria.Common.Features
 		{
 			if (Main.netMode != NetmodeID.Server || Main.gameMenu)
 				return; // load-time: packet not registered yet
-			ModPacket packet = ModContent.GetInstance<global::Hysteria.Hysteria>().GetPacket();
+			ModPacket packet = ModContent.GetInstance<global::MoonlitNeighbors.MoonlitNeighbors>().GetPacket();
 			packet.Write(SyncPacketId);
 			WriteBundle(packet);
 			packet.Send();

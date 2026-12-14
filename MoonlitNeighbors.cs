@@ -1,12 +1,12 @@
 using System.IO;
-using Hysteria.Common.Features;
-using Hysteria.Common.Ledger;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.Systems;
 using Terraria.ModLoader;
 
-namespace Hysteria
+namespace MoonlitNeighbors
 {
-	public class Hysteria : Mod
+	public class MoonlitNeighbors : Mod
 	{
 		public override object Call(params object[] args) => ModCallApi.HandleCall(args);
 
@@ -15,8 +15,8 @@ namespace Hysteria
 			byte packetId = reader.ReadByte();
 			switch (packetId)
 			{
-				case HysteriaPlayer.SyncPacketId:
-					HysteriaPlayer.HandleSyncPacket(reader, whoAmI);
+				case MoonlitNeighborsPlayer.SyncPacketId:
+					MoonlitNeighborsPlayer.HandleSyncPacket(reader, whoAmI);
 					break;
 				case DirectorSystem.SyncPacketId:
 					DirectorSystem.HandleSyncPacket(reader, whoAmI);

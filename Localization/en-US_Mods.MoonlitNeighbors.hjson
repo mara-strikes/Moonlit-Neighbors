@@ -72,7 +72,7 @@ Mods: {
 			PresetCustomDesc: Your own mix.
 		}
 		Configs: {
-			HysteriaServerConfig: {
+			MoonlitNeighborsServerConfig: {
 				DisplayName: World Settings
 				Headers: {
 					Director: Director
@@ -158,7 +158,7 @@ Mods: {
 					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom.
 				}
 			}
-			HysteriaClientConfig: {
+			MoonlitNeighborsClientConfig: {
 				DisplayName: Personal Settings
 				Headers: {
 					PersonalPressure: Just you

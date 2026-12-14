@@ -5,7 +5,7 @@ using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.NPCs
+namespace MoonlitNeighbors.Common.NPCs
 {
 	public enum SteerPriority
 	{
@@ -47,7 +47,7 @@ namespace Hysteria.Common.NPCs
 	// npc.ai[]. PostAI applies a capped velocity bias on top of whatever
 	// the enemy's own AI (vanilla or modded) already decided. If the bias
 	// and the AI disagree, the AI mostly wins; that is the point. This is
-	// what lets Hysteria sit in a 100+ mod stack without fighting it.
+	// what lets Moonlit Neighbors sit in a 100+ mod stack without fighting it.
 	public class SteerGlobalNPC : GlobalNPC
 	{
 		public override bool InstancePerEntity => true;

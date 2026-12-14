@@ -1,7 +1,7 @@
 using System;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Ledger;
 using Microsoft.Xna.Framework;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Systems;
 using Terraria;
 using Terraria.Chat;
 using Terraria.DataStructures;
@@ -9,9 +9,9 @@ using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
-using Hysteria.Common.Config;
+using MoonlitNeighbors.Common.Config;
 
-namespace Hysteria.Common.Features
+namespace MoonlitNeighbors.Common.Features
 {
 	// Tribute and truce gifts. No new item, no new tile: the beacon is
 	// the town edge itself. Drop coins near your town before dusk and
@@ -110,7 +110,7 @@ namespace Hysteria.Common.Features
 					// CollectTribute, so collection silently
 					// consumed nothing.
 					OwnerKey = deliberate
-						? owner.GetModPlayer<HysteriaPlayer>().PlayerKey : "",
+						? owner.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey : "",
 					FirstSeenTick = now,
 					Type = item.type,
 					Stack = item.stack,
@@ -256,8 +256,8 @@ namespace Hysteria.Common.Features
 		// exists to receive the credit.
 		private bool CollectTribute()
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config == null || config.Level == HysteriaLevel.Calm
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm
 				|| !Presets.Current.TributeEnabled)
 				return true;
 			Vector2 anchor = RaidSystem.TownAnchor();
@@ -277,7 +277,7 @@ namespace Hysteria.Common.Features
 					continue;
 				long total = TributeCoins.EligibleTotal(anchor,
 					BeaconRadiusPixels,
-					player.GetModPlayer<HysteriaPlayer>().PlayerKey, 60);
+					player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey, 60);
 				if (total > bestTotal)
 				{
 					bestTotal = total;
@@ -287,7 +287,7 @@ namespace Hysteria.Common.Features
 			if (donor == null || bestTotal < MinTributeCopper)
 				return true; // nothing eligible: every coin stays
 
-			string donorKey = donor.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			string donorKey = donor.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			ThreatLedger ledger = ThreatLedger.Instance;
 			Faction collector = Faction.Wilds;
 			float worstGrudge = 0f;
@@ -327,8 +327,8 @@ namespace Hysteria.Common.Features
 			// tribute kill switch stop gifts too, not just
 			// the taking. A dead knob that still drops loot
 			// at dawn is not off.
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config == null || config.Level == HysteriaLevel.Calm
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm
 				|| !Presets.Current.TributeEnabled)
 				return;
 			ThreatLedger ledger = ThreatLedger.Instance;
@@ -355,7 +355,7 @@ namespace Hysteria.Common.Features
 					if (player == null || !player.active || player.dead)
 						continue;
 					anyonePresent = true;
-					if (!mem.IsAtTruce(player.GetModPlayer<HysteriaPlayer>().PlayerKey))
+					if (!mem.IsAtTruce(player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
 						everyoneAtTruce = false;
 				}
 				if (!anyonePresent || !everyoneAtTruce)
@@ -371,7 +371,7 @@ namespace Hysteria.Common.Features
 			Vector2 pos = RaidSystem.TownAnchor()
 				+ new Vector2(Main.rand.Next(-240, 241), -48f);
 			(int type, int stack) = GiftFor(giver);
-			Item.NewItem(new EntitySource_Misc("HysteriaTruceGift"), pos, type, stack);
+			Item.NewItem(new EntitySource_Misc("MoonlitNeighborsTruceGift"), pos, type, stack);
 			Announce(Loc.T("TruceGift"));
 		}
 

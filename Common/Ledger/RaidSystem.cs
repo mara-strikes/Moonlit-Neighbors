@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Ambient;
-using Hysteria.Common.Config;
-using Hysteria.Common.NPCs;
+using MoonlitNeighbors.Common.Ambient;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.NPCs;
 using Microsoft.Xna.Framework;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Systems;
 using Terraria;
 using Terraria.Chat;
 using Terraria.DataStructures;
@@ -12,7 +12,7 @@ using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.Ledger
+namespace MoonlitNeighbors.Common.Ledger
 {
 	// Raids: one director, server-side. Composition, entry arc, and
 	// timing adapt from the ThreatLedger, capped and telegraphed the
@@ -197,9 +197,9 @@ namespace Hysteria.Common.Ledger
 				return;
 			tickTimer = 0;
 
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			ThreatLedger ledger = ThreatLedger.Instance;
-			if (config == null || config.Level == HysteriaLevel.Calm)
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm)
 			{
 				// A schedule made before Calm must not launch stale
 				// when the level is raised again later. An active
@@ -279,13 +279,13 @@ namespace Hysteria.Common.Ledger
 				UpdateRaid(ledger);
 		}
 
-		private static int MinGap(HysteriaServerConfig config) => config.Level switch {
-			HysteriaLevel.Stirring => 4,
-			HysteriaLevel.Frenzy => 3,
+		private static int MinGap(MoonlitNeighborsServerConfig config) => config.Level switch {
+			MoonlitNeighborsLevel.Stirring => 4,
+			MoonlitNeighborsLevel.Frenzy => 3,
 			_ => 2
 		};
 
-		private Faction? DecideTonight(HysteriaServerConfig config, ThreatLedger ledger)
+		private Faction? DecideTonight(MoonlitNeighborsServerConfig config, ThreatLedger ledger)
 		{
 			if (!GlobalRaidGate(config, ledger, attentionScale: 1f))
 				return null;
@@ -311,7 +311,7 @@ namespace Hysteria.Common.Ledger
 		// Same gates as the decision, with attention hysteresis so a
 		// fractional decay dip between telegraph and nightfall does
 		// not silently eat a raid the player was warned about.
-		private bool ValidateScheduled(HysteriaServerConfig config,
+		private bool ValidateScheduled(MoonlitNeighborsServerConfig config,
 			ThreatLedger ledger, Faction faction)
 		{
 			return GlobalRaidGate(config, ledger, attentionScale: 0.85f)
@@ -319,7 +319,7 @@ namespace Hysteria.Common.Ledger
 				&& score > 0f;
 		}
 
-		private bool GlobalRaidGate(HysteriaServerConfig config,
+		private bool GlobalRaidGate(MoonlitNeighborsServerConfig config,
 			ThreatLedger ledger, float attentionScale)
 		{
 			if (NightExcluded())
@@ -328,8 +328,8 @@ namespace Hysteria.Common.Ledger
 			// No town, no raid (#48): probes already gate on a housed
 			// town, raids used to hit world spawn in the early game
 			// before anyone had moved in.
-			global::Hysteria.Common.Systems.TownAnchor.Refresh();
-			if (!global::Hysteria.Common.Systems.TownAnchor.HasTown)
+			global::MoonlitNeighbors.Common.Systems.TownAnchor.Refresh();
+			if (!global::MoonlitNeighbors.Common.Systems.TownAnchor.HasTown)
 				return false;
 
 			// Rest nights are guaranteed. Frequency scales with level,
@@ -350,14 +350,14 @@ namespace Hysteria.Common.Ledger
 			// 16/11/8, so scouts precede raids and a normal early
 			// day actually gets there.
 			float threshold = config.Level switch {
-				HysteriaLevel.Stirring => 16f,
-				HysteriaLevel.Frenzy => 11f,
+				MoonlitNeighborsLevel.Stirring => 16f,
+				MoonlitNeighborsLevel.Frenzy => 11f,
 				_ => 8f
 			};
 			return ledger.Attention >= threshold * attentionScale;
 		}
 
-		private bool FactionCanRaid(HysteriaServerConfig config,
+		private bool FactionCanRaid(MoonlitNeighborsServerConfig config,
 			ThreatLedger ledger, Faction faction, out float score)
 		{
 			score = 0f;
@@ -390,7 +390,7 @@ namespace Hysteria.Common.Ledger
 				if (player == null || !player.active || player.dead)
 					continue;
 				anyonePresent = true;
-				var hp = player.GetModPlayer<HysteriaPlayer>();
+				var hp = player.GetModPlayer<MoonlitNeighborsPlayer>();
 				score += mem.GrudgeFor(hp.PlayerKey) * hp.TargetWeight;
 				if (!mem.IsAtTruce(hp.PlayerKey))
 					everyoneAtTruce = false;
@@ -450,13 +450,13 @@ namespace Hysteria.Common.Ledger
 		// wander, the town is where they live. No town: world spawn.
 		public static Vector2 TownAnchor()
 		{
-			global::Hysteria.Common.Systems.TownAnchor.Refresh();
-			return global::Hysteria.Common.Systems.TownAnchor.AnchorWorld;
+			global::MoonlitNeighbors.Common.Systems.TownAnchor.Refresh();
+			return global::MoonlitNeighbors.Common.Systems.TownAnchor.AnchorWorld;
 		}
 
 		// Era-capped budget in composition points. Capability and
 		// per-player weights shift it inside the band; fear shrinks it.
-		private int RaidBudget(HysteriaServerConfig config, ThreatLedger ledger, Faction faction)
+		private int RaidBudget(MoonlitNeighborsServerConfig config, ThreatLedger ledger, Faction faction)
 		{
 			int eraBase = ThreatLedger.CurrentEra() switch {
 				Era.PreBoss => 8,
@@ -466,8 +466,8 @@ namespace Hysteria.Common.Ledger
 				_ => 44
 			};
 			float levelMult = config.Level switch {
-				HysteriaLevel.Stirring => 0.8f,
-				HysteriaLevel.Frenzy => 1.15f,
+				MoonlitNeighborsLevel.Stirring => 0.8f,
+				MoonlitNeighborsLevel.Frenzy => 1.15f,
 				_ => 1.4f
 			};
 
@@ -479,7 +479,7 @@ namespace Hysteria.Common.Ledger
 				Player player = Main.player[i];
 				if (player == null || !player.active)
 					continue;
-				var hp = player.GetModPlayer<HysteriaPlayer>();
+				var hp = player.GetModPlayer<MoonlitNeighborsPlayer>();
 				playerShare += hp.TargetWeight;
 				capability += hp.Capability;
 				present++;
@@ -498,7 +498,7 @@ namespace Hysteria.Common.Ledger
 			return Math.Clamp(budget, 4, 90);
 		}
 
-		private void StartRaid(HysteriaServerConfig config, ThreatLedger ledger, Faction faction, EntryArc arc)
+		private void StartRaid(MoonlitNeighborsServerConfig config, ThreatLedger ledger, Faction faction, EntryArc arc)
 		{
 			int budget = RaidBudget(config, ledger, faction);
 			if (budget <= 0)
@@ -517,7 +517,7 @@ namespace Hysteria.Common.Ledger
 				Player player = Main.player[i];
 				if (player != null && player.active && !player.dead
 					&& Vector2.Distance(player.Center, anchor) <= 150f * 16f
-					&& player.GetModPlayer<HysteriaPlayer>().ChallengeMark)
+					&& player.GetModPlayer<MoonlitNeighborsPlayer>().ChallengeMark)
 					markedAtStart = true;
 			}
 			RaidChallengeMarked = markedAtStart;
@@ -611,7 +611,7 @@ namespace Hysteria.Common.Ledger
 			pos.Y += Main.rand.Next(-60, 60);
 			// Edge-of-world towns must not spawn squads off-map (#46).
 			pos = FindOpenSpawn(
-				global::Hysteria.Common.Systems.TownAnchor.ClampToWorld(pos));
+				global::MoonlitNeighbors.Common.Systems.TownAnchor.ClampToWorld(pos));
 
 			int index = NPC.NewNPC(new EntitySource_SpawnNPC(), (int)pos.X, (int)pos.Y, type);
 			if (index < 0 || index >= Main.maxNPCs)
@@ -642,7 +642,7 @@ namespace Hysteria.Common.Ledger
 		// upward, then in widening rings, for open space.
 		internal static Vector2 FindOpenSpawn(Vector2 pos)
 		{
-			pos = global::Hysteria.Common.Systems.TownAnchor.ClampToWorld(pos);
+			pos = global::MoonlitNeighbors.Common.Systems.TownAnchor.ClampToWorld(pos);
 			bool Solid(Vector2 p)
 			{
 				int x = (int)(p.X / 16f), y = (int)(p.Y / 16f);
@@ -689,7 +689,7 @@ namespace Hysteria.Common.Ledger
 			// Marked leader for morale (#51): a mauled leader
 			// may break and run, which is how leaders survive
 			// to hold the grudge below. Guarded inside.
-			global::Hysteria.Common.NPCs.MoraleGlobalNPC.MarkLeader(npc);
+			global::MoonlitNeighbors.Common.NPCs.MoraleGlobalNPC.MarkLeader(npc);
 
 			if (!string.IsNullOrEmpty(leader.GrudgePlayerKey))
 			{
@@ -716,7 +716,7 @@ namespace Hysteria.Common.Ledger
 			{
 				Player player = Main.player[i];
 				if (player != null && player.active &&
-					player.GetModPlayer<HysteriaPlayer>().PlayerKey == playerKey)
+					player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey == playerKey)
 					return player.name;
 			}
 			// Pre-#43 saves keyed standing by display name; that
@@ -920,13 +920,13 @@ namespace Hysteria.Common.Ledger
 			int silver = copper % 10000 / 100;
 			int rest = copper % 100;
 			if (gold > 0)
-				Item.NewItem(new EntitySource_Misc("HysteriaRaidReward"),
+				Item.NewItem(new EntitySource_Misc("MoonlitNeighborsRaidReward"),
 					pos, ItemID.GoldCoin, gold);
 			if (silver > 0)
-				Item.NewItem(new EntitySource_Misc("HysteriaRaidReward"),
+				Item.NewItem(new EntitySource_Misc("MoonlitNeighborsRaidReward"),
 					pos, ItemID.SilverCoin, silver);
 			if (rest > 0)
-				Item.NewItem(new EntitySource_Misc("HysteriaRaidReward"),
+				Item.NewItem(new EntitySource_Misc("MoonlitNeighborsRaidReward"),
 					pos, ItemID.CopperCoin, rest);
 		}
 
@@ -1103,7 +1103,7 @@ namespace Hysteria.Common.Ledger
 				Player player = Main.player[i];
 				if (player == null || !player.active || player.dead)
 					continue;
-				var hp = player.GetModPlayer<HysteriaPlayer>();
+				var hp = player.GetModPlayer<MoonlitNeighborsPlayer>();
 				float weight = hp.TargetWeight;
 				// A leader with a grudge prefers that player. Personal.
 				if (IsLeader)
@@ -1144,7 +1144,7 @@ namespace Hysteria.Common.Ledger
 		{
 			// Stable PlayerKey, not display name (#43):
 			// RecordKill keys grudge/truce by this string.
-			lastHitterKey = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			lastHitterKey = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			lastDamageClass = item.DamageType;
 			lastHitTick = (int)Main.GameUpdateCount;
 			lastHitDamage = damageDone;
@@ -1167,7 +1167,7 @@ namespace Hysteria.Common.Ledger
 			Player owner = Main.player[projectile.owner];
 			if (owner != null)
 			{
-				lastHitterKey = owner.GetModPlayer<HysteriaPlayer>().PlayerKey;
+				lastHitterKey = owner.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 				lastDamageClass = projectile.DamageType;
 				lastHitTick = (int)Main.GameUpdateCount;
 				lastHitDamage = damageDone;

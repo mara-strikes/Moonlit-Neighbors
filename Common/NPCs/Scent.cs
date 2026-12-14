@@ -1,16 +1,16 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Config;
-using Hysteria.Common.Features;
-using Hysteria.Common.Ledger;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.NPCs
+namespace MoonlitNeighbors.Common.NPCs
 {
 	// Pheromone / scent trails: the world remembers where things
 	// happened, in smell.
@@ -333,9 +333,9 @@ namespace Hysteria.Common.NPCs
 		{
 			get
 			{
-				var config = ModContent.GetInstance<HysteriaServerConfig>();
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 				return config != null && config.ScentEnabled &&
-					config.Level != HysteriaLevel.Calm;
+					config.Level != MoonlitNeighborsLevel.Calm;
 			}
 		}
 
@@ -412,7 +412,7 @@ namespace Hysteria.Common.NPCs
 				return;
 			if (!Enabled || !npc.active || npc.life <= 0)
 				return;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			float strength = MathHelper.Clamp(config.ScentStrength, 0f, 2f);
 			if (strength <= 0f)
 				return;
@@ -518,9 +518,9 @@ namespace Hysteria.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null || !config.ScentEnabled ||
-				config.Level == HysteriaLevel.Calm)
+				config.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			timer++;
 			int now = (int)Main.GameUpdateCount;

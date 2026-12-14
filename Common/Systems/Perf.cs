@@ -2,7 +2,7 @@ using System.Diagnostics;
 using Terraria;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.Systems
+namespace MoonlitNeighbors.Common.Systems
 {
 	// Frame-budget guard. Base game + 100 mods already lag; this mod
 	// must be the first thing to get out of the way, not the last.

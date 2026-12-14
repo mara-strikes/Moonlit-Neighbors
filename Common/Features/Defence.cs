@@ -1,10 +1,10 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Ambient;
-using Hysteria.Common.Config;
-using Hysteria.Common.Ledger;
+using MoonlitNeighbors.Common.Ambient;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Ledger;
 using Microsoft.Xna.Framework;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Systems;
 using Terraria;
 using Terraria.Chat;
 using Terraria.DataStructures;
@@ -13,7 +13,7 @@ using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 
-namespace Hysteria.Common.Features
+namespace MoonlitNeighbors.Common.Features
 {
 	// Tower defence layer (SPEC v0.9). Defence is delay and shaping,
 	// never immunity and never grief: walls, doors, traps, lava, and
@@ -475,7 +475,7 @@ namespace Hysteria.Common.Features
 			{
 				int gold = Math.Max(1, (int)(ratingAtRaidStart * 4f));
 				LastBonusPaidCopper = gold * 10000;
-				Item.NewItem(new EntitySource_Misc("HysteriaDefenceBonus"),
+				Item.NewItem(new EntitySource_Misc("MoonlitNeighborsDefenceBonus"),
 					anchor, ItemID.GoldCoin, gold);
 				Announce(Loc.T("DefencesHeld"));
 			}
@@ -712,9 +712,9 @@ namespace Hysteria.Common.Features
 
 		private void MaybeMidRaidTribute(Vector2 anchor)
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (!Presets.Current.TributeEnabled ||
-				config == null || config.Level == HysteriaLevel.Calm)
+				config == null || config.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			TributeCoins.Observe();
 			// Only coins we saw this donor deliberately drop, at
@@ -733,7 +733,7 @@ namespace Hysteria.Common.Features
 				// Stable PlayerKey (#43): coin ownership and
 				// the ledger credit both key on it, never on
 				// a display name two players can share.
-				string key = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
+				string key = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 				long total = TributeCoins.EligibleTotal(anchor,
 					TributeRadiusPixels, key, 30);
 				if (total > bestTotal)

@@ -3,9 +3,9 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Systems;
 
-namespace Hysteria.Common.Ambient
+namespace MoonlitNeighbors.Common.Ambient
 {
 	// Town life: where the town is, and whether it should be scared.
 	//

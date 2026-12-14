@@ -1,11 +1,11 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Ledger;
-using Hysteria.Common.NPCs;
+using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.NPCs;
 using Terraria;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.Features
+namespace MoonlitNeighbors.Common.Features
 {
 	// Mod.Call API for other mod authors. Advisory only: observed
 	// reality beats registration (a boss flag set at runtime still
@@ -13,7 +13,7 @@ namespace Hysteria.Common.Features
 	// ambient fallback, so registering is an upgrade, never a
 	// requirement. No compat patches needed to coexist.
 	//
-	// INTEGRATION NOTE: Hysteria.cs must route Mod.Call here:
+	// INTEGRATION NOTE: MoonlitNeighbors.cs must route Mod.Call here:
 	//   public override object Call(params object[] args) =>
 	//       ModCallApi.HandleCall(args);
 	// Until that one line lands, calls return null and nothing
@@ -197,7 +197,7 @@ namespace Hysteria.Common.Features
 				return false;
 			if (args.Length < 2)
 				return false;
-			if (!TryParseEnum(args[1], out HysteriaPreset preset))
+			if (!TryParseEnum(args[1], out MoonlitNeighborsPreset preset))
 				return false;
 			return Presets.Apply(preset);
 		}
@@ -225,7 +225,7 @@ namespace Hysteria.Common.Features
 			result = default;
 			if (value is T direct)
 			{
-				// A cast (HysteriaPreset)99 is still invalid.
+				// A cast (MoonlitNeighborsPreset)99 is still invalid.
 				if (!Enum.IsDefined(typeof(T), direct))
 					return false;
 				result = direct;

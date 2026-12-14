@@ -4,7 +4,7 @@ using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
-namespace Hysteria.Common.Systems
+namespace MoonlitNeighbors.Common.Systems
 {
 	// Probes are existing vanilla enemies doing a job: approach the town,
 	// watch it for a few seconds, then run home with what they saw.
@@ -16,7 +16,7 @@ namespace Hysteria.Common.Systems
 
 		private bool isProbe;
 		private EntryArc arc;
-		private global::Hysteria.Common.Ledger.Faction faction;
+		private global::MoonlitNeighbors.Common.Ledger.Faction faction;
 		private int observeTimer;
 		private int probeTicks;
 		private int fleeTimer;
@@ -33,7 +33,7 @@ namespace Hysteria.Common.Systems
 		{
 			isProbe = false;
 			arc = EntryArc.West;
-			faction = global::Hysteria.Common.Ledger.Faction.Wilds;
+			faction = global::MoonlitNeighbors.Common.Ledger.Faction.Wilds;
 			observeTimer = 0;
 			probeTicks = 0;
 			fleeTimer = 0;
@@ -53,9 +53,9 @@ namespace Hysteria.Common.Systems
 			// Scout-flavoured vanilla types by era. Goblin Scout is the
 			// obvious pre-hardmode pick; he already exists to watch you.
 			int type = Main.hardMode ? NPCID.PirateDeckhand : NPCID.GoblinScout;
-			Vector2 pos = global::Hysteria.Common.Ledger.RaidSystem.FindOpenSpawn(TownAnchor.ArcSpawnPoint(arc));
+			Vector2 pos = global::MoonlitNeighbors.Common.Ledger.RaidSystem.FindOpenSpawn(TownAnchor.ArcSpawnPoint(arc));
 
-			int index = NPC.NewNPC(new EntitySource_Misc("HysteriaProbe"),
+			int index = NPC.NewNPC(new EntitySource_Misc("MoonlitNeighborsProbe"),
 				(int)pos.X, (int)pos.Y, type);
 			if (index >= Main.maxNPCs)
 				return;
@@ -66,16 +66,16 @@ namespace Hysteria.Common.Systems
 			// A probe is a marked scout for morale purposes (#51):
 			// that is what licenses it to flee when mauled, where
 			// an unmarked ambient enemy never would.
-			global::Hysteria.Common.NPCs.MoraleGlobalNPC.MarkScout(npc);
+			global::MoonlitNeighbors.Common.NPCs.MoraleGlobalNPC.MarkScout(npc);
 			probe.arc = arc;
-			probe.faction = global::Hysteria.Common.Features.ModCallApi.FactionFor(npc);
+			probe.faction = global::MoonlitNeighbors.Common.Features.ModCallApi.FactionFor(npc);
 			// Vanilla Goblin Scout despawns eagerly; a probe that
 			// despawns silently never records its outcome.
 			npc.despawnEncouraged = false;
 			npc.timeLeft = 60 * 60 * 10;
 			npc.netUpdate = true;
 
-			ModContent.GetInstance<global::Hysteria.Hysteria>().Logger.Info(
+			ModContent.GetInstance<global::MoonlitNeighbors.MoonlitNeighbors>().Logger.Info(
 				$"Probe spawned from {arc} at tile {(int)(pos.X / 16f)},{(int)(pos.Y / 16f)}");
 		}
 
@@ -162,7 +162,7 @@ namespace Hysteria.Common.Systems
 			if (fleeing)
 				return;
 			fleeing = true;
-			global::Hysteria.Common.NPCs.MoraleGlobalNPC.OrderRetreat(
+			global::MoonlitNeighbors.Common.NPCs.MoraleGlobalNPC.OrderRetreat(
 				npc, TownAnchor.AnchorWorld);
 		}
 
@@ -193,7 +193,7 @@ namespace Hysteria.Common.Systems
 			// go builds truce for players who were home to spare it.
 			if (Main.netMode != NetmodeID.MultiplayerClient)
 			{
-				var ledger = global::Hysteria.Common.Ledger.ThreatLedger.Instance;
+				var ledger = global::MoonlitNeighbors.Common.Ledger.ThreatLedger.Instance;
 				ledger.RecordProbeOutcome(faction, wipedClean: !escaped, arc);
 				if (escaped)
 				{
@@ -207,11 +207,11 @@ namespace Hysteria.Common.Systems
 							// same-named players are different people
 							// and a rename must not reset standing.
 							ledger.RecordSparedScout(faction,
-								player.GetModPlayer<global::Hysteria.Common.Ledger.HysteriaPlayer>().PlayerKey);
+								player.GetModPlayer<global::MoonlitNeighbors.Common.Ledger.MoonlitNeighborsPlayer>().PlayerKey);
 					}
 				}
 			}
-			ModContent.GetInstance<global::Hysteria.Hysteria>().Logger.Info(
+			ModContent.GetInstance<global::MoonlitNeighbors.MoonlitNeighbors>().Logger.Info(
 				$"Probe from {arc} {(escaped ? "escaped" : "was killed")}");
 		}
 	}

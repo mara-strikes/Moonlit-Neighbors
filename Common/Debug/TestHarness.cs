@@ -4,14 +4,14 @@ using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
-using Hysteria.Common.Ambient;
-using Hysteria.Common.Config;
-using Hysteria.Common.Ledger;
-using Hysteria.Common.Systems;
-using Hysteria.Common.Features;
-using Hysteria.Common.NPCs;
+using MoonlitNeighbors.Common.Ambient;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.Systems;
+using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.NPCs;
 
-namespace Hysteria.Common.Debug
+namespace MoonlitNeighbors.Common.Debug
 {
 	// Rig-only behaviour test harness. Not for release builds.
 	// Empty dedicated servers hibernate, so this drives the systems and
@@ -41,7 +41,7 @@ namespace Hysteria.Common.Debug
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
 
 		private static void Log(string msg) =>
-			ModContent.GetInstance<global::Hysteria.Hysteria>().Logger.Info("[HYSTEST] " + msg);
+			ModContent.GetInstance<global::MoonlitNeighbors.MoonlitNeighbors>().Logger.Info("[HYSTEST] " + msg);
 
 		public override void OnWorldLoad()
 		{
@@ -284,8 +284,8 @@ namespace Hysteria.Common.Debug
 
 		private static void RunEcon(Vector2 anchor)
 		{
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			config.Level = HysteriaLevel.Stirring;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			config.Level = MoonlitNeighborsLevel.Stirring;
 			Main.hardMode = false;
 			Main.bloodMoon = false; Main.eclipse = false; Main.invasionType = 0;
 			Main.dayTime = true; Main.time = 0;
@@ -396,8 +396,8 @@ namespace Hysteria.Common.Debug
 			Main.hardMode = stage != "pre";
 			NPC.downedBoss1 = stage != "pre";
 			NPC.downedPlantBoss = stage == "plantera";
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			config.Level = HysteriaLevel.Frenzy;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			config.Level = MoonlitNeighborsLevel.Frenzy;
 			config.ProbesEnabled = true;
 			config.ForecastEnabled = true;
 			int ax = Main.spawnTileX, ay = Main.spawnTileY;
@@ -439,8 +439,8 @@ namespace Hysteria.Common.Debug
 					Clear(x, yy);
 				Place(x, darkCaveY + 2, TileID.StoneSlab);
 			}
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			config.Level = HysteriaLevel.Stirring;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			config.Level = MoonlitNeighborsLevel.Stirring;
 			config.MutualDarknessEnabled = true;
 			config.AffinitiesEnabled = true;
 			Main.dayTime = false;
@@ -565,14 +565,14 @@ namespace Hysteria.Common.Debug
 			Log($"layout={Layout} anchorTile={ax},{ay} solidAtAnchor={SolidAt(anchor)}");
 
 			Main.hardMode = true; // bigger era budget so waves are real
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			config.Level = HysteriaLevel.Hysteria;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			config.Level = MoonlitNeighborsLevel.Hysteria;
 			config.ProbesEnabled = true;
 			config.ForecastEnabled = true;
 			if (TdMode)
 			{
-				Presets.Apply(HysteriaPreset.HoldTheTown);
-				config.Level = HysteriaLevel.Hysteria;
+				Presets.Apply(MoonlitNeighborsPreset.HoldTheTown);
+				config.Level = MoonlitNeighborsLevel.Hysteria;
 				BuildDefences(ax, ay);
 				Log($"td preset={Presets.CurrentPreset} tdEnabled={DefenceSystem.TowerDefenceActive} doors={TdDoors.Count} doorStates={DoorStates()}");
 			}

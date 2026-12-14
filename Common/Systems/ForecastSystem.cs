@@ -2,9 +2,9 @@ using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
-using Hysteria.Common.Config;
+using MoonlitNeighbors.Common.Config;
 
-namespace Hysteria.Common.Systems
+namespace MoonlitNeighbors.Common.Systems
 {
 	// One plain line at dusk, only when it changes a decision. Vanilla
 	// register, full sentences, no trailer voice. Silent chattiness and
@@ -62,7 +62,7 @@ namespace Hysteria.Common.Systems
 
 			if (!DirectorSystem.ServerConfig.ForecastEnabled)
 				return;
-			if (DirectorSystem.ServerConfig.Level == HysteriaLevel.Calm)
+			if (DirectorSystem.ServerConfig.Level == MoonlitNeighborsLevel.Calm)
 				return;
 
 			string line = BuildLine();
@@ -85,8 +85,8 @@ namespace Hysteria.Common.Systems
 			// stayed silent exactly when attention mattered.
 			float probeThreshold = DirectorSystem.ServerConfig.Level switch
 			{
-				HysteriaLevel.Frenzy => 7f,
-				HysteriaLevel.Hysteria => 5f,
+				MoonlitNeighborsLevel.Frenzy => 7f,
+				MoonlitNeighborsLevel.Hysteria => 5f,
 				_ => 10f // Stirring; mirrors DirectorSystem.PlanNight
 			};
 			bool highAttention = DirectorSystem.Attention >= probeThreshold;

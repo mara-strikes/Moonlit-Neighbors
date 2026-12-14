@@ -1,6 +1,6 @@
 using System;
 using System.IO;
-using Hysteria.Common.Config;
+using MoonlitNeighbors.Common.Config;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
@@ -8,13 +8,13 @@ using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 
-namespace Hysteria.Common.Ledger
+namespace MoonlitNeighbors.Common.Ledger
 {
 	// Per-player pressure: one director, per-player weights. The world
 	// campaign is shared; how much the horde cares about *you* is not.
 	// A weaker player can sit at low pressure next to a friend who has
 	// opted into being hunted, and nobody else sees the slider.
-	public class HysteriaPlayer : ModPlayer
+	public class MoonlitNeighborsPlayer : ModPlayer
 	{
 		// 0..200, mirrors the client config. 100 is normal.
 		public int PersonalPressure { get; private set; } = 100;
@@ -130,7 +130,7 @@ namespace Hysteria.Common.Ledger
 
 		private void ReadClientConfig()
 		{
-			var config = ModContent.GetInstance<HysteriaClientConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsClientConfig>();
 			if (config != null)
 			{
 				PersonalPressure = Math.Clamp(config.PersonalPressure, 0, 200);
@@ -140,14 +140,14 @@ namespace Hysteria.Common.Ledger
 		}
 
 		// Called when the client config slider moves mid-session
-		// (HysteriaClientConfig.OnChanged), so pressure changes apply
+		// (MoonlitNeighborsClientConfig.OnChanged), so pressure changes apply
 		// immediately instead of waiting for re-entry. The derived
 		// challenge mark follows the slider both ways. Sync rides
 		// SendClientChanges, which compares against the client clone.
 		public void ApplyPersonalPressure(int pressure)
 		{
 			PersonalPressure = Math.Clamp(pressure, 0, 200);
-			var config = ModContent.GetInstance<HysteriaClientConfig>();
+			var config = ModContent.GetInstance<MoonlitNeighborsClientConfig>();
 			if (config != null)
 				ChattinessLevel = Enum.IsDefined(typeof(Chattiness), config.ChattinessLevel)
 					? config.ChattinessLevel : Chattiness.Vanilla;
@@ -230,8 +230,8 @@ namespace Hysteria.Common.Ledger
 		// ---- sync --------------------------------------------------------
 		// Client config is not synced by tModLoader, so pressure and the
 		// challenge mark travel in a small packet. Integration note:
-		// Hysteria.HandlePacket must route packet id 0xD0 to
-		// HysteriaPlayer.HandleSyncPacket. That file is another chunk.
+		// MoonlitNeighbors.HandlePacket must route packet id 0xD0 to
+		// MoonlitNeighborsPlayer.HandleSyncPacket. That file is another chunk.
 
 		public const byte SyncPacketId = 0xD0;
 
@@ -242,7 +242,7 @@ namespace Hysteria.Common.Ledger
 
 		public override void CopyClientState(ModPlayer targetCopy)
 		{
-			var clone = (HysteriaPlayer)targetCopy;
+			var clone = (MoonlitNeighborsPlayer)targetCopy;
 			clone.PersonalPressure = PersonalPressure;
 			clone.ManualChallengeMark = ManualChallengeMark;
 			clone.ChattinessLevel = ChattinessLevel;
@@ -251,7 +251,7 @@ namespace Hysteria.Common.Ledger
 
 		public override void SendClientChanges(ModPlayer clientPlayer)
 		{
-			var clone = (HysteriaPlayer)clientPlayer;
+			var clone = (MoonlitNeighborsPlayer)clientPlayer;
 			if (clone.PersonalPressure != PersonalPressure
 				|| clone.ManualChallengeMark != ManualChallengeMark
 				|| clone.ChattinessLevel != ChattinessLevel
@@ -319,7 +319,7 @@ namespace Hysteria.Common.Ledger
 			Player player = Main.player[playerIndex];
 			if (player == null || !player.active)
 				return;
-			var hp = player.GetModPlayer<HysteriaPlayer>();
+			var hp = player.GetModPlayer<MoonlitNeighborsPlayer>();
 			int clamped = Math.Clamp(pressure, 0, 200);
 			// A different stable identity in this slot is a
 			// different character, however the slot changed hands.

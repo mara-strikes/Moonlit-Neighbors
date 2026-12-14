@@ -2,10 +2,10 @@ using System;
 using System.Collections.Generic;
 using Terraria.Localization;
 
-namespace Hysteria.Common.Systems
+namespace MoonlitNeighbors.Common.Systems
 {
 	// Player-facing text lives in Localization/*.hjson under
-	// Mods.Hysteria.Messages. Callers pass a short key, never a
+	// Mods.MoonlitNeighbors.Messages. Callers pass a short key, never a
 	// sentence. Server announces must never render raw keys:
 	// in compat stacks another mod can hook GetTextValue and
 	// return the key (observed with SpiritMod loaded), and a
@@ -90,7 +90,7 @@ namespace Hysteria.Common.Systems
 
 		public static string T(string key, params object[] args)
 		{
-			string full = "Mods.Hysteria.Messages." + key;
+			string full = "Mods.MoonlitNeighbors.Messages." + key;
 			string value = Language.GetTextValue(full, args);
 			if (value != full)
 				return value;

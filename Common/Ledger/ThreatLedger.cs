@@ -1,13 +1,13 @@
 using System;
 using System.Collections.Generic;
-using Hysteria.Common.Systems;
+using MoonlitNeighbors.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 
-namespace Hysteria.Common.Ledger
+namespace MoonlitNeighbors.Common.Ledger
 {
 	// Factions are by biome/evil, never by mod. An enemy we cannot place
 	// belongs to the Wilds, which is the safe, gentle default.
