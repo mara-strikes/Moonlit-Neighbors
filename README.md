@@ -53,8 +53,37 @@ Your shoebox NPC tower counts as a town, because of course it does.
 - **Smart where it fits, dumb where it doesn't.** Intelligence
   tiers by enemy type: slimes stay suicidal, casters stalk and hold
   distance, squads keep discipline near a leader and panic when it
-  dies. They read your weapon and your potion use. Every enemy
-  should not be smart.
+  dies. Every enemy should not be smart.
+- **Two kinds of knowledge.** The director knows the campaign:
+  attention, era, grudges, probe history. An individual enemy only
+  knows what it saw. It learns your weapon by watching a swing or
+  getting hit by it, and it only presses after a potion if it
+  witnessed you drink. Lose sight of you and it walks to where you
+  were, not where you are. Squadmates only adopt a leader's target
+  if they can see it themselves or hear the shout.
+- **Watchers.** Rarely, a smart enemy stops at the edge of your
+  light, watches for a few seconds, and leaves if you face it or
+  close in. It was not there to fight. It was there to report.
+  Capped hard so it stays a moment, not a gimmick.
+- **Phobias and philias.** Enemies have tastes that fit what they
+  are: hallow things lean toward light, dungeon things shy from
+  it, underworld things love lava and hate water, ocean things
+  want the water, jungle things like honey, snow things want
+  nothing to do with lava. Bats hate light, casters keep to
+  shadow, heavy armour reads as a wall worth spacing from, and
+  repeated damage from one weapon class teaches an enemy to keep
+  its distance from that class. Dumb enemies barely feel any of
+  this; unknown modded enemies get a capped, weather-only version.
+  Optional, with a strength slider.
+- **Darkness cuts both ways.** Vanilla enemies home in on you in
+  pitch black for no reason. Here, perception range depends on
+  the light on you: stand in darkness and smart enemies genuinely
+  cannot find you, light-haters see further in the dark,
+  light-lovers see further in the light, and a lit enemy looking
+  into darkness is glare-blinded like you would be. Go dark
+  mid-fight and they head for your last seen spot and hesitate.
+  Optional toggle; dumb enemies, bosses, and event enemies keep
+  vanilla behaviour.
 - **Tower defence, if you want it.** Defence rating from walls,
   traps, doors, and lights. Campfires and lanterns slow raiders.
   Doors barricade during raids and reopen after. Drop a gold
@@ -76,11 +105,30 @@ Your shoebox NPC tower counts as a town, because of course it does.
 ## Status
 
 In development, full planned scope built: director, probes, raids,
-adaptation, faction memory, behaviour tiers, tower defence, presets.
-Verified on a dedicated-server rig across town layouts (shoebox, sky,
+adaptation, faction memory, behaviour tiers, watchers, affinities,
+mutual darkness, tower defence, presets. Verified on a
+dedicated-server rig across town layouts (shoebox, sky,
 underground, platform), including a protocol bot joining as a real
 player so the world ticks naturally. Audit rounds file issues in
 the open and fix them with evidence.
+
+Recent rig evidence, stated plainly so nobody has to guess what
+"tested" means here:
+
+- Dark-cave perception check: in darkness a gated zombie stayed
+  ~680px out instead of homing in; with a torch at the player it
+  perceived the beacon and closed; with a torch only at the enemy
+  it was glare-blinded and its range got shorter, not longer.
+- Compatibility soak: an 11-mod stack (Calamity, Thorium, Spirit,
+  Fargo's Souls and Mutant, Magic Storage, Boss Checklist, and
+  dependencies) loaded together, and raids launched in-game at
+  simulated pre-hardmode, hardmode, and post-Plantera stages with
+  the bot joined as a player. Progression was set by flags, not
+  earned, and client-side UI features of those mods are untested
+  headless.
+- Classifier enumeration over that stack: 841 modded enemy types,
+  839 spawned and classified, the rest left safely alone, zero
+  exceptions from this mod.
 
 Not human-playtested yet, and not on the Steam Workshop. That order
 is deliberate: a person plays a night first, then it ships.
@@ -92,7 +140,12 @@ Targets tModLoader stable v2026.10.3.1 (Terraria 1.4.4.9).
 Designed for it, honestly: trait-based enemy classification with a
 safe fallback, steer-don't-drive AI bias instead of replacing enemy
 AI, built-in ModConfig settings, and per-system toggles for the one
-interaction nobody predicted. A `Mod.Call` API lets other mods register factions and traits.
+interaction nobody predicted, including separate switches for
+affinities and mutual darkness. A `Mod.Call` API lets other mods
+register factions and traits; observed behaviour always wins over
+registration. Light sampling is cached and staggered, so dense
+late-game spawns (water candle, battle potion, a busy dungeon)
+cost cache hits, not fresh samples per enemy.
 
 ## Building
 

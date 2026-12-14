@@ -21,7 +21,7 @@ namespace Hysteria.Common.NPCs
 	// seen, which way they faced, roughly how far. No weapon class, no
 	// potion timer, no ledger, no town anchor, no other players.
 	// A watcher that loses sight keeps walking to where you *were*.
-	// That asymmetry is the Alien/Rampant feel in miniature: the
+	// That asymmetry is the watcher feel in miniature: the
 	// campaign knows you, the individual enemy only glimpsed you.
 	//
 	// #54 closed the known leak: Behaviour.AdaptToPlayer now reads

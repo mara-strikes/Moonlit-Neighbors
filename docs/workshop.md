@@ -10,9 +10,10 @@ Moonlit Hysteria
 
 ## Short description
 
-The enemies remember. Scouts probe your town, raids learn your
-habits, factions hold grudges or accept truces. No new enemies,
-no stat padding. Vanilla or a hundred mods deep.
+The enemies remember. Do you? Scouts probe your town, raids learn
+your habits, factions hold grudges or accept truces, and darkness
+hides you from them too. No new enemies, no stat padding. Vanilla
+or a hundred mods deep.
 
 ## Description
 
@@ -36,10 +37,36 @@ keep discipline near their leader and panic, flee, or frenzy when
 it dies.
 
 Smart where it fits, dumb where it does not. Slimes stay suicidal.
-Casters stalk your flank, hold distance, and press after you drink
-a potion, because you cannot heal again yet. Ranged enemies keep
+Casters stalk your flank and hold distance. Ranged enemies keep
 their distance from a melee player. Summoners get hunted at the
 source, not through their minions.
+
+There are two kinds of knowledge here, and the gap between them
+is the point. The director knows the campaign: how much attention
+your town has drawn, what era you are in, which factions hate you.
+An individual enemy only knows what it saw. It learns your weapon
+by watching a swing or being hit by it. It presses after a potion
+only if it witnessed you drink, because you cannot heal again yet;
+arriving to find you already sick tells it nothing. Break line of
+sight and it goes to where you were. Squadmates follow a leader's
+target only if they can see it or are close enough to hear the
+shout.
+
+Darkness cuts both ways. Vanilla enemies find you in pitch black
+for no reason; here, how far a smart enemy can perceive you
+depends on the light on you. Stand dark and they genuinely lose
+you. Light-hating things see further in the dark, light-loving
+things see further in the light, and a lit enemy staring into
+darkness is glare-blinded. Enemies also have tastes that fit what
+they are: hallow things lean toward light, dungeon things shy
+from it, underworld things love lava and hate water, ocean things
+want the water, jungle things like honey, snow things avoid lava,
+bats hate light, casters keep to shadow. Heavy armour reads as a
+wall. Repeated hits from one weapon class teach spacing from that
+class. All of it is ambient pressure, never a tactic override, and
+both affinities and mutual darkness have their own config switches
+and a strength slider. Dumb enemies, bosses, and event enemies
+keep vanilla behaviour.
 
 The world reacts in small readable ways. Birds scatter and
 fireflies drop before trouble arrives. One plain line at dusk when
@@ -81,10 +108,18 @@ builds. Nothing here griefs.
 
 In development. Full planned scope is built and verified on a
 dedicated-server test rig across town layouts, including a
-protocol bot joining as a real player. It has not yet had its
-human playtest pass, so tuning will move. Expect behaviour
-changes between versions, and please report nights that felt
-unfair, boring, or confusing, with your preset and level.
+protocol bot joining as a real player. That includes a dark-cave
+perception check (dark player not found, torched player found,
+lit enemy glare-blinded looking into dark) and an 11-mod
+compatibility stack (Calamity, Thorium, Spirit, Fargo's, Magic
+Storage, Boss Checklist, dependencies) where raids launched
+in-game at simulated pre-hardmode, hardmode, and post-Plantera
+stages, plus classification of 841 modded enemy types with zero
+exceptions from this mod. Simulated stages and a bot are not a
+playthrough: it has not yet had its human playtest pass, so
+tuning will move. Expect behaviour changes between versions, and
+please report nights that felt unfair, boring, or confusing, with
+your preset and level.
 
 Built with AI assistance, human-directed. Open source, MIT.
 Source: https://github.com/mara-strikes/Moonlit-Hysteria
@@ -97,7 +132,9 @@ Source: https://github.com/mara-strikes/Moonlit-Hysteria
   Mod.Call; observed behaviour always wins over registration.
 - Performance measured on the test rig at roughly 0.9 ms per tick
   with 150 steered enemies. A frame-budget guard sheds ambient
-  scans first if your stack is already heavy.
+  scans first if your stack is already heavy. Light sampling for
+  affinities and perception is cached and staggered across ticks,
+  so dense spawns do not mean a fresh light sample per enemy.
 - English text is fully localized through the standard hjson
   system, ready for translation. Server announcements currently
   render in the server's language in multiplayer.
