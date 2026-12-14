@@ -136,7 +136,19 @@ namespace MoonlitNeighbors.Common.Ambient
 			// critters just do not perform it.
 			if (config.Level == MoonlitNeighborsLevel.Calm)
 			{
+				// Safe visible ambient (#57): no freeze/panic
+				// (#49), critters just turn to face nearby
+				// trouble. No velocity, no fake warning.
 				_freezeTicks = 0;
+				if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 30 != 0)
+					return;
+				if (npc.SpawnedFromStatue || IsPenned(npc))
+					return;
+				if (ThreatCache.TrySample(npc.Center, out Vector2 away, out float _))
+				{
+					npc.direction = away.X > 0f ? -1 : 1;
+					npc.spriteDirection = npc.direction;
+				}
 				return;
 			}
 

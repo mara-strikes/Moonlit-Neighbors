@@ -22,6 +22,7 @@ namespace MoonlitNeighbors.Common.Systems
 		private int fleeTimer;
 		private bool fleeing;
 		private bool outcomeRecorded;
+		private bool completedObservation;
 
 		private const float ObserveDistance = 40f * 16f;
 		private const int ObserveTicks = 4 * 60;
@@ -39,6 +40,7 @@ namespace MoonlitNeighbors.Common.Systems
 			fleeTimer = 0;
 			fleeing = false;
 			outcomeRecorded = false;
+			completedObservation = false;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -98,7 +100,7 @@ namespace MoonlitNeighbors.Common.Systems
 			// hang around forever: after 90s it is gone, outcome escaped.
 			if (++probeTicks > 60 * 90)
 			{
-				RecordOutcome(escaped: true);
+				RecordOutcome(escaped: true, npc);
 				npc.active = false;
 				npc.netUpdate = true;
 				return;
@@ -127,7 +129,7 @@ namespace MoonlitNeighbors.Common.Systems
 				// enough that continuing it would just be annoying.
 				if (distToTown > 120f * 16f || fleeTimer > MaxFleeTicks)
 				{
-					RecordOutcome(escaped: true);
+					RecordOutcome(escaped: true, npc);
 					npc.active = false;
 					npc.netUpdate = true;
 				}
@@ -148,7 +150,10 @@ namespace MoonlitNeighbors.Common.Systems
 				// does not wander it into someone's house.
 				npc.velocity *= 0.9f;
 				if (++observeTimer >= ObserveTicks)
+				{
+					completedObservation = true;
 					StartFleeing(npc);
+				}
 			}
 		}
 
@@ -179,10 +184,10 @@ namespace MoonlitNeighbors.Common.Systems
 		public override void OnKill(NPC npc)
 		{
 			if (isProbe)
-				RecordOutcome(escaped: false);
+				RecordOutcome(escaped: false, npc);
 		}
 
-		private void RecordOutcome(bool escaped)
+		private void RecordOutcome(bool escaped, NPC npc)
 		{
 			if (outcomeRecorded)
 				return;
@@ -193,6 +198,13 @@ namespace MoonlitNeighbors.Common.Systems
 			// go builds truce for players who were home to spare it.
 			if (Main.netMode != NetmodeID.MultiplayerClient)
 			{
+				// Intercept reward from the marked kill itself (#60),
+				// once under this outcome guard, town range retained.
+				// Timeouts/escapes never reach here.
+				if (!escaped && npc != null
+					&& Vector2.Distance(npc.Center, TownAnchor.AnchorWorld) < 120f * 16f)
+					ModContent.GetInstance<global::MoonlitNeighbors.Common.Features.FunSystem>()
+						?.OnScoutIntercepted(npc, faction);
 				var ledger = global::MoonlitNeighbors.Common.Ledger.ThreatLedger.Instance;
 				ledger.RecordProbeOutcome(faction, wipedClean: !escaped, arc);
 				if (escaped)
@@ -203,11 +215,20 @@ namespace MoonlitNeighbors.Common.Systems
 						Player player = Main.player[i];
 						if (player != null && player.active && !player.dead
 							&& Vector2.DistanceSquared(player.Center, anchor) < 1600f * 1600f)
+						{
 							// Stable PlayerKey, not display name (#43):
 							// same-named players are different people
 							// and a rename must not reset standing.
-							ledger.RecordSparedScout(faction,
-								player.GetModPlayer<global::MoonlitNeighbors.Common.Ledger.MoonlitNeighborsPlayer>().PlayerKey);
+							string key = player.GetModPlayer<global::MoonlitNeighbors.Common.Ledger.MoonlitNeighborsPlayer>().PlayerKey;
+							bool wasTruce = ledger.Of(faction).IsAtTruce(key);
+							// Clean: finished watching, unharmed. Hurt or
+							// timed-out escapes are ambiguous (#61).
+							bool clean = completedObservation && npc != null
+								&& npc.life >= npc.lifeMax;
+							ledger.RecordSparedScout(faction, key, clean);
+							if (!wasTruce && ledger.Of(faction).IsAtTruce(key))
+								Announcer.Announce(Loc.T("ScoutTruce"), Microsoft.Xna.Framework.Color.LightGreen);
+						}
 					}
 				}
 			}

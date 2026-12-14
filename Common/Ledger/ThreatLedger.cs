@@ -316,11 +316,17 @@ namespace MoonlitNeighbors.Common.Ledger
 			mem.Grudge[playerKey] = Math.Max(0f, mem.GrudgeFor(playerKey) - gain * 0.5f);
 		}
 
-		public void RecordSparedScout(Faction faction, string playerKey)
+		// Clean spare: scout completed its watch unharmed with the
+		// player present. +32 makes mercy alone reachable: four clean
+		// escapes at three-night intervals cross 100 even after dawn
+		// decay (#61). Ambiguous escapes (hurt, timed out, never
+		// finished watching) keep the small +6. Grudge gate unchanged.
+		public void RecordSparedScout(Faction faction, string playerKey, bool cleanObservation = false)
 		{
 			if (string.IsNullOrEmpty(playerKey)) return;
 			FactionMemory mem = Of(faction);
-			mem.TruceProgress[playerKey] = Math.Min(150f, mem.TruceFor(playerKey) + 6f);
+			float gain = cleanObservation ? 32f : 6f;
+			mem.TruceProgress[playerKey] = Math.Min(150f, mem.TruceFor(playerKey) + gain);
 		}
 
 		public void RecordProbeOutcome(Faction faction, bool wipedClean, EntryArc arc)

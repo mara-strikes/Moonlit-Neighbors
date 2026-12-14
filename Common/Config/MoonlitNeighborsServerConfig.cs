@@ -66,8 +66,8 @@ namespace MoonlitNeighbors.Common.Config
 		// switch in this section off leaves the core director /
 		// raid / adaptation / faction-memory game intact.
 
-		[Header("OptionalExperimental")]
-		// Default on.
+		[Header("TownReactions")]
+		// Everyday cues, not experiments (#58). Default on.
 		[DefaultValue(true)]
 		public bool CritterWarningsEnabled;
 
@@ -80,6 +80,8 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool FriendlyAIEnabled;
 
+		[Header("OptionalExperimental")]
+		// Combat/world experiments, individually reversible.
 		// Kill switch for summon/minion sense (threat priority,
 		// intercept lean, guard return). Steer-only, no stats.
 		// Default on.

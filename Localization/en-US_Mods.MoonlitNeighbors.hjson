@@ -14,6 +14,7 @@ Mods: {
 			LeaderDead: "{0} is dead, and the rest are retreating."
 			TheirLeader: Their leader
 			LeaderScarred: "{0} the Scarred"
+			LeaderSighting: "Someone saw {0} out there again."
 			Telegraph: "{0} {1} coming {2} tonight."
 			FactionWilds: Something out in the wilds
 			FactionCorruption: The corruption
@@ -55,6 +56,7 @@ Mods: {
 			HollowStart: The lamps keep flickering. Something is off about tonight.
 			TributeGone1: The tribute is gone by morning. Whatever took it seems satisfied, for now.
 			TributeGone2: The coins left by the town are gone. Someone collected.
+			ScoutTruce: The scout left unharmed, and something about that seems to have been noticed.
 			TruceGift: Something was left at the edge of town. A gift, apparently.
 			PresetCozyBuilder: Cozy builder
 			PresetVanilla: Vanilla
@@ -63,7 +65,7 @@ Mods: {
 			PresetHardcore: Hardcore
 			PresetHoldTheTown: Hold the town
 			PresetCustom: Custom
-			PresetCozyBuilderDesc: Ambient life and critter warnings, no raids. Build in peace.
+			PresetCozyBuilderDesc: Ambient life, critters quietly face trouble, no raids or panic. Build in peace.
 			PresetVanillaDesc: The intended experience. Probes, raids, adaptation, rest nights.
 			PresetHyperModdedDesc: For stacks that made you OP by Tuesday. Bigger budgets, faster learning.
 			PresetSpiceDesc: Your playthrough got boring. This fixes that, a bit rudely.
@@ -77,7 +79,8 @@ Mods: {
 				Headers: {
 					Director: Director
 					PresetKnobs: Fine tuning
-					OptionalExperimental: Optional experimental (not enemy AI)
+					TownReactions: Town reactions
+					OptionalExperimental: Optional experimental combat and world rules
 					Preset: Preset
 				}
 				Level: {
@@ -90,15 +93,15 @@ Mods: {
 				}
 				CritterWarningsEnabled: {
 					Label: Critter warnings
-					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read. Optional experimental, on by default; off leaves the core enemy AI game intact.
+					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read. On Calm they only turn to face trouble, no panic. On by default.
 				}
 				ForecastEnabled: {
 					Label: Dusk forecast
-					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing. Optional experimental, on by default; off leaves the core enemy AI game intact.
+					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing. On by default.
 				}
 				FriendlyAIEnabled: {
 					Label: Friendly AI
-					Tooltip: Town NPCs shelter, flee nearby danger, and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla. Optional experimental, on by default; off leaves the core enemy AI game intact.
+					Tooltip: Town NPCs shelter, flee nearby danger, and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla. On by default.
 				}
 				SummonSenseEnabled: {
 					Label: Summon sense
@@ -154,7 +157,7 @@ Mods: {
 				}
 				Preset: {
 					Label: Preset
-					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom. The core game is the Director and Fine tuning sections; everything under Optional experimental can be switched off without touching it.
+					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom. Director, Town reactions and Fine tuning are the core game; Optional experimental can be switched off without losing the cues.
 				}
 			}
 			MoonlitNeighborsClientConfig: {

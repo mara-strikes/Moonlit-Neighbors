@@ -775,7 +775,28 @@ namespace MoonlitNeighbors.Common.Ledger
 				}
 			}
 
-			if (wavesLeft > 0 && --waveTimer <= 0)
+			// Morale resolves BEFORE a due wave dispatches (#62):
+			// killing the leader (or mauling the squad past the
+			// threshold) on the reinforcement tick must stop the
+			// next wave, not reward the kill with a fresh squad.
+			// Leader dead or squad mauled, the rest break and run.
+			// Fleeing is information: the fight is won, and what
+			// escapes carries the memory home.
+			// No minimum squad size: a 2-3 NPC squad whose leader
+			// dies must still break (issue #36).
+			if (!retreating && squadSpawned > 0
+				&& (!leaderAlive || alive <= squadSpawned * 0.35f))
+			{
+				retreating = true;
+				wavesLeft = 0; // queued waves die with the break
+				foreach (NPC npc in squad)
+				{
+					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
+						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
+				}
+				Announce(Loc.T("RaidBreakingOff"));
+			}
+			else if (!retreating && wavesLeft > 0 && --waveTimer <= 0)
 			{
 				waveTimer = 25; // UpdateRaid runs every 30 ticks: ~12.5s between waves
 				// Snapshotted budget and arc (#48): the telegraph
@@ -785,24 +806,6 @@ namespace MoonlitNeighbors.Common.Ledger
 					AllocateWave(), withLeader: false);
 				wavesLeft--;
 				return;
-			}
-
-			// Morale: leader dead or squad mauled, the rest break and
-			// run. Fleeing is information: the fight is won, and what
-			// escapes carries the memory home.
-			// No minimum squad size: a 2-3 NPC squad whose leader
-			// dies must still break (issue #36).
-			if (!retreating && squadSpawned > 0
-				&& (!leaderAlive || alive <= squadSpawned * 0.35f))
-			{
-				retreating = true;
-				wavesLeft = 0; // no fresh wave after the break
-				foreach (NPC npc in squad)
-				{
-					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
-						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
-				}
-				Announce(Loc.T("RaidBreakingOff"));
 			}
 
 			if (alive == 0 && wavesLeft <= 0)
@@ -905,6 +908,18 @@ namespace MoonlitNeighbors.Common.Ledger
 				or Faction.Ocean or Faction.Underworld;
 			string verb = Loc.T(plural ? "VerbAre" : "VerbIs");
 			string line = Loc.T("Telegraph", who, verb, where);
+			// Returning leader tell (#63): if this faction's named
+			// survivor is alive and scarred, TagLeader will reuse
+			// that exact leader, so name them in the dusk warning
+			// before the first wave, not after combat starts.
+			// Tentative wording: the schedule can still be
+			// cancelled at nightfall, and a cancelled forecast
+			// grants nothing. Same announce line, so Silent stays
+			// silent and no extra chat message appears.
+			LeaderRecord leader = ledger.Of(faction).Leader;
+			if (leader.Alive && leader.Scars > 0
+				&& !string.IsNullOrEmpty(leader.Name))
+				line += " " + Loc.T("LeaderSighting", leader.Name);
 			string hint = ledger.AdaptationHint(faction);
 			if (hint != null)
 				line += " " + hint;

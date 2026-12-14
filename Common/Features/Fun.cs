@@ -122,10 +122,12 @@ namespace MoonlitNeighbors.Common.Features
 			probeWasTonight = probeTonight;
 		}
 
-		// Called by FunNPC when a probe-type enemy dies near town on a
-		// probe night. Interception is real counterplay: the raid it
+		// Called by ProbeSystem when the marked scout itself dies
+		// (#60: identity, not type heuristic, so hardmode Pirate
+		// Deckhand scouts count and ambient goblins do not).
+		// Interception is real counterplay: the raid it
 		// was feeding gets weaker, and the town pays a little coin.
-		internal void OnScoutIntercepted(NPC npc)
+		internal void OnScoutIntercepted(NPC npc, Faction faction)
 		{
 			// Once per night: interception is counterplay, not a farm.
 			int today = ThreatLedger.Instance.DayCount;
@@ -133,7 +135,6 @@ namespace MoonlitNeighbors.Common.Features
 				return;
 			scoutRewardDay = today;
 			ThreatLedger ledger = ThreatLedger.Instance;
-			Faction faction = ModCallApi.FactionFor(npc);
 			// One attention economy now; a single deduction.
 			ledger.AddAttention(-4f);
 			FactionMemory mem = ledger.Of(faction);
@@ -441,10 +442,8 @@ namespace MoonlitNeighbors.Common.Features
 		}
 	}
 
-	// Kill watching for the fun pass: raid kills for payout maths,
-	// scout interception on probe nights. Probe identity is private
-	// to ProbeSystem, so interception is inferred the honest way:
-	// a scout-type enemy dying near town on a probe night.
+	// Kill watching for the fun pass: raid kills for payout maths.
+	// Scout interception lives in ProbeSystem (#60).
 	public class FunNPC : GlobalNPC
 	{
 		public override void OnKill(NPC npc)
@@ -462,10 +461,8 @@ namespace MoonlitNeighbors.Common.Features
 				return;
 			}
 
-			bool scoutType = npc.type == NPCID.GoblinScout;
-			if (scoutType && DirectorSystem.ProbeTonight && !Main.dayTime
-				&& Vector2.Distance(npc.Center, RaidSystem.TownAnchor()) < 120f * 16f)
-				fun.OnScoutIntercepted(npc);
+			// Scout interception is routed by ProbeSystem from the
+			// marked probe kill (#60), never inferred from type here.
 		}
 	}
 }
