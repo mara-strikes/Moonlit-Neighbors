@@ -1,9 +1,9 @@
-# Branding: Moonlit Hysteria
+# Branding: Moonlit Neighbors
 
 Revamp pass, 2026-12-14. Docs only. Nothing here promises a
 feature that is not built; future systems get copy when they land.
 
-## Name verdict: keep Moonlit Hysteria
+## Name verdict: keep Moonlit Neighbors
 
 No strong case to rename. The name does three jobs at once:
 moonlit points at the night/director/scout loop, hysteria is the
@@ -157,7 +157,7 @@ search in the Workshop browser is still owed before any pick.
 8. **Creature Comforts** — affinities and cozy town life.
    Risk: well-known board game of the same name, cozy-only
    signal, raids invisible.
-9. **Moonlit Hysteria (keep)** — most distinctive, MLH pun,
+9. **Moonlit Neighbors (keep)** — most distinctive, MLH pun,
    top-level name matches. Risk is the whole reason for this
    section: difficulty/horror first impression, builder
    audience may never click. If kept, explainer subtitle and

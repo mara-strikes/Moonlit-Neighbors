@@ -1,10 +1,10 @@
-# Moonlit Hysteria — spec v0.9
+# Moonlit Neighbors — spec v0.9
 
 A vanilla+ Terraria mod (tModLoader) where the world learns.
 Enemies probe, adapt, retreat, and raid. Town NPCs learn to defend
 themselves. Difficulty comes from behaviour, not stat padding.
 
-Display name: **Moonlit Hysteria** (MLH; the ML is also a machine-learning
+Display name: **Moonlit Neighbors** (MLH; the ML is also a machine-learning
 pun, since the world literally learns). Internal mod name: **Hysteria**.
 Variants considered: Moonlit.Hysteria, Moonlit-Hysteria, MLHysteria.
 Scope: a big mod, full-scope planning underway with the free seats

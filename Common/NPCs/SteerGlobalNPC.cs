@@ -31,7 +31,8 @@ namespace Hysteria.Common.NPCs
 		Skirmish,    // ambient faction theatre
 		FarPressure, // async-multiplayer local pressure
 		Sauce,       // ambient watcher presence (Sauce.cs)
-		Affinity     // environmental taste / mutual darkness (Affinities.cs)
+		Affinity,    // environmental taste / mutual darkness (Affinities.cs)
+		Scent        // pheromone gradient drift (Scent.cs)
 	}
 
 	public enum SteerMode

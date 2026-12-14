@@ -1,4 +1,4 @@
-# Workshop page draft: Moonlit Hysteria
+# Workshop page draft: Moonlit Neighbors
 
 Draft only. Not published, and not to publish until a human has
 playtested (see SHIPPING.md). Copy below is written to promise
@@ -6,7 +6,7 @@ exactly what the mod does today, nothing it might do later.
 
 ## Title
 
-Moonlit Hysteria
+Moonlit Neighbors
 
 ## Short description
 
@@ -17,7 +17,7 @@ or a hundred mods deep.
 
 ## Description
 
-Moonlit Hysteria is a systems mod. It adds no new enemies, bosses,
+Moonlit Neighbors is a systems mod. It adds no new enemies, bosses,
 biomes, or items to grind. Instead it gives the enemies you already
 have a memory, a director, and a reason to care where you live.
 
@@ -158,7 +158,7 @@ with placeholders.
 ## Name check (2026-12-14)
 
 Web search found no tModLoader mod named Hysteria and no Terraria
-mod named Moonlit Hysteria. Nearest neighbours: Wysteria Mod, a
+mod named Moonlit Neighbors. Nearest neighbours: Wysteria Mod, a
 large content mod (different name, different thing), and a
 Primordial Hysteria event inside another mod. Internal name
 Hysteria appears free, but search cannot prove a negative:

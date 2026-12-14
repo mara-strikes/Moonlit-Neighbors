@@ -85,6 +85,16 @@ namespace Hysteria.Common.Config
 		[DefaultValue(1f)]
 		public float AffinityStrength;
 
+		[Header("Scent")]
+		[DefaultValue(true)]
+		public bool ScentEnabled;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float ScentStrength;
+
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]
 		[DefaultValue(HysteriaPreset.Vanilla)]

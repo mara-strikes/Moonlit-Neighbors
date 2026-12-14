@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="icon_workshop.png" width="160" height="160" alt="An amber eye watches a cabin from inside a crescent moon" />
+<img src="icon_workshop.png" width="160" height="160" alt="A lit town under a crescent moon, scout on the hill, fireflies" />
 
-# Moonlit Hysteria
+# Moonlit Neighbors
 
 **The enemies remember. Do you?**
 
@@ -14,7 +14,7 @@
 
 </div>
 
-Moonlit Hysteria is a systems mod for Terraria. It adds no new enemies.
+Moonlit Neighbors is a systems mod for Terraria. It adds no new enemies.
 Instead, it gives the world you already have a brain: enemies with a
 memory and a director, town NPCs who would rather not die, minions
 that act like they are on your side, and critters that know trouble
