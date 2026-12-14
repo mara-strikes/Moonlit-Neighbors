@@ -23,6 +23,10 @@ namespace Hysteria.Common.Systems
 		public static void Announce(string line, Color color,
 			bool chattyOnly = false)
 		{
+			// Defence in depth: never announce a raw localization key.
+			const string prefix = "Mods.Hysteria.Messages.";
+			if (line != null && line.StartsWith(prefix))
+				line = Loc.T(line.Substring(prefix.Length));
 			ModContent.GetInstance<global::Hysteria.Hysteria>()
 				.Logger.Info("[HYST-ANNOUNCE] " + line);
 			if (Main.netMode == NetmodeID.SinglePlayer)

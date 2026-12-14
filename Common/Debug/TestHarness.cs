@@ -28,6 +28,8 @@ namespace Hysteria.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_ECON") == "1";
 		private static bool ClassifyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
+		private static string SoakStage =>
+			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
 
 		private static void Log(string msg) =>
@@ -378,9 +380,42 @@ namespace Hysteria.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// Compat soak: set progression stage + seed attention + housed town,
+		// then hands off. SeatBot joins as real player, world ticks naturally.
+		private static void RunSoak()
+		{
+			string stage = SoakStage;
+			Main.hardMode = stage != "pre";
+			NPC.downedBoss1 = stage != "pre";
+			NPC.downedPlantBoss = stage == "plantera";
+			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			config.Level = HysteriaLevel.Frenzy;
+			config.ProbesEnabled = true;
+			config.ForecastEnabled = true;
+			int ax = Main.spawnTileX, ay = Main.spawnTileY;
+			int[] types = { NPCID.Guide, NPCID.Merchant, NPCID.Nurse, NPCID.Demolitionist, NPCID.DyeTrader, NPCID.Angler };
+			for (int k = 0; k < types.Length; k++)
+			{
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest-soak"), ax * 16 + (k - 2) * 32, ay * 16, types[k]);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].homeless = false;
+					Main.npc[i].homeTileX = ax + (k - 2) * 2;
+					Main.npc[i].homeTileY = ay;
+				}
+			}
+			TownAnchor.Refresh();
+			DirectorSystem.AddAttention(35f);
+			Main.moonPhase = 0;
+			Main.dayTime = true;
+			Main.time = 46500;
+			Log($"soak stage={stage} era={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} plantera={NPC.downedPlantBoss} att={DirectorSystem.Attention:F1} housed={TownAnchor.HousedNpcCount} time={Main.time}");
+		}
+
 		private static void Run()
 		{
 			if (ClassifyMode) { RunClassify(); return; }
+			if (SoakStage.Length > 0) { RunSoak(); return; }
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.
 			for (int i = 0; i < Main.maxNPCs; i++)
