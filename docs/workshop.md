@@ -90,9 +90,9 @@ town NPCs shelter and flee real danger, minions prioritise what
 is closing on you and guard you after fights, critters scatter
 before trouble and drift home after. Pressure here is behaviour,
 not numbers. Calm, Stirring, Frenzy,
-and Hysteria scale how the world pushes back, independent of
+and Full Moon scale how the world pushes back, independent of
 Classic, Expert, and Master. Recommended: Classic or Expert, plus
-Hysteria. Presets cover cozy builders, vanilla, hyper-modded runs
+Full Moon. Presets cover cozy builders, vanilla, hyper-modded runs
 that got overpowered too fast, boring playthroughs that need
 spice, hardcore, and Hold the Town for active tower defence:
 beacons that slow raiders, doors that barricade during a raid and
