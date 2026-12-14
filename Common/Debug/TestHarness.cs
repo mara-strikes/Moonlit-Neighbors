@@ -566,13 +566,13 @@ namespace MoonlitNeighbors.Common.Debug
 
 			Main.hardMode = true; // bigger era budget so waves are real
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			config.Level = MoonlitNeighborsLevel.Hysteria;
+			config.Level = MoonlitNeighborsLevel.FullMoon;
 			config.ProbesEnabled = true;
 			config.ForecastEnabled = true;
 			if (TdMode)
 			{
 				Presets.Apply(MoonlitNeighborsPreset.HoldTheTown);
-				config.Level = MoonlitNeighborsLevel.Hysteria;
+				config.Level = MoonlitNeighborsLevel.FullMoon;
 				BuildDefences(ax, ay);
 				Log($"td preset={Presets.CurrentPreset} tdEnabled={DefenceSystem.TowerDefenceActive} doors={TdDoors.Count} doorStates={DoorStates()}");
 			}

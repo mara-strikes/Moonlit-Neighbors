@@ -1,5 +1,5 @@
 Mods: {
-	Hysteria: {
+	MoonlitNeighbors: {
 		Messages: {
 			ForecastScout: A scout was seen near town today, so keep an eye out tonight.
 			ForecastFullMoonBusy: The moon is full tonight and the town has drawn a lot of attention, so expect company.
@@ -77,13 +77,12 @@ Mods: {
 				Headers: {
 					Director: Director
 					PresetKnobs: Fine tuning
-					Affinities: Affinities
-					Scent: Scent
+					OptionalExperimental: Optional experimental (not enemy AI)
 					Preset: Preset
 				}
 				Level: {
-					Label: Hysteria level
-					Tooltip: Calm is ambient life only, no probes or raids. Stirring is the intended game. Frenzy and Hysteria push harder and more often. This changes enemy behaviour, not their health or damage.
+					Label: Pressure level
+					Tooltip: Calm is ambient life only, no probes or raids. Stirring is the intended game. Frenzy and Full Moon push harder and more often. This changes enemy behaviour, not their health or damage.
 				}
 				ProbesEnabled: {
 					Label: Probes
@@ -91,19 +90,19 @@ Mods: {
 				}
 				CritterWarningsEnabled: {
 					Label: Critter warnings
-					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read.
+					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				ForecastEnabled: {
 					Label: Dusk forecast
-					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing.
+					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				FriendlyAIEnabled: {
 					Label: Friendly AI
-					Tooltip: Town NPCs shelter, flee nearby danger, and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla.
+					Tooltip: Town NPCs shelter, flee nearby danger, and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				SummonSenseEnabled: {
 					Label: Summon sense
-					Tooltip: Minions prioritise what is actually closing on you, lean toward where it is going, and drift back to guard you after a fight. No damage or speed changes. Off leaves them exactly as vanilla.
+					Tooltip: Minions prioritise what is actually closing on you, lean toward where it is going, and drift back to guard you after a fight. No damage or speed changes. Off leaves them exactly as vanilla. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				RaidBudgetMultiplier: {
 					Label: Raid budget
@@ -123,39 +122,39 @@ Mods: {
 				}
 				HollowHoursEnabled: {
 					Label: Hollow hours
-					Tooltip: Rare nights where out-of-place enemies turn up and the lamps flicker. Off means never.
+					Tooltip: Rare nights where out-of-place enemies turn up and the lamps flicker. Off means never. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				TributeEnabled: {
 					Label: Tribute
-					Tooltip: Coins you deliberately drop near town can buy standing with a faction, or buy off a raid in progress. Coins you drop by dying are never taken.
+					Tooltip: Coins you deliberately drop near town can buy standing with a faction, or buy off a raid in progress. Coins you drop by dying are never taken. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				TowerDefenceEnabled: {
 					Label: Tower defence
-					Tooltip: Active defence play. Lit campfires and lanterns slow raiders, doors barricade during raids and reopen after. Off keeps defence ambient: walls and traps still count, nothing changes your doors.
+					Tooltip: Active defence play. Lit campfires and lanterns slow raiders, doors barricade during raids and reopen after. Off keeps defence ambient: walls and traps still count, nothing changes your doors. Optional experimental, OFF by default; the Hold the Town preset turns it on.
 				}
 				AffinitiesEnabled: {
 					Label: Affinities
-					Tooltip: Enemies have tastes. Hallow things love light, dungeon things hate it, ocean things want water, underworld things shrug at lava. They drift toward what they like and out of what they hate. Dumb enemies barely care. Off means no environmental taste at all.
+					Tooltip: Enemies have tastes. Hallow things love light, dungeon things hate it, ocean things want water, underworld things shrug at lava. They drift toward what they like and out of what they hate. Dumb enemies barely care. Off means no environmental taste at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				MutualDarknessEnabled: {
 					Label: Mutual darkness
-					Tooltip: Enemies cannot see in pitch black either. Perception depends on light at both ends, so a dark cave hides you and a torch makes you a beacon. Light-lovers see further in light, light-haters further in dark. Off restores vanilla omniscience.
+					Tooltip: Enemies cannot see in pitch black either. Perception depends on light at both ends, so a dark cave hides you and a torch makes you a beacon. Light-lovers see further in light, light-haters further in dark. Off restores vanilla omniscience. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				AffinityStrength: {
 					Label: Affinity strength
-					Tooltip: How strongly tastes and darkness bend enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Never overrides raids, fleeing, or tactics.
+					Tooltip: How strongly tastes and darkness bend enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Never overrides raids, fleeing, or tactics. Optional experimental; only matters while affinities or mutual darkness are on.
 				}
 				ScentEnabled: {
 					Label: Scent trails
-					Tooltip: The world remembers where things happened, in smell. Death, danger, food, and town leave trails that decay over minutes. The evils read them strongest and come to killing fields, wild things mostly follow food and flee danger, dumb enemies follow attractive scent and ignore warnings, smart ones read danger and give it room. Works in the dark, never overrides raids, fleeing, or tactics. Off means no scent at all.
+					Tooltip: The world remembers where things happened, in smell. Death, danger, food, and town leave trails that decay over minutes. The evils read them strongest and come to killing fields, wild things mostly follow food and flee danger, dumb enemies follow attractive scent and ignore warnings, smart ones read danger and give it room. Works in the dark, never overrides raids, fleeing, or tactics. Off means no scent at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
 				ScentStrength: {
 					Label: Scent strength
-					Tooltip: How strongly scent bends enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical.
+					Tooltip: How strongly scent bends enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while scent trails are on.
 				}
 				Preset: {
 					Label: Preset
-					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom.
+					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom. The core game is the Director and Fine tuning sections; everything under Optional experimental can be switched off without touching it.
 				}
 			}
 			MoonlitNeighborsClientConfig: {

@@ -174,7 +174,7 @@ namespace MoonlitNeighbors.Common.Features
 					bundle.Level = MoonlitNeighborsLevel.Frenzy;
 					break;
 				case MoonlitNeighborsPreset.Hardcore:
-					bundle.Level = MoonlitNeighborsLevel.Hysteria;
+					bundle.Level = MoonlitNeighborsLevel.FullMoon;
 					break;
 			}
 			return bundle;

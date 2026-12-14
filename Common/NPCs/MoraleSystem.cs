@@ -97,7 +97,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				MoonlitNeighborsLevel.Calm => 0f,
 				MoonlitNeighborsLevel.Stirring => 0.7f,
 				MoonlitNeighborsLevel.Frenzy => 1.0f,
-				MoonlitNeighborsLevel.Hysteria => 1.4f,
+				MoonlitNeighborsLevel.FullMoon => 1.4f,
 				_ => 0.7f
 			};
 			float era = !Main.hardMode ? 0.5f

@@ -145,7 +145,7 @@ namespace MoonlitNeighbors.Common.Features
 
 			float chance = config.Level switch {
 				MoonlitNeighborsLevel.Frenzy => 0.10f,
-				MoonlitNeighborsLevel.Hysteria => 0.14f,
+				MoonlitNeighborsLevel.FullMoon => 0.14f,
 				_ => 0.07f
 			};
 			// A loud world gets stranger nights. Capped, still rare.

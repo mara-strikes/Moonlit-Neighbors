@@ -226,7 +226,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 			// Rest nights are guaranteed: never probe two nights running,
 			// and higher levels only shorten the gap, never remove it.
-			int minGap = ServerConfig.Level == MoonlitNeighborsLevel.Hysteria ? 2 : 3;
+			int minGap = ServerConfig.Level == MoonlitNeighborsLevel.FullMoon ? 2 : 3;
 			if (NightCount - LastProbeNight < minGap)
 			{
 				BroadcastState();
@@ -246,7 +246,7 @@ namespace MoonlitNeighbors.Common.Systems
 			float threshold = ServerConfig.Level switch
 			{
 				MoonlitNeighborsLevel.Frenzy => 7f,
-				MoonlitNeighborsLevel.Hysteria => 5f,
+				MoonlitNeighborsLevel.FullMoon => 5f,
 				_ => 10f // Stirring
 			};
 

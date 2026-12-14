@@ -86,7 +86,7 @@ namespace MoonlitNeighbors.Common.Systems
 			float probeThreshold = DirectorSystem.ServerConfig.Level switch
 			{
 				MoonlitNeighborsLevel.Frenzy => 7f,
-				MoonlitNeighborsLevel.Hysteria => 5f,
+				MoonlitNeighborsLevel.FullMoon => 5f,
 				_ => 10f // Stirring; mirrors DirectorSystem.PlanNight
 			};
 			bool highAttention = DirectorSystem.Attention >= probeThreshold;

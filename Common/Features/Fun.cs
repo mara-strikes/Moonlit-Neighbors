@@ -227,7 +227,7 @@ namespace MoonlitNeighbors.Common.Features
 			payoutLevelMult = config == null ? 1f : config.Level switch {
 				MoonlitNeighborsLevel.Stirring => 1f,
 				MoonlitNeighborsLevel.Frenzy => 1.3f,
-				MoonlitNeighborsLevel.Hysteria => 1.6f,
+				MoonlitNeighborsLevel.FullMoon => 1.6f,
 				_ => 0.8f
 			};
 			payoutDefenceMult = DefenceSystem.PayoutMultiplier;
