@@ -67,6 +67,19 @@ namespace Hysteria.Common.Config
 		[DefaultValue(false)]
 		public bool TowerDefenceEnabled;
 
+		[Header("Affinities")]
+		[DefaultValue(true)]
+		public bool AffinitiesEnabled;
+
+		[DefaultValue(true)]
+		public bool MutualDarknessEnabled;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float AffinityStrength;
+
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]
 		[DefaultValue(HysteriaPreset.Vanilla)]

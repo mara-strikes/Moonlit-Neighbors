@@ -45,7 +45,9 @@ The world reacts in small readable ways. Birds scatter and
 fireflies drop before trouble arrives. One plain line at dusk when
 the night needs a decision, silence when it does not. Town NPCs
 shelter during alerts. Rare hollow hours bring out-of-place
-enemies and flickering lamps.
+enemies and flickering lamps. Sometimes a smart enemy just
+watches you from the edge of the light for a few seconds, then
+leaves. It was not there to fight. It was there to report.
 
 ### Built for your stack, whatever it is
 

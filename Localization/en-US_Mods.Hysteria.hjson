@@ -77,6 +77,7 @@ Mods: {
 				Headers: {
 					Director: Director
 					PresetKnobs: Fine tuning
+					Affinities: Affinities
 					Preset: Preset
 				}
 				Level: {
@@ -126,6 +127,18 @@ Mods: {
 				TowerDefenceEnabled: {
 					Label: Tower defence
 					Tooltip: Active defence play. Lit campfires and lanterns slow raiders, doors barricade during raids and reopen after. Off keeps defence ambient: walls and traps still count, nothing changes your doors.
+				}
+				AffinitiesEnabled: {
+					Label: Affinities
+					Tooltip: Enemies have tastes. Hallow things love light, dungeon things hate it, ocean things want water, underworld things shrug at lava. They drift toward what they like and out of what they hate. Dumb enemies barely care. Off means no environmental taste at all.
+				}
+				MutualDarknessEnabled: {
+					Label: Mutual darkness
+					Tooltip: Enemies cannot see in pitch black either. Perception depends on light at both ends, so a dark cave hides you and a torch makes you a beacon. Light-lovers see further in light, light-haters further in dark. Off restores vanilla omniscience.
+				}
+				AffinityStrength: {
+					Label: Affinity strength
+					Tooltip: How strongly tastes and darkness bend enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Never overrides raids, fleeing, or tactics.
 				}
 				Preset: {
 					Label: Preset

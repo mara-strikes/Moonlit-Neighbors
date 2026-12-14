@@ -30,7 +30,8 @@ namespace Hysteria.Common.NPCs
 		Behaviour,   // tactics, reposition, panic, cohesion
 		Skirmish,    // ambient faction theatre
 		FarPressure, // async-multiplayer local pressure
-		Sauce        // ambient watcher presence (Sauce.cs)
+		Sauce,       // ambient watcher presence (Sauce.cs)
+		Affinity     // environmental taste / mutual darkness (Affinities.cs)
 	}
 
 	public enum SteerMode

@@ -44,8 +44,9 @@ Your shoebox NPC tower counts as a town, because of course it does.
   A leader who survives a retreat can come back with a name and a
   score to settle.
 - **A world that reacts.** Critter warnings, dusk forecasts, town
-  life, boss-night hush, hollow hours. Small readable moments, no
-  new content treadmill.
+  life, boss-night hush, hollow hours. Sometimes something just
+  watches you from the edge of the light, then leaves. Small
+  readable moments, no new content treadmill.
 - **Per-player pressure.** In multiplayer, each player sets how much
   the horde cares about them. A new player and a veteran can share a
   world without one of them having a miserable time.
