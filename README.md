@@ -62,6 +62,7 @@ Your shoebox NPC tower counts as a town, because of course it does.
   target is going, and drift back to guard you after a fight.
   Critters scatter before trouble and drift home after it.
   None of this changes anyone's damage or health, yours included.
+- **Scent trails.** Death, danger, food, and town leave scent that decays. The evils are drawn to killing fields, the hallow is repelled, dumb things follow their nose, cunning things read the warnings. Smell works in the dark, coarse and gradient-only, so it never defeats mutual darkness.
 - **Per-player pressure.** In multiplayer, each player sets how much
   the horde cares about them. A new player and a veteran can share a
   world without one of them having a miserable time.
