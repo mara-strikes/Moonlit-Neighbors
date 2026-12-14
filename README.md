@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="icon_workshop.png" width="160" height="160" alt="An amber eye watches a cabin from inside a crescent moon" />
+
 # Moonlit Hysteria
 
 **The enemies remember. Do you?**
