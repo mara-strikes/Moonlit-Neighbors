@@ -4,6 +4,8 @@ Honest gates between here and a Workshop release people rate 9/10.
 Status as of 2026-12-14, after rebrand to Moonlit Neighbors
 (display + internal `MoonlitNeighbors`, repo
 mara-strikes/Moonlit-Neighbors). Rig-complete, not human-playtested.
+Historical rig results below apply to the builds tested. Recheck them
+on the release candidate.
 
 Rule agreed up front: no Workshop publish until a human has playtested.
 Everything below respects that order.
@@ -24,21 +26,25 @@ Everything below respects that order.
 - [x] Economy fires in normal play. Fresh world, simulated normal early
       play: quiet night 1, probe night 2, raid night 4. Scouts precede
       raids, rest nights guaranteed at every level.
-- [x] Audit loop. 61 issues closed with rig evidence (#1-54, #57-58,
-      #60-63 incl. astra round). Two open, both human-shaped: #55
-      presence frequency, #59 first scout-to-raid readability measure.
+- [x] Audit loop. 59 issues closed with rig evidence (incl. astra
+      round #57-58, #60-63). Six open: #55 presence frequency,
+      #59 first scout-to-raid readability, #64 earned-progression
+      compat, #65 Workshop face, #66 experimental feel,
+      #67 per-client localization.
 - [x] Performance measured. 150 steered NPCs at ~0.88 ms/tick steady
       on the rig, frame-budget guard sheds ambient scans first.
 - [x] SeatBot playtest rig. Protocol bot joins the modded server as a
       real player without Steam, world ticks naturally, found a bug
       harness never could (issue #52, fixed).
-- [x] Icon and descriptions. Moonlit Neighbors icon v2 (lit cabins
-      under crescent, scout on hill, birds, fireflies; no eye):
-      icon.png 80x80, icon_small.png 30x30, icon_workshop.png 256x256,
-      cabins/moon readable at 30px, scout vanishes at that size.
+- [x] Icon and descriptions. Visitor-at-dusk icon (hooded visitor
+      at a lamplit cabin under crescent; symbolic, no new NPC):
+      icon.png 80x80, icon_small.png 30x30, icon_workshop.png 480x480.
       README/description/workshop current, GitHub topics tagged
       (terraria/tmodloader/ai/game-ai/living-world/mod),
       AI assistance disclosed, no playtested claim we have not earned.
+- [ ] Confirm final Moonlit Neighbors artwork and descriptions on a
+      real client. Verify the visitor reads as artwork, not a
+      promised new NPC.
 - [x] Compat in-game soak. 11-mod stack (Calamity/Thorium/Spirit/
       Fargo's/Magic Storage/Boss Checklist + deps): raids launched at
       simulated pre-hardmode/hardmode/post-Plantera, 841 modded NPC
@@ -55,7 +61,22 @@ Everything below respects that order.
 
 ## Owed: the 9/10 gates
 
-### 1. Human playtest (the gate everything else waits on)
+### 1. Human playtest
+
+Run compatibility checks in parallel. For the first human session, hide
+the README and debug overlay. Record build SHA, preset, world stage and
+whether the player had seen the mod before.
+
+1. Before play, show the icon and title. Ask what they expect to happen.
+2. After the first dusk, ask what changed and what they think caused it.
+   Record their words before explaining any mechanic.
+3. Continue through the first scout and raid, even if that takes four
+   nights or longer. Ask what they would do differently next time.
+4. Offer another night without prompting a goal. Record whether they
+   want it and why. A quiet night counts as a result.
+5. Repeat with a builder. Can they find the quiet preset unassisted?
+   Record which signs of life remain and any unwanted interruptions.
+
 - [ ] One human night minimum, ideally three sessions: fresh character,
       mid-game town, hardmode. Notes on: raid fun to fight, adaptation
       reads smart vs cheap, pacing tension vs obligation, critter
@@ -78,10 +99,14 @@ Everything below respects that order.
 - [ ] At least two tuning iterations with a playtest between them.
 
 ### 3. Compat stack test
-- [ ] Vanilla + Moonlit Neighbors alone (earned progression), full progression spot checks.
+- [ ] Vanilla + Moonlit Neighbors alone (earned progression), full
+      progression spot checks.
 - [x] Big content/QoL stack load + classifier + simulated-era soak
-      (see Done). Still owed: earned-progression play in that stack,
-      QoL client UI, wealth proxy with modded gear prices.
+      (see Done; 839 classified spawns). Still owed: earned-progression
+      play in that stack (#64), QoL client UI, classifier
+      appropriateness on modded enemies, no tactic leakage onto
+      unknown enemies, bosses untouched, wealth/capability proxy
+      sane with modded gear prices.
 - [ ] 100+ mod stack smoke: loads, no exceptions in log, perf guard
       behaviour under load.
 - Evidence needed: mod lists, log excerpts, exception count zero.
