@@ -15,8 +15,16 @@
 </div>
 
 Moonlit Hysteria is a systems mod for Terraria. It adds no new enemies.
-Instead, it gives the enemies you already have a memory, a director,
-and a reason to care where you live.
+Instead, it gives the world you already have a brain: enemies with a
+memory and a director, town NPCs who would rather not die, minions
+that act like they are on your side, and critters that know trouble
+is coming before you do.
+
+This is not a difficulty mod. Nothing here pads health or damage,
+and Calm turns the pressure off entirely while keeping the living
+world. The point is that everything in Terraria acts a bit more
+like it means it, on your side and against you, so the game feels
+like the version of itself it was always hinting at.
 
 Scouts watch your town and run home with what they saw. Raids come
 from the side you forgot to wall. If you snipe from the roof every
@@ -47,6 +55,13 @@ Your shoebox NPC tower counts as a town, because of course it does.
   life, boss-night hush, hollow hours. Sometimes something just
   watches you from the edge of the light, then leaves. Small
   readable moments, no new content treadmill.
+- **Your side got smarter too.** Town NPCs shelter during alerts,
+  flee danger that actually reaches them, and watch the door
+  instead of pacing into it. Minions prioritise what is closing
+  on you over a slime at max range, lean toward where their
+  target is going, and drift back to guard you after a fight.
+  Critters scatter before trouble and drift home after it.
+  None of this changes anyone's damage or health, yours included.
 - **Per-player pressure.** In multiplayer, each player sets how much
   the horde cares about them. A new player and a veteran can share a
   world without one of them having a miserable time.

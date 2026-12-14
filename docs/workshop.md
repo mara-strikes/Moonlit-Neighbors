@@ -85,7 +85,11 @@ events. Your AFK farm keeps working. A shoebox NPC tower counts as
 a town. A skybase does not exempt you, it changes the shape of the
 trouble: flyers and drop-ins instead of a ground assault.
 
-Difficulty here is behaviour, not numbers. Calm, Stirring, Frenzy,
+This is not a difficulty mod, and your side got smarter too:
+town NPCs shelter and flee real danger, minions prioritise what
+is closing on you and guard you after fights, critters scatter
+before trouble and drift home after. Pressure here is behaviour,
+not numbers. Calm, Stirring, Frenzy,
 and Hysteria scale how the world pushes back, independent of
 Classic, Expert, and Master. Recommended: Classic or Expert, plus
 Hysteria. Presets cover cozy builders, vanilla, hyper-modded runs

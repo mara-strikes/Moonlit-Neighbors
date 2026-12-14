@@ -1,5 +1,5 @@
 The enemies remember. Do you?
 
-Moonlit Hysteria gives the enemies you already have a memory, a director, and a reason to care where you live. Scouts watch your town and run home. Raids learn your habits. Factions hold grudges, or accept truces. Smart enemies stalk, watch from the edge of your light, and only know what they actually saw; dumb ones stay dumb. Enemies have tastes too, for light and dark, water, lava, and honey, and darkness hides you from them just as it hides them from you. No new enemies, no boss rewrites, no stat padding. Works vanilla or a hundred mods deep.
+Moonlit Hysteria is not a difficulty mod. It gives the world you already have a brain: enemies with a memory and a director, town NPCs who would rather not die, minions that act like they are on your side, and critters that sense trouble first. Scouts watch your town and run home. Raids learn your habits. Factions hold grudges, or accept truces. Smart enemies stalk, watch from the edge of your light, and only know what they actually saw; dumb ones stay dumb. Enemies have tastes too, for light and dark, water, lava, and honey, and darkness hides you from them just as it hides them from you. No new enemies, no boss rewrites, no stat padding. Works vanilla or a hundred mods deep.
 
 In development, rig-tested but not human-playtested yet. Not on the Steam Workshop yet.

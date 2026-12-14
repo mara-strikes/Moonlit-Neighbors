@@ -98,7 +98,11 @@ Mods: {
 				}
 				FriendlyAIEnabled: {
 					Label: Friendly AI
-					Tooltip: Town NPCs shelter and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla.
+					Tooltip: Town NPCs shelter, flee nearby danger, and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla.
+				}
+				SummonSenseEnabled: {
+					Label: Summon sense
+					Tooltip: Minions prioritise what is actually closing on you, lean toward where it is going, and drift back to guard you after a fight. No damage or speed changes. Off leaves them exactly as vanilla.
 				}
 				RaidBudgetMultiplier: {
 					Label: Raid budget

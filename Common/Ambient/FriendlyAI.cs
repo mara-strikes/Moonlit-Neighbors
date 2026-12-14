@@ -57,12 +57,58 @@ namespace Hysteria.Common.Ambient
 			bool calm = config != null && config.Level == HysteriaLevel.Calm;
 
 			bool hurt = npc.life < npc.lifeMax * 0.35f;
-			// Calm: no ambient steering; only hurt NPCs head home.
-			if (hurt || (!calm && TownLifeSystem.IsAlert))
-				SteerToShelter(npc, hurt);
+			// Local danger sense: a hostile actually near this NPC
+			// matters even when no global alert is up (a zombie
+			// that wandered in at noon, a scout at the door).
+			// Before this, town NPCs only reacted to director
+			// alerts and their own health bar.
+			NPC threat = NearestThreat(npc);
+			bool localDanger = threat != null;
+			// Calm: no ambient steering; hurt or locally
+			// threatened NPCs still head home. Calm is about
+			// the director, not about standing in a zombie.
+			if (hurt || localDanger || (!calm && TownLifeSystem.IsAlert))
+				SteerToShelter(npc, hurt || localDanger);
+
+			// Indoors with danger outside: face it and settle
+			// instead of pacing. Reads as watching the door.
+			if (localDanger && TownLifeSystem.IsIndoors(npc)
+				&& Vector2.Distance(npc.Center, TownLifeSystem.ShelterFor(npc)) < ShelterDeadzone * 2f)
+			{
+				npc.velocity.X *= 0.6f;
+				npc.direction = threat.Center.X > npc.Center.X ? 1 : -1;
+				npc.spriteDirection = npc.direction;
+			}
 
 			if (!calm && TownLifeSystem.IsAlert)
 				ApplySpacing(npc);
+		}
+
+		// Nearest hostile close enough to be this NPC's problem.
+		// Runs on the 10-tick stagger, town NPCs are few, and the
+		// scan breaks early on anything very close. Critters and
+		// harmless ambient life never count.
+		private static NPC NearestThreat(NPC npc)
+		{
+			const float range = 18f * 16f;
+			NPC best = null;
+			float bestSq = range * range;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				NPC other = Main.npc[i];
+				if (!other.active || other.friendly || other.townNPC
+					|| other.life <= 0 || other.damage <= 0)
+					continue;
+				float dSq = Vector2.DistanceSquared(other.Center, npc.Center);
+				if (dSq < bestSq)
+				{
+					bestSq = dSq;
+					best = other;
+					if (dSq < 6f * 16f * 6f * 16f)
+						break; // close enough, stop scanning
+				}
+			}
+			return best;
 		}
 
 		private static void SteerToShelter(NPC npc, bool hurt)

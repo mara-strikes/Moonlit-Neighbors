@@ -33,6 +33,11 @@ namespace Hysteria.Common.Config
 		[DefaultValue(true)]
 		public bool FriendlyAIEnabled;
 
+		// Kill switch for summon/minion sense (threat priority,
+		// intercept lean, guard return). Steer-only, no stats.
+		[DefaultValue(true)]
+		public bool SummonSenseEnabled;
+
 		[Header("PresetKnobs")]
 		[Range(0f, 2f)]
 		[Increment(0.05f)]

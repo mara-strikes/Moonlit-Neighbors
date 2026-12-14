@@ -33,12 +33,18 @@ namespace Hysteria.Common.Ambient
 
 		private int _freezeTicks;
 		private int _freezeCooldownUntilTick;
+		// Home point for drift-back after a scatter, so a panic
+		// does not permanently empty an area of its critters.
+		private Vector2 _home;
+		private bool _hasHome;
 
 		// Slot reuse must never inherit freeze state (#37).
 		private void ResetState()
 		{
 			_freezeTicks = 0;
 			_freezeCooldownUntilTick = 0;
+			_home = Vector2.Zero;
+			_hasHome = false;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -68,6 +74,9 @@ namespace Hysteria.Common.Ambient
 			[NPCID.Penguin] = CritterClass.Ground,
 			[NPCID.Crab] = CritterClass.Ground,
 			[NPCID.Grasshopper] = CritterClass.Ground,
+			[NPCID.LadyBug] = CritterClass.Ground,
+			[NPCID.Turtle] = CritterClass.Ground,
+			[NPCID.Seahorse] = CritterClass.Swimmer,
 			// Flyers
 			[NPCID.Bird] = CritterClass.Flyer,
 			[NPCID.BirdBlue] = CritterClass.Flyer,
@@ -146,9 +155,17 @@ namespace Hysteria.Common.Ambient
 			// not a warning language. Never panic them out.
 			if (npc.SpawnedFromStatue || IsPenned(npc))
 				return;
+			if (!_hasHome)
+			{
+				_home = npc.Center;
+				_hasHome = true;
+			}
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
+			{
+				DriftHome(npc, cls);
 				return;
+			}
 			if (!TrySpendBudget())
 				return;
 
@@ -214,6 +231,37 @@ namespace Hysteria.Common.Ambient
 					npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y, 0.8f, 0.2f);
 					break;
 			}
+		}
+
+		// After a scatter, drift back toward where this critter
+		// lives. Gentle, capped, hazard-checked like fleeing:
+		// homing must never walk a bunny into lava or off a cliff
+		// either. Home updates when the critter settles somewhere
+		// new for a while, so this is a territory, not a leash.
+		private void DriftHome(NPC npc, CritterClass cls)
+		{
+			Vector2 toHome = _home - npc.Center;
+			float dist = toHome.Length();
+			if (dist < 8f * 16f)
+			{
+				// Settled: territory recentres slowly.
+				_home = Vector2.Lerp(_home, npc.Center, 0.02f);
+				return;
+			}
+			if (dist > 90f * 16f)
+			{
+				_home = npc.Center; // too far; this is home now
+				return;
+			}
+			float cap = cls == CritterClass.Flyer ? 1.4f
+				: cls == CritterClass.Crawler ? 0.3f : 0.9f;
+			float targetX = MathHelper.Clamp(toHome.X * 0.02f, -cap, cap);
+			if (targetX != 0f && HazardAhead(npc, Math.Sign(targetX), cls))
+				return;
+			npc.velocity.X = MathHelper.Lerp(npc.velocity.X, targetX, 0.15f);
+			if (cls == CritterClass.Flyer && Math.Abs(toHome.Y) > 3f * 16f)
+				npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y,
+					MathHelper.Clamp(toHome.Y * 0.02f, -1f, 1f), 0.1f);
 		}
 
 		// A pen is an enclosure, not a 1-tile hole: scan outward in the

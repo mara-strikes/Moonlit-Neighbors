@@ -101,3 +101,108 @@ Copy tests before anything ships:
   localized, Silent honoured. Done, tuning owed after playtest.
 - Release posts: lead with a night that actually happened in
   playtest, not a feature list. Owed, needs human nights.
+
+---
+
+## Rebrand exploration, 2026-12-14 (no rename executed)
+
+Trigger: "hysteria" plus the amber eye reads difficulty /
+madness / horror at Workshop-list distance. That is the wrong
+first impression for a living-world mod. The copy already says
+"a director, not a difficulty slider", but name and icon are
+seen before copy. This section supersedes the keep verdict
+above as an open question, not a decision.
+
+Key fact: rename is cheap right now and expensive later.
+Nothing is on the Workshop, no subscribers, no save
+compatibility to break. Internal name stays `Hysteria`
+regardless (code, config, localization keys untouched);
+only displayName, repo name (optional, GitHub redirects),
+icon, and copy would change. "Hysteria" can survive as the
+top pressure level in-game, where context explains it.
+
+### Name candidates, ranked
+
+Scored on: says living world / memory, does not say
+difficulty, works for builder and fighter, searchable.
+Web search 2026-12-14 found no exact Terraria-mod hit for
+the top candidates; that cannot prove a negative. Exact-name
+search in the Workshop browser is still owed before any pick.
+
+1. **Moonlit Neighbors** — factions, town, truces, gifts,
+   grudges with the people next door. Keeps "Moonlit" equity
+   and the night loop, drops the madness. Funny in a Terraria
+   way. Risk: reads cozy/NPC-only, undersells raids; tagline
+   ("The enemies remember. Do you?") has to carry the teeth.
+   US spelling for Workshop search.
+2. **Second Nature** — habits, adaptation, ecology, vanilla+
+   feel in two words. Best pure positioning. Risk: generic
+   phrase, weak searchability, loses the moon/night identity
+   and the icon lineage entirely.
+3. **The Wilds Remember** — memory and living world explicit.
+   Risk: poetic, slightly horror-adjacent, could read as a
+   biome/content mod, longest of the set.
+4. **Moonlit Memory** — minimal swap, keeps alliteration and
+   icon moon. Risk: soft, reads story/lore mod, singular
+   "memory" undersells a whole reacting world.
+5. **Old Habits** — charming, adaptation is literally enemies
+   learning habits. Risk: very generic, no world/night signal,
+   faint addiction connotation.
+6. **Dusk Ledger** — grudge/truce bookkeeping, director with
+   a notebook. Most unique/searchable of the set. Risk: cold,
+   accounting-flavoured, least "living".
+7. **Common Ground** — truce and builder-friendly. Risk:
+   generic, same-name Workshop mods exist in other games,
+   reads terrain/building.
+8. **Creature Comforts** — affinities and cozy town life.
+   Risk: well-known board game of the same name, cozy-only
+   signal, raids invisible.
+9. **Moonlit Hysteria (keep)** — most distinctive, MLH pun,
+   top-level name matches. Risk is the whole reason for this
+   section: difficulty/horror first impression, builder
+   audience may never click. If kept, explainer subtitle and
+   new icon become mandatory, not optional.
+
+Hybrid worth testing: display name from 1-2, subtitle
+"a living-world systems mod", tagline unchanged. The tagline
+is doing the memory work in every variant; keep it.
+
+### Iconography directions, ranked
+
+Problem with current icon: a disembodied eye is surveillance/
+horror shorthand, and deep purple-black grading compounds it.
+Direction: living diorama, brighter dusk, no eye.
+
+1. **Town under a crescent hill** — crescent moon becomes the
+   horizon arc; lit cabin, one small scout silhouette at the
+   town edge, birds scattering, fireflies. Scout/town/world
+   triangle, same composition lineage, zero horror. Works
+   with Moonlit Neighbors or Moonlit Memory.
+2. **Tracks around the cabin** — footprints circling a lantern
+   path in grass/snow, cabin window lit. "They were here,
+   they remember the way." Memory without a watcher face.
+3. **Campfire truce** — two small silhouettes either side of
+   a fire/tribute, moon above. Truce/gift/faction story;
+   risk: reads multiplayer/co-op at thumbnail size.
+4. **Habitat cross-section** — three stacked bands (surface
+   town, dark cave, water/lava) with a creature in each.
+   Affinities/ecology in one image; risk: busy at 30px,
+   needs brutal simplification.
+5. **Moon-phase ring over town** — calendar of moons around
+   the cabin. Director/pacing/memory over nights; risk:
+   abstract, could read astronomy/time mod.
+6. **Open ledger with footprints** — only if Dusk Ledger
+   wins; book plus tracks plus moon. Risk: reads lore/wiki.
+
+Rules for any direction: no eye, no horror grading, lift the
+palette (dusk teal/mint/amber, keep amber as continuity),
+three shapes max, must read at 30px and in greyscale, test
+beside real Workshop thumbnails before committing.
+
+### Decision process (owed, human call)
+
+Pick two name finalists, mock both icons at thumbnail size,
+five-second test with a builder, a fighter, and a new player
+("what does this mod do?"), exact-name Workshop search, then
+decide. Internal `Hysteria` stays either way. No rename has
+been executed; displayName, repo, and icon are unchanged.
