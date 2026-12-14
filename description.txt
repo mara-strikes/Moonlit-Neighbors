@@ -1,5 +1,9 @@
-The enemies remember. Do you?
+The birds scatter. Someone’s watching from the edge of your light.
 
-Moonlit Neighbors is not a difficulty mod. It gives the world you already have a brain: enemies with a memory and a director, town NPCs who would rather not die, minions that act like they are on your side, and critters that sense trouble first. Scouts watch your town and run home. Raids learn your habits. Factions hold grudges, or accept truces. Smart enemies stalk, watch from the edge of your light, and only know what they actually saw; dumb ones stay dumb. Enemies have tastes too, for light and dark, water, lava, and honey, and darkness hides you from them just as it hides them from you. No new enemies, no boss rewrites, no stat padding. Works vanilla or a hundred mods deep.
+Moonlit Neighbors gives Terraria’s towns, critters and enemies new ways to react to each other. A wounded neighbor heads home. A scout gets away. The next time a faction visits, it might bring a raid or leave a gift.
 
-In development, rig-tested but not human-playtested yet. Not on the Steam Workshop yet.
+Stirring, the default, lets pressure build as you play. Watch the dusk forecast for trouble. For a quiet build, choose Cozy Builder before you start. It stops new probes and raids. Tower defence stays off unless you opt in.
+
+No new enemies or boss AI rewrites. Raid leaders have 50% more health. The hooded visitor in the icon is symbolic.
+
+In development. Tested on a dedicated server with a bot, including an 11-mod stack. Human playtesting is still ahead. English only. Made with AI assistance.

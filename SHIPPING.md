@@ -1,8 +1,7 @@
 # Shipping checklist: what 9/10 takes
 
 Honest gates between here and a Workshop release people rate 9/10.
-Status as of 2026-12-14, commit 52636ce. Audit rating today: 6/10
-shippable, 8/10 design/systems prototype.
+Release review baseline 30fdbb2. Historical rig results below apply to the builds tested. Recheck them on the release candidate.
 
 Rule agreed up front: no Workshop publish until a human has playtested.
 Everything below respects that order.
@@ -22,15 +21,13 @@ Everything below respects that order.
       play: quiet night 1, probe night 2, raid night 4. Scouts precede
       raids, rest nights guaranteed at every level.
 - [x] Audit loop closed. 52 issues filed across three audit rounds,
-      all fixed and closed with rig evidence. Zero open.
+      all fixed and closed with rig evidence. Track newer work separately.
 - [x] Performance measured. 150 steered NPCs at ~0.88 ms/tick steady
       on the rig, frame-budget guard sheds ambient scans first.
 - [x] SeatBot playtest rig. Protocol bot joins the modded server as a
       real player without Steam, world ticks naturally, found a bug
       harness never could (issue #52, fixed).
-- [x] Icon and descriptions. Watchful crescent icon merged (PR #53),
-      README/description/workshop text current, shields accurate,
-      AI assistance disclosed, no playtested claim we have not earned.
+- [ ] Confirm final Moonlit Neighbors artwork and descriptions on a real client. Verify the visitor reads as artwork, not a promised new NPC.
 - [x] Anti-grief rules audited. No storage/wiring/build damage,
       barricades restore exact tiles, tribute only eats freshly dropped
       owner coins, Calm means calm, kill switch per system.
@@ -40,7 +37,22 @@ Everything below respects that order.
 
 ## Owed: the 9/10 gates
 
-### 1. Human playtest (the gate everything else waits on)
+### 1. Human playtest
+
+Run compatibility checks in parallel. For the first human session, hide
+the README and debug overlay. Record build SHA, preset, world stage and
+whether the player had seen the mod before.
+
+1. Before play, show the icon and title. Ask what they expect to happen.
+2. After the first dusk, ask what changed and what they think caused it.
+   Record their words before explaining any mechanic.
+3. Continue through the first scout and raid, even if that takes four
+   nights or longer. Ask what they would do differently next time.
+4. Offer another night without prompting a goal. Record whether they
+   want it and why. A quiet night counts as a result.
+5. Repeat with a builder. Can they find the quiet preset unassisted?
+   Record which signs of life remain and any unwanted interruptions.
+
 - [ ] One human night minimum, ideally three sessions: fresh character,
       mid-game town, hardmode. Notes on: raid fun to fight, adaptation
       reads smart vs cheap, pacing tension vs obligation, critter
@@ -54,7 +66,7 @@ Everything below respects that order.
 
 ### 2. Tuning passes (from playtest, not vibes)
 - [ ] Attention economy in real hands: probe/raid cadence at Stirring,
-      Frenzy, Hysteria across eras. Simulated shape is right; real
+      Frenzy, Full Moon across eras. Simulated shape is right; real
       kill/mining rates will differ.
 - [ ] Raid budget and composition per era, payout curve, tribute price.
 - [ ] Behaviour numbers: stalk distance, flank speed, potion-press
@@ -63,7 +75,8 @@ Everything below respects that order.
 - [ ] At least two tuning iterations with a playtest between them.
 
 ### 3. Compat stack test
-- [ ] Vanilla + Hysteria alone, full progression spot checks.
+- [ ] Vanilla + Moonlit Neighbors alone, full progression spot checks.
+- Existing evidence from the README covers an 11-mod bot run with simulated progression and 839 classified spawns. It does not establish UI compatibility or full progression.
 - [ ] Big content stack: Calamity or Thorium class mod, confirm
       classifier appropriateness on modded enemies, no tactic leakage
       onto unknown enemies, bosses untouched.
@@ -99,7 +112,7 @@ Everything below respects that order.
 - [ ] Page copy from description_workshop.txt, screenshots from real
       play (raid night, scout, critters, config), not mockups.
 - [ ] AI-use disclosure on page, matching README honesty.
-- [ ] Internal mod name uniqueness checked on Workshop (`Hysteria`).
+- [ ] Internal mod name uniqueness checked on Workshop (`MoonlitNeighbors`).
 - [ ] Author name confirmed by owner (build.txt says mara, unconfirmed).
 - [ ] Tags, dependencies (none), version compatibility stated.
 

@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="icon_workshop.png" width="160" height="160" alt="A lit town under a crescent moon, scout on the hill, fireflies" />
+<img src="icon_workshop.png" width="160" height="160" alt="A hooded visitor peers into a lamplit cabin beneath a crescent moon" />
 
 # Moonlit Neighbors
 
-**The enemies remember. Do you?**
+**The birds scatter. Someone’s watching from the edge of your light.**
 
 [![tModLoader](https://img.shields.io/badge/tModLoader-v2026.10.3.1-blue?style=flat-square)](https://store.steampowered.com/app/1281930/tModLoader/)
 [![Terraria](https://img.shields.io/badge/Terraria-1.4.4.9-green?style=flat-square)](https://terraria.org/)
@@ -14,39 +14,31 @@
 
 </div>
 
-Moonlit Neighbors is a systems mod for Terraria. It adds no new enemies.
-Instead, it gives the world you already have a brain: enemies with a
-memory and a director, town NPCs who would rather not die, minions
-that act like they are on your side, and critters that know trouble
-is coming before you do.
+A wounded neighbor heads home. The birds go quiet. Something stops just
+outside the torchlight, then slips away when you turn to look.
 
-This is not a difficulty mod. Nothing here pads health or damage,
-and Calm turns the pressure off entirely while keeping the living
-world. The point is that everything in Terraria acts a bit more
-like it means it, on your side and against you, so the game feels
-like the version of itself it was always hinting at.
+Moonlit Neighbors changes how Terraria’s existing creatures notice danger,
+choose targets and remember encounters. Scouts can escape with information.
+Factions can hold a grudge, accept tribute or leave a gift. The visitor in
+the artwork represents that uncertainty. There’s no new NPC to find.
 
-Scouts watch your town and run home with what they saw. Raids come
-from the side you forgot to wall. If you snipe from the roof every
-night, they stop lining up under the roof. Farm a faction hard enough
-and it learns your name; leave it alone, spare its scouts, leave
-tribute, and it might start leaving gifts instead. Birds scatter
-before trouble arrives. Fireflies drop when the night is going to be
-busy. Your town NPCs act like people who would rather not die.
+### Pick your first night
 
-It is built to sit on top of whatever you already play: vanilla, or a
-hundred mods deep. Enemies from other mods are classified by what
-they do, not by a hardcoded list, and anything we do not understand
-gets left alone. Bosses are untouched. Your AFK farm keeps working.
-Your shoebox NPC tower counts as a town, because of course it does.
+- **Stirring** is the default. Keep the dusk forecast on and watch for
+  scouts as pressure builds. Raids can make combat harder.
+- **Cozy Builder** sets the director to Calm and disables probes. Choose
+  it before building to avoid new raids. A raid already underway finishes.
+  Some ambient reactions, including critter warnings, also go quiet.
+- **Hold the Town** opts into tower defence, including temporary door
+  barricades. Leave it off if you want doors left alone.
 
 ## What it does
 
 - **A director, not a difficulty slider.** Pressure builds and
   releases over nights. Probes first, raids later, rest nights
-  guaranteed. Behaviour changes, not HP padding.
+  guaranteed. Named raid leaders have 50% more health.
 - **Adaptation you can read.** Composition, entry point, and timing
-  shift based on how you actually fight, telegraphed a night ahead
+  shift based on how you actually fight, telegraphed at dusk
   so you can counter it.
 - **Faction memory.** Grudges, fear, and truces, tracked per player.
   A leader who survives a retreat can come back with a name and a
@@ -79,7 +71,7 @@ Your shoebox NPC tower counts as a town, because of course it does.
   if they can see it themselves or hear the shout.
 - **Watchers.** Rarely, a smart enemy stops at the edge of your
   light, watches for a few seconds, and leaves if you face it or
-  close in. It was not there to fight. It was there to report.
+  close in. Unlike a scout, a watcher currently leaves without reporting.
   Capped hard so it stays a moment, not a gimmick.
 - **Phobias and philias.** Enemies have tastes that fit what they
   are: hallow things lean toward light, dungeon things shy from
@@ -122,8 +114,7 @@ Your shoebox NPC tower counts as a town, because of course it does.
 - No boss AI rewrites. No player movement or combat changes.
 - No griefing. Raids target you and your town, never your storage,
   wiring, or builds.
-- No stat inflation dressed up as difficulty. Master mode already
-  does that; this is the other thing.
+- No across-the-board health increase. Raid leaders are the exception.
 
 ## Status
 
@@ -153,8 +144,8 @@ Recent rig evidence, stated plainly so nobody has to guess what
   839 spawned and classified, the rest left safely alone, zero
   exceptions from this mod.
 
-Not human-playtested yet, and not on the Steam Workshop. That order
-is deliberate: a person plays a night first, then it ships.
+Human playtesting, live multiplayer and a 100-mod smoke test remain open.
+See [the shipping checklist](SHIPPING.md) for release criteria.
 
 Targets tModLoader stable v2026.10.3.1 (Terraria 1.4.4.9).
 
