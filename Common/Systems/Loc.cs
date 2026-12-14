@@ -12,11 +12,27 @@ namespace MoonlitNeighbors.Common.Systems
 	// dedicated server may not have the culture loaded at all.
 	// So Loc falls back to the shipped English text whenever
 	// localization resolution returns the key itself.
+	// A localized message in two forms: NetworkText.FromKey for
+	// per-client rendering in multiplayer (#67, each client renders
+	// in its own language; the server never bakes its language into
+	// the packet), and the server-rendered string for logs and
+	// singleplayer. Nested LocMsg args stay nested NetworkText, so
+	// composed lines (telegraph = faction + verb + arc) localize
+	// whole, not fragment by fragment on the server.
+	public readonly struct LocMsg
+	{
+		public readonly NetworkText Net;
+		public readonly string Rendered;
+		public LocMsg(NetworkText net, string rendered)
+		{ Net = net; Rendered = rendered; }
+	}
+
 	internal static class Loc
 	{
 		private static readonly Dictionary<string, string> Fallback =
 			new Dictionary<string, string>
 		{
+			["Join2"] = "{0} {1}",
 			["ForecastScout"] = "A scout was seen near town today, so keep an eye out tonight.",
 			["ForecastFullMoonBusy"] = "The moon is full tonight and the town has drawn a lot of attention, so expect company.",
 			["ForecastFullMoonQuiet"] = "The moon is full tonight, but nothing unusual is expected.",
@@ -89,6 +105,26 @@ namespace MoonlitNeighbors.Common.Systems
 			["PresetHoldTheTownDesc"] = "Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.",
 			["PresetCustomDesc"] = "Your own mix."
 		};
+
+		public static LocMsg M(string key, params object[] args)
+		{
+			args ??= System.Array.Empty<object>();
+			var netArgs = new object[args.Length];
+			var strArgs = new object[args.Length];
+			for (int i = 0; i < args.Length; i++)
+			{
+				if (args[i] is LocMsg m)
+				{ netArgs[i] = m.Net; strArgs[i] = m.Rendered; }
+				else
+				{ netArgs[i] = args[i]; strArgs[i] = args[i]; }
+			}
+			return new LocMsg(
+				NetworkText.FromKey("Mods.MoonlitNeighbors.Messages." + key, netArgs),
+				T(key, strArgs));
+		}
+
+		// Two localized sentences as one announce line.
+		public static LocMsg Join(LocMsg a, LocMsg b) => M("Join2", a, b);
 
 		public static string T(string key, params object[] args)
 		{

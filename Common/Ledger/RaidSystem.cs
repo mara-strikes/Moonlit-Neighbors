@@ -701,8 +701,8 @@ namespace MoonlitNeighbors.Common.Ledger
 				// grudge gets no name at all.
 				string display = DisplayNameForKey(leader.GrudgePlayerKey);
 				Announce(display != null
-					? Loc.T("LeaderBackRemembers", leader.Name, display)
-					: Loc.T("LeaderBack", leader.Name));
+					? Loc.M("LeaderBackRemembers", leader.Name, display)
+					: Loc.M("LeaderBack", leader.Name));
 			}
 		}
 
@@ -745,7 +745,7 @@ namespace MoonlitNeighbors.Common.Ledger
 					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
 						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
 				}
-				Announce(Loc.T("RaidDawnRetreat"));
+				Announce(Loc.M("RaidDawnRetreat"));
 			}
 			if (forcedRetreat && now >= forceEndTick)
 			{
@@ -794,7 +794,7 @@ namespace MoonlitNeighbors.Common.Ledger
 					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
 						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
 				}
-				Announce(Loc.T("RaidBreakingOff"));
+				Announce(Loc.M("RaidBreakingOff"));
 			}
 			else if (!retreating && wavesLeft > 0 && --waveTimer <= 0)
 			{
@@ -864,7 +864,7 @@ namespace MoonlitNeighbors.Common.Ledger
 				if (markedAtStart)
 					coins = (int)(coins * 1.5f);
 				DropCoinsExact(anchor, coins);
-				Announce(Loc.T("RaidTownHeld"));
+				Announce(Loc.M("RaidTownHeld"));
 			}
 
 			// Raid spends attention proportionally (simulated
@@ -884,30 +884,30 @@ namespace MoonlitNeighbors.Common.Ledger
 			// into a near-guaranteed payout.
 		}
 
-		private string TelegraphLine(Faction faction, EntryArc arc, ThreatLedger ledger)
+		private LocMsg TelegraphLine(Faction faction, EntryArc arc, ThreatLedger ledger)
 		{
-			string who = faction switch {
-				Faction.Wilds => Loc.T("FactionWilds"),
-				Faction.Corruption => Loc.T("FactionCorruption"),
-				Faction.Crimson => Loc.T("FactionCrimson"),
-				Faction.Jungle => Loc.T("FactionJungle"),
-				Faction.Snow => Loc.T("FactionSnow"),
-				Faction.Desert => Loc.T("FactionDesert"),
-				Faction.Ocean => Loc.T("FactionOcean"),
-				Faction.Underworld => Loc.T("FactionUnderworld"),
-				Faction.Hallow => Loc.T("FactionHallow"),
-				_ => Loc.T("FactionDungeon")
+			LocMsg who = faction switch {
+				Faction.Wilds => Loc.M("FactionWilds"),
+				Faction.Corruption => Loc.M("FactionCorruption"),
+				Faction.Crimson => Loc.M("FactionCrimson"),
+				Faction.Jungle => Loc.M("FactionJungle"),
+				Faction.Snow => Loc.M("FactionSnow"),
+				Faction.Desert => Loc.M("FactionDesert"),
+				Faction.Ocean => Loc.M("FactionOcean"),
+				Faction.Underworld => Loc.M("FactionUnderworld"),
+				Faction.Hallow => Loc.M("FactionHallow"),
+				_ => Loc.M("FactionDungeon")
 			};
-			string where = arc switch {
-				EntryArc.West => Loc.T("ArcWest"),
-				EntryArc.East => Loc.T("ArcEast"),
-				EntryArc.Above => Loc.T("ArcAbove"),
-				_ => Loc.T("ArcBelow")
+			LocMsg where = arc switch {
+				EntryArc.West => Loc.M("ArcWest"),
+				EntryArc.East => Loc.M("ArcEast"),
+				EntryArc.Above => Loc.M("ArcAbove"),
+				_ => Loc.M("ArcBelow")
 			};
 			bool plural = faction is Faction.Snow or Faction.Desert
 				or Faction.Ocean or Faction.Underworld;
-			string verb = Loc.T(plural ? "VerbAre" : "VerbIs");
-			string line = Loc.T("Telegraph", who, verb, where);
+			LocMsg verb = Loc.M(plural ? "VerbAre" : "VerbIs");
+			LocMsg line = Loc.M("Telegraph", who, verb, where);
 			// Returning leader tell (#63): if this faction's named
 			// survivor is alive and scarred, TagLeader will reuse
 			// that exact leader, so name them in the dusk warning
@@ -919,14 +919,14 @@ namespace MoonlitNeighbors.Common.Ledger
 			LeaderRecord leader = ledger.Of(faction).Leader;
 			if (leader.Alive && leader.Scars > 0
 				&& !string.IsNullOrEmpty(leader.Name))
-				line += " " + Loc.T("LeaderSighting", leader.Name);
-			string hint = ledger.AdaptationHint(faction);
+				line = Loc.Join(line, Loc.M("LeaderSighting", leader.Name));
+			LocMsg? hint = ledger.AdaptationHint(faction);
 			if (hint != null)
-				line += " " + hint;
+				line = Loc.Join(line, hint.Value);
 			return line;
 		}
 
-		internal static void Announce(string line) =>
+		internal static void Announce(LocMsg line) =>
 			Announcer.Announce(line, new Color(255, 220, 160));
 
 		private static void DropCoinsExact(Vector2 pos, int copper)
@@ -1248,7 +1248,7 @@ namespace MoonlitNeighbors.Common.Ledger
 					mem.Leader.Alive = false;
 					mem.Fear = Math.Min(100f, mem.Fear + 25f);
 					string name = string.IsNullOrEmpty(mem.Leader.Name) ? Loc.T("TheirLeader") : mem.Leader.Name;
-					RaidSystem.Announce(Loc.T("LeaderDead", name));
+					RaidSystem.Announce(name == Loc.T("TheirLeader") ? Loc.M("LeaderDead", Loc.M("TheirLeader")) : Loc.M("LeaderDead", name));
 					mem.Leader.Name = "";
 					mem.Leader.GrudgePlayerKey = "";
 					mem.Leader.Scars = 0;

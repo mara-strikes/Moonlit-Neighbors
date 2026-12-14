@@ -315,9 +315,9 @@ namespace MoonlitNeighbors.Common.Features
 			ledger.OfferTribute(collector, donorKey, taken);
 			bool nowTruce = ledger.Of(collector).IsAtTruce(donorKey);
 			if (nowTruce && !wasTruce)
-				Announce(Loc.T("TributeGone1"));
+				Announce(Loc.M("TributeGone1"));
 			else
-				Announce(Loc.T("TributeGone2"));
+				Announce(Loc.M("TributeGone2"));
 			return true;
 		}
 
@@ -372,7 +372,7 @@ namespace MoonlitNeighbors.Common.Features
 				+ new Vector2(Main.rand.Next(-240, 241), -48f);
 			(int type, int stack) = GiftFor(giver);
 			Item.NewItem(new EntitySource_Misc("MoonlitNeighborsTruceGift"), pos, type, stack);
-			Announce(Loc.T("TruceGift"));
+			Announce(Loc.M("TruceGift"));
 		}
 
 		// Faction-flavoured, modest, era-safe. Weird beats valuable:
@@ -426,7 +426,7 @@ namespace MoonlitNeighbors.Common.Features
 			return best;
 		}
 
-		internal static void Announce(string line) =>
+		internal static void Announce(LocMsg line) =>
 			Announcer.Announce(line, new Color(255, 220, 160));
 	}
 }

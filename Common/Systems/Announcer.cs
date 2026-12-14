@@ -20,13 +20,30 @@ namespace MoonlitNeighbors.Common.Systems
 	// not chattyOnly and reach Vanilla and Chatty alike.
 	public static class Announcer
 	{
+		// Localized announce (#67): server sends NetworkText.FromKey,
+		// each client renders in its own language. Rendered string
+		// is only for the server log and singleplayer.
+		public static void Announce(LocMsg msg, Color color,
+			bool chattyOnly = false) =>
+			Send(msg.Net, msg.Rendered, color, chattyOnly);
+
+		// Literal announce for non-localized lines only. A raw
+		// localization key passed here is resolved, never shown.
 		public static void Announce(string line, Color color,
 			bool chattyOnly = false)
 		{
-			// Defence in depth: never announce a raw localization key.
 			const string prefix = "Mods.MoonlitNeighbors.Messages.";
 			if (line != null && line.StartsWith(prefix))
-				line = Loc.T(line.Substring(prefix.Length));
+			{
+				Announce(Loc.M(line.Substring(prefix.Length)), color, chattyOnly);
+				return;
+			}
+			Send(NetworkText.FromLiteral(line ?? ""), line ?? "", color, chattyOnly);
+		}
+
+		private static void Send(NetworkText net, string line, Color color,
+			bool chattyOnly)
+		{
 			ModContent.GetInstance<global::MoonlitNeighbors.MoonlitNeighbors>()
 				.Logger.Info("[HYST-ANNOUNCE] " + line);
 			if (Main.netMode == NetmodeID.SinglePlayer)
@@ -47,8 +64,7 @@ namespace MoonlitNeighbors.Common.Systems
 					if (!Wants(player.GetModPlayer<MoonlitNeighborsPlayer>()
 						.ChattinessLevel, chattyOnly))
 						continue;
-					ChatHelper.SendChatMessageToClient(
-						NetworkText.FromLiteral(line), color, i);
+					ChatHelper.SendChatMessageToClient(net, color, i);
 				}
 			}
 		}

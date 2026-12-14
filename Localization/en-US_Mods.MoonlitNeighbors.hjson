@@ -1,6 +1,7 @@
 Mods: {
 	MoonlitNeighbors: {
 		Messages: {
+			Join2: "{0} {1}"
 			ForecastScout: A scout was seen near town today, so keep an eye out tonight.
 			ForecastFullMoonBusy: The moon is full tonight and the town has drawn a lot of attention, so expect company.
 			ForecastFullMoonQuiet: The moon is full tonight, but nothing unusual is expected.
@@ -154,6 +155,14 @@ Mods: {
 				ScentStrength: {
 					Label: Scent strength
 					Tooltip: How strongly scent bends enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while scent trails are on.
+				}
+				PresenceEnabled: {
+					Label: Presence watchers
+					Tooltip: Rarely, something stops at the edge of your light, watches, and leaves. If it gets away it reports a little, so attention rises slightly and its faction favours the way it came. Killing it stops the report. Optional experimental, on by default; off leaves the core enemy AI game intact.
+				}
+				PresenceFrequency: {
+					Label: Presence frequency
+					Tooltip: How often watchers turn up. 1 is normal and rare, 0.5 is rarer, 2 is twice as often, 0 is effectively never. Later eras allow slightly bolder watchers. Optional experimental; only matters while presence watchers are on.
 				}
 				Preset: {
 					Label: Preset

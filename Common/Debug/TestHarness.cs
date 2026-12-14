@@ -32,6 +32,24 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
+		private static bool EarnedMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
+		// Earned-progression state machine (#64): natural ticking
+		// with SeatBot player, clock accelerated x60 (disclosed rig
+		// speed only). Progression flags are NOT set by the harness:
+		// Eye/Wall/Plantera are spawned and killed, vanilla death
+		// code sets downedBoss1/hardMode/downedPlantBoss, boss-kill
+		// attention (+12) is earned through OnKill. Each stage then
+		// waits for a real probe/raid cycle, kills the raid squad,
+		// and logs payout coins. Compat stack = whatever mods the
+		// rig save has enabled; mod list is logged at setup.
+		private static int earnedStage = -1; // -1 setup, 0 eye, 1 wall, 2 plantera, 3 done
+		private static int earnedTick;
+		private static int earnedStageStartDay;
+		private static bool earnedRaidSeen;
+		private static bool earnedProbeSeen;
+		private static long earnedCoinsBefore;
+		private static int earnedExceptions;
 		// Dark-cave state machine (natural ticking, SeatBot player).
 		private static int darkPhase;
 		private static int darkTick;
@@ -450,6 +468,7 @@ namespace MoonlitNeighbors.Common.Debug
 
 		public override void PostUpdateWorld()
 		{
+			if (EarnedMode) { EarnedTick(); return; }
 			if (!DarkMode || darkPhase >= 3)
 				return;
 			Player player = null;
@@ -550,8 +569,211 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 		}
 
+		private static long CoinTotal()
+		{
+			long total = 0;
+			for (int i = 0; i < Main.maxItems; i++)
+			{
+				Item it = Main.item[i];
+				if (it == null || !it.active) continue;
+				total += it.type switch {
+					ItemID.CopperCoin => it.stack,
+					ItemID.SilverCoin => it.stack * 100L,
+					ItemID.GoldCoin => it.stack * 10000L,
+					ItemID.PlatinumCoin => it.stack * 1000000L,
+					_ => 0L
+				};
+			}
+			return total;
+		}
+
+		private static void KillNpc(NPC npc)
+		{
+			if (npc == null || !npc.active) return;
+			npc.life = 1;
+			npc.StrikeNPC(new NPC.HitInfo {
+				Damage = 999999, HitDirection = 1, Crit = true
+			}, false, false);
+			if (npc.active && npc.life > 0)
+			{
+				npc.life = 0;
+				npc.checkDead();
+			}
+		}
+
+		private static void RunEarnedSetup()
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			config.Level = MoonlitNeighborsLevel.Frenzy;
+			config.ProbesEnabled = true;
+			config.ForecastEnabled = true;
+			int ax = Main.spawnTileX, ay = Main.spawnTileY;
+			int[] types = { NPCID.Guide, NPCID.Merchant, NPCID.Nurse, NPCID.Demolitionist, NPCID.DyeTrader, NPCID.Angler };
+			for (int k = 0; k < types.Length; k++)
+			{
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest-earned"), ax * 16 + (k - 2) * 32, ay * 16, types[k]);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].homeless = false;
+					Main.npc[i].homeTileX = ax + (k - 2) * 2;
+					Main.npc[i].homeTileY = ay;
+				}
+			}
+			TownAnchor.Refresh();
+			string mods = "";
+			foreach (Mod m in ModLoader.Mods) mods += m.Name + " ";
+			Main.dayTime = true;
+			Main.time = 20000;
+			Log($"earned setup mods=[{mods.Trim()}] era={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} boss1={NPC.downedBoss1} plantera={NPC.downedPlantBoss} att={DirectorSystem.Attention:F1} housed={TownAnchor.HousedNpcCount} fresh={( !Main.hardMode && !NPC.downedBoss1 && !NPC.downedPlantBoss)}");
+			earnedStage = -1;
+		}
+
+		private static Player EarnedPlayer()
+		{
+			for (int i = 0; i < Main.maxPlayers; i++)
+			{
+				Player pl = Main.player[i];
+				if (pl != null && pl.active && !pl.dead) return pl;
+			}
+			return null;
+		}
+
+		private static void EarnedAdvanceClock()
+		{
+			// x60 rig clock: +59 on top of the natural tick.
+			Main.time += 59;
+			if (Main.dayTime && Main.time >= 54000)
+			{ Main.dayTime = false; Main.time -= 54000; }
+			else if (!Main.dayTime && Main.time >= 32400)
+			{ Main.dayTime = true; Main.time -= 32400; }
+		}
+
+		private static void EarnedBossKill(Player player, int type, string label)
+		{
+			int i = NPC.NewNPC(new EntitySource_Misc("hystest-earned"),
+				(int)player.Center.X + 320, (int)player.Center.Y, type);
+			Log($"earned stage={earnedStage} spawning {label} type={type} idx={i} eraBefore={ThreatLedger.CurrentEra()} attBefore={DirectorSystem.Attention:F1}");
+			if (i >= 0 && i < Main.maxNPCs)
+			{
+				Main.npc[i].target = player.whoAmI;
+				KillNpc(Main.npc[i]);
+			}
+			Log($"earned stage={earnedStage} killed {label} eraAfter={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} boss1={NPC.downedBoss1} plantera={NPC.downedPlantBoss} attAfter={DirectorSystem.Attention:F1}");
+		}
+
+		private static void EarnedTick()
+		{
+			try { EarnedTickInner(); }
+			catch (Exception e)
+			{
+				earnedExceptions++;
+				Log($"earned EXCEPTION stage={earnedStage} tick={earnedTick}: {e.GetType().Name} {e.Message}");
+			}
+		}
+
+		private static void EarnedTickInner()
+		{
+			if (earnedStage >= 3) return;
+			Player player = EarnedPlayer();
+			if (player == null)
+			{
+				if ((int)Main.GameUpdateCount % 600 == 0)
+					Log("earned waiting for SeatBot player");
+				return;
+			}
+			player.immune = true;
+			player.immuneTime = 600;
+			player.statLife = player.statLifeMax;
+			earnedTick++;
+
+			if (earnedStage == -1)
+			{
+				// Wealth proxy with modded gear: highest-value
+				// modded item in the stack goes in the bag; the
+				// multiplier must stay inside the era band.
+				float before = ThreatLedger.CapabilityMultiplier(player);
+				int bestType = 0; int bestValue = 0;
+				for (int t = ItemID.Count; t < ItemLoader.ItemCount; t++)
+				{
+					Item sample = ContentSamples.ItemsByType[t];
+					if (sample != null && sample.value > bestValue)
+					{ bestValue = sample.value; bestType = t; }
+				}
+				string itemName = "none";
+				if (bestType > 0)
+				{
+					player.inventory[10] = new Item(bestType);
+					itemName = ContentSamples.ItemsByType[bestType].Name;
+				}
+				float after = ThreatLedger.CapabilityMultiplier(player);
+				Log($"earned wealth era={ThreatLedger.CurrentEra()} capabilityBefore={before:F3} moddedItem={itemName} type={bestType} value={bestValue} capabilityAfter={after:F3} inBand={after >= 0.75f && after <= 1.25f}");
+				earnedStage = 0;
+				earnedTick = 0;
+				earnedStageStartDay = ThreatLedger.Instance.DayCount;
+				EarnedBossKill(player, NPCID.EyeofCthulhu, "EyeOfCthulhu");
+				return;
+			}
+
+			EarnedAdvanceClock();
+
+			// Observe probe/raid; fight the raid when it comes.
+			int raidCount = 0;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				NPC n = Main.npc[i];
+				if (!n.active) continue;
+				if (n.GetGlobalNPC<RaidNPC>().IsRaid) raidCount++;
+				if ((n.type == NPCID.GoblinScout || n.type == NPCID.PirateDeckhand)
+					&& !earnedProbeSeen)
+				{
+					earnedProbeSeen = true;
+					Log($"earned stage={earnedStage} probeSeen type={n.type} day={ThreatLedger.Instance.DayCount} night={DirectorSystem.NightCount} att={DirectorSystem.Attention:F1}");
+				}
+			}
+			if (RaidSystem.IsRaidActive && !earnedRaidSeen)
+			{
+				earnedRaidSeen = true;
+				earnedCoinsBefore = CoinTotal();
+				Log($"earned stage={earnedStage} raidSeen count={raidCount} era={ThreatLedger.CurrentEra()} day={ThreatLedger.Instance.DayCount} night={DirectorSystem.NightCount} att={DirectorSystem.Attention:F1} coinsBefore={earnedCoinsBefore}");
+			}
+			if (RaidSystem.IsRaidActive && earnedTick % 60 == 0)
+			{
+				for (int i = 0; i < Main.maxNPCs; i++)
+				{
+					NPC n = Main.npc[i];
+					if (n.active && n.GetGlobalNPC<RaidNPC>().IsRaid)
+						KillNpc(n);
+				}
+			}
+
+			bool raidResolved = earnedRaidSeen && !RaidSystem.IsRaidActive;
+			int daysInStage = ThreatLedger.Instance.DayCount - earnedStageStartDay;
+			if (earnedTick % 600 == 0)
+				Log($"earned stage={earnedStage} tick={earnedTick} day={ThreatLedger.Instance.DayCount} daysInStage={daysInStage} dayTime={Main.dayTime} time={Main.time:F0} era={ThreatLedger.CurrentEra()} att={DirectorSystem.Attention:F1} probeSeen={earnedProbeSeen} raidSeen={earnedRaidSeen} raidActive={RaidSystem.IsRaidActive} raidCount={raidCount}");
+			if (!raidResolved && daysInStage < 7 && earnedTick < 60 * 600)
+				return;
+
+			Log($"earned stage={earnedStage} RESULT era={ThreatLedger.CurrentEra()} probeSeen={earnedProbeSeen} raidSeen={earnedRaidSeen} raidResolved={raidResolved} coinsBefore={earnedCoinsBefore} coinsAfter={CoinTotal()} payout={CoinTotal() - earnedCoinsBefore} daysInStage={daysInStage} exceptions={earnedExceptions}");
+			earnedRaidSeen = false;
+			earnedProbeSeen = false;
+			earnedTick = 0;
+			earnedStage++;
+			earnedStageStartDay = ThreatLedger.Instance.DayCount;
+			// Boss kills happen in daylight so the stage's nights
+			// belong to probe/raid, not the boss.
+			Main.dayTime = true;
+			Main.time = 20000;
+			if (earnedStage == 1)
+				EarnedBossKill(player, NPCID.WallofFlesh, "WallOfFlesh");
+			else if (earnedStage == 2)
+				EarnedBossKill(player, NPCID.Plantera, "Plantera");
+			else
+				Log($"earned DONE era={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} boss1={NPC.downedBoss1} plantera={NPC.downedPlantBoss} exceptions={earnedExceptions}\nHARNESS DONE");
+		}
+
 		private static void Run()
 		{
+			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }

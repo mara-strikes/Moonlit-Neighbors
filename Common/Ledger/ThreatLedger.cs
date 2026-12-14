@@ -398,12 +398,12 @@ namespace MoonlitNeighbors.Common.Ledger
 		// Plain-language telegraph for the dominant adaptation, or null
 		// when nothing has shifted enough to be worth saying. Vanilla
 		// style, specific, no trailer voice.
-		public string AdaptationHint(Faction faction)
+		public LocMsg? AdaptationHint(Faction faction)
 		{
 			var (melee, ranged, flyer) = CompositionKnobs(faction);
-			if (flyer > 1.2f) return Loc.T("AdaptFlyers");
-			if (ranged > 1.2f) return Loc.T("AdaptRanged");
-			if (melee > 1.2f) return Loc.T("AdaptMelee");
+			if (flyer > 1.2f) return Loc.M("AdaptFlyers");
+			if (ranged > 1.2f) return Loc.M("AdaptRanged");
+			if (melee > 1.2f) return Loc.M("AdaptMelee");
 			return null;
 		}
 

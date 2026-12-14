@@ -2,6 +2,7 @@ using System;
 using MoonlitNeighbors.Common.Config;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
@@ -63,6 +64,13 @@ namespace MoonlitNeighbors.Common.NPCs
 		private string targetKey = "";
 		private float orbitSign = 1f;
 		private TroopPerception perception;
+		// Report bookkeeping (#55): where it came from, whose it
+		// was, and whether the report already landed. Killing the
+		// watcher before Withdraw completes means no report:
+		// that is the counterplay, same as killing a scout.
+		private Faction reportFaction = Faction.Wilds;
+		private EntryArc reportArc = EntryArc.West;
+		private bool reported = true;
 
 		public SaucePhase Phase =>
 			(int)Main.GameUpdateCount < phaseUntilTick ? phase : SaucePhase.None;
@@ -77,6 +85,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			targetKey = "";
 			orbitSign = 1f;
 			perception = default;
+			reportFaction = Faction.Wilds;
+			reportArc = EntryArc.West;
+			reported = true;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -93,10 +104,18 @@ namespace MoonlitNeighbors.Common.NPCs
 			targetKey = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			orbitSign = npc.whoAmI % 2 == 0 ? 1f : -1f;
 			perception = Snapshot(npc, player, now);
+			reportFaction = ModCallApi.FactionFor(npc);
+			reportArc = ArcFrom(npc.Center - player.Center);
+			reported = false;
+			// Era-scaled weirdness (#55): pre-hardmode is curious
+			// (orbit/watch only, no feints even from tacticians),
+			// hardmode tests you, post-Plantera may come paired
+			// (picker-side). Boldness grows with the world.
+			bool boldEra = ThreatLedger.CurrentEra() >= Era.Hardmode;
 			phase = tier switch
 			{
 				Intelligence.Instinct => SaucePhase.Orbit,
-				Intelligence.Tactician => SaucePhase.Feint,
+				Intelligence.Tactician when boldEra => SaucePhase.Feint,
 				_ => SaucePhase.Watch
 			};
 			// Watch long enough to be noticed, not long enough to farm.
@@ -105,6 +124,42 @@ namespace MoonlitNeighbors.Common.NPCs
 				: 60 * Main.rand.Next(4, 8));
 			cooldownUntilTick = phaseUntilTick + 60 * 90;
 			return true;
+		}
+
+		private static EntryArc ArcFrom(Vector2 offset)
+		{
+			if (Math.Abs(offset.Y) > Math.Abs(offset.X))
+				return offset.Y < 0f ? EntryArc.Above : EntryArc.Below;
+			return offset.X < 0f ? EntryArc.West : EntryArc.East;
+		}
+
+		// The report (#55): small on purpose. A watcher is not a
+		// scout; escape nudges attention by era (0.4 pre-boss to
+		// 1.0 post-Plantera, against probe threshold 10) and
+		// makes its faction slightly favour the arc it came
+		// from next raid (PreferredArc reads least ArcDeaths,
+		// floored so watchers can never outvote real deaths).
+		private void ReportEscape()
+		{
+			if (reported)
+				return;
+			reported = true;
+			float attention = ThreatLedger.CurrentEra() switch
+			{
+				Era.PreBoss => 0.4f,
+				Era.Probing => 0.6f,
+				Era.Hardmode => 0.8f,
+				_ => 1.0f
+			};
+			DirectorSystem.AddAttention(attention);
+			ThreatLedger ledger = ThreatLedger.Instance;
+			if (ledger != null)
+			{
+				FactionMemory mem = ledger.Of(reportFaction);
+				int arc = (int)reportArc;
+				if (arc >= 0 && arc < mem.ArcDeaths.Length)
+					mem.ArcDeaths[arc] = Math.Max(-2f, mem.ArcDeaths[arc] - 0.5f);
+			}
 		}
 
 		private static TroopPerception Snapshot(NPC npc, Player player, int now)
@@ -140,6 +195,10 @@ namespace MoonlitNeighbors.Common.NPCs
 				}
 				else
 				{
+					// Withdraw completed alive: it got away and
+					// the report lands. Death mid-phase never
+					// reaches here, so killing it is counterplay.
+					ReportEscape();
 					phase = SaucePhase.None;
 					targetPlayer = -1;
 					SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
@@ -160,7 +219,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config != null && config.Level == MoonlitNeighborsLevel.Calm)
+			if (config != null && (config.Level == MoonlitNeighborsLevel.Calm ||
+				!config.PresenceEnabled))
 			{
 				phase = SaucePhase.None;
 				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
@@ -236,8 +296,20 @@ namespace MoonlitNeighbors.Common.NPCs
 	// (a watching slime is just a slime).
 	public class SauceSystem : ModSystem
 	{
-		private const int MaxWatchers = 2;
 		private int timer = 137; // phase-offset, no scan alignment
+
+		// Era caps (#55): one curious watcher early, two from
+		// hardmode, paired assignment only post-Plantera.
+		private static int MaxWatchers =>
+			ThreatLedger.CurrentEra() >= Era.Hardmode ? 2 : 1;
+
+		private static float EraChanceScale => ThreatLedger.CurrentEra() switch
+		{
+			Era.PreBoss => 0.6f,
+			Era.Probing => 0.8f,
+			Era.Hardmode => 1.0f,
+			_ => 1.15f
+		};
 
 		public override void PostUpdateWorld()
 		{
@@ -248,7 +320,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			timer = 0;
 
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config == null || config.Level == MoonlitNeighborsLevel.Calm)
+			if (config == null || config.Level == MoonlitNeighborsLevel.Calm ||
+				!config.PresenceEnabled || config.PresenceFrequency <= 0f)
 				return;
 			if (TraitClassifier.EventActive() || RaidSystem.IsRaidActive)
 				return;
@@ -284,11 +357,23 @@ namespace MoonlitNeighbors.Common.NPCs
 				if (Vector2.Distance(player.Center, RaidSystem.TownAnchor()) < 900f)
 					continue;
 				// Challenge players get noticed more; that is the deal.
-				float chance = 0.10f * MathHelper.Clamp(hp.TargetWeight, 0.3f, 1.8f);
+				// Config frequency and era scale the base rarity;
+				// even at frequency 2 this stays occasional.
+				float chance = 0.10f * MathHelper.Clamp(hp.TargetWeight, 0.3f, 1.8f)
+					* MathHelper.Clamp(config.PresenceFrequency, 0f, 2f)
+					* EraChanceScale;
 				if (Main.rand.NextFloat() > chance)
 					continue;
 				if (TryAssignWatcher(player, night))
-					return; // one new watcher per consideration
+				{
+					// Post-Plantera paired watchers (#55): a
+					// second one, sometimes, never a third
+					// (era cap is 2 world-wide).
+					if (ThreatLedger.CurrentEra() >= Era.PostPlantera &&
+						active == 0 && Main.rand.NextFloat() < 0.35f)
+						TryAssignWatcher(player, night);
+					return; // one consideration, at most a pair
+				}
 			}
 		}
 

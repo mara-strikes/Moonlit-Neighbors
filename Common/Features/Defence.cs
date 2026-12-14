@@ -477,7 +477,7 @@ namespace MoonlitNeighbors.Common.Features
 				LastBonusPaidCopper = gold * 10000;
 				Item.NewItem(new EntitySource_Misc("MoonlitNeighborsDefenceBonus"),
 					anchor, ItemID.GoldCoin, gold);
-				Announce(Loc.T("DefencesHeld"));
+				Announce(Loc.M("DefencesHeld"));
 			}
 			boughtOff = false;
 		}
@@ -589,7 +589,7 @@ namespace MoonlitNeighbors.Common.Features
 				}
 			}
 			if (barricadedDoors.Count > 0)
-				Announce(Loc.T("DoorsBarricaded"));
+				Announce(Loc.M("DoorsBarricaded"));
 		}
 
 		private static void ApplyCellFinish(ref Tile tile,
@@ -767,7 +767,7 @@ namespace MoonlitNeighbors.Common.Features
 			boughtOff = true;
 			ModContent.GetInstance<RaidSystem>()?.NoteBuyOff();
 			KeepRetreating();
-			Announce(Loc.T("TributeTaken"));
+			Announce(Loc.M("TributeTaken"));
 		}
 
 		private void KeepRetreating()
@@ -782,7 +782,7 @@ namespace MoonlitNeighbors.Common.Features
 			}
 		}
 
-		internal static void Announce(string line) =>
+		internal static void Announce(LocMsg line) =>
 			Announcer.Announce(line, new Color(255, 200, 120));
 	}
 }

@@ -116,7 +116,7 @@ namespace MoonlitNeighbors.Common.Features
 				if (!taughtFirstProbe)
 				{
 					taughtFirstProbe = true;
-					Announce(Loc.T("ScoutTeaching"));
+					Announce(Loc.M("ScoutTeaching"));
 				}
 			}
 			probeWasTonight = probeTonight;
@@ -153,14 +153,14 @@ namespace MoonlitNeighbors.Common.Features
 			if (!taughtFirstOutcome)
 			{
 				taughtFirstOutcome = true;
-				Announce(Loc.T("ScoutDownFirst"));
+				Announce(Loc.M("ScoutDownFirst"));
 			}
 			else
 			{
 				Announce(Pick(new[] {
-					Loc.T("ScoutDown1"),
-					Loc.T("ScoutDown2"),
-					Loc.T("ScoutDown3")
+					Loc.M("ScoutDown1"),
+					Loc.M("ScoutDown2"),
+					Loc.M("ScoutDown3")
 				}), chattyOnly: true);
 			}
 		}
@@ -256,9 +256,9 @@ namespace MoonlitNeighbors.Common.Features
 				return;
 			string name = leaderName;
 			Announce(Pick(new[] {
-				Loc.T("LeaderIntro1", name),
-				Loc.T("LeaderIntro2", name),
-				Loc.T("LeaderIntro3", name)
+				Loc.M("LeaderIntro1", name),
+				Loc.M("LeaderIntro2", name),
+				Loc.M("LeaderIntro3", name)
 			}), chattyOnly: true);
 		}
 
@@ -399,17 +399,17 @@ namespace MoonlitNeighbors.Common.Features
 			{
 				string name = deadLeaderName;
 				Announce(Pick(new[] {
-					Loc.T("DawnLeaderDead1", name),
-					Loc.T("DawnLeaderDead2", name),
-					Loc.T("DawnLeaderDead3", name)
+					Loc.M("DawnLeaderDead1", name),
+					Loc.M("DawnLeaderDead2", name),
+					Loc.M("DawnLeaderDead3", name)
 				}), chattyOnly: true);
 			}
 			else
 			{
 				Announce(Pick(new[] {
-					Loc.T("DawnHeld1"),
-					Loc.T("DawnHeld2"),
-					Loc.T("DawnHeld3")
+					Loc.M("DawnHeld1"),
+					Loc.M("DawnHeld2"),
+					Loc.M("DawnHeld3")
 				}), chattyOnly: true);
 			}
 			leaderDiedLastNight = false;
@@ -418,9 +418,9 @@ namespace MoonlitNeighbors.Common.Features
 
 		// ---- plumbing ------------------------------------------------
 
-		private static string Pick(string[] lines) => lines[Main.rand.Next(lines.Length)];
+		private static LocMsg Pick(LocMsg[] lines) => lines[Main.rand.Next(lines.Length)];
 
-		internal static void Announce(string line, bool chattyOnly = false) =>
+		internal static void Announce(LocMsg line, bool chattyOnly = false) =>
 			Announcer.Announce(line, new Color(255, 220, 160), chattyOnly);
 
 		public override void SaveWorldData(TagCompound tag)

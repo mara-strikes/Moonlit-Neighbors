@@ -126,7 +126,7 @@ namespace MoonlitNeighbors.Common.Features
 			ForecastTonight = false;
 			Broadcast();
 			lastHollowDay = ThreatLedger.Instance.DayCount;
-			Announce(Loc.T("HollowForecast"));
+			Announce(Loc.M("HollowForecast"));
 			TownLifeSystem.SetAlert(900); // capped, refreshed while live
 			ThreatCache.SetExternalThreat(RaidSystem.TownAnchor(), 1f, 900);
 		}
@@ -174,7 +174,7 @@ namespace MoonlitNeighbors.Common.Features
 			if (announcedForecast || Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			announcedForecast = true;
-			Announce(Loc.T("HollowStart"));
+			Announce(Loc.M("HollowStart"));
 		}
 
 		private void EndHollowHour(bool reward = true)
@@ -189,7 +189,7 @@ namespace MoonlitNeighbors.Common.Features
 				ThreatLedger.Instance.AddAttention(-3f);
 		}
 
-		internal static void Announce(string line) =>
+		internal static void Announce(LocMsg line) =>
 			Announcer.Announce(line, new Color(200, 190, 230));
 
 		public override void SaveWorldData(TagCompound tag)

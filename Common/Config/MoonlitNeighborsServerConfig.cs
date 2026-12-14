@@ -125,6 +125,18 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float ScentStrength;
 
+		// Presence watchers (#55): rare ambient enemies that watch
+		// and withdraw, and report a little if they get away.
+		// Default on; frequency 0 is off in practice.
+		[DefaultValue(true)]
+		public bool PresenceEnabled;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float PresenceFrequency;
+
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]
 		[DefaultValue(MoonlitNeighborsPreset.Vanilla)]

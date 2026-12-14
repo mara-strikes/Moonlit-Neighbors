@@ -65,13 +65,13 @@ namespace MoonlitNeighbors.Common.Systems
 			if (DirectorSystem.ServerConfig.Level == MoonlitNeighborsLevel.Calm)
 				return;
 
-			string line = BuildLine();
+			LocMsg? line = BuildLine();
 			if (line == null)
 				return;
-			Announcer.Announce(line, new Color(180, 190, 220));
+			Announcer.Announce(line.Value, new Color(180, 190, 220));
 		}
 
-		private static string BuildLine()
+		private static LocMsg? BuildLine()
 		{
 			if (Main.bloodMoon)
 				return null; // vanilla already announces this, loudly
@@ -92,15 +92,15 @@ namespace MoonlitNeighbors.Common.Systems
 			bool highAttention = DirectorSystem.Attention >= probeThreshold;
 
 			if (probeComing)
-				return Loc.T("ForecastScout");
+				return Loc.M("ForecastScout");
 			if (fullMoon && highAttention)
-				return Loc.T("ForecastFullMoonBusy");
+				return Loc.M("ForecastFullMoonBusy");
 			if (fullMoon)
-				return Loc.T("ForecastFullMoonQuiet");
+				return Loc.M("ForecastFullMoonQuiet");
 			if (Main.raining && highAttention)
-				return Loc.T("ForecastRain");
+				return Loc.M("ForecastRain");
 			if (highAttention)
-				return Loc.T("ForecastAttention");
+				return Loc.M("ForecastAttention");
 
 			return null; // quiet night, say nothing
 		}

@@ -227,7 +227,7 @@ namespace MoonlitNeighbors.Common.Systems
 								&& npc.life >= npc.lifeMax;
 							ledger.RecordSparedScout(faction, key, clean);
 							if (!wasTruce && ledger.Of(faction).IsAtTruce(key))
-								Announcer.Announce(Loc.T("ScoutTruce"), Microsoft.Xna.Framework.Color.LightGreen);
+								Announcer.Announce(Loc.M("ScoutTruce"), Microsoft.Xna.Framework.Color.LightGreen);
 						}
 					}
 				}
