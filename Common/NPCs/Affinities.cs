@@ -31,6 +31,20 @@ namespace Hysteria.Common.NPCs
 	// that love light and repels things that hate it. Neither of
 	// you can see in the dark. That is fair, and it is fun.
 	//
+	// CENTRAL GATING: perception is not an Ambient steer opinion
+	// that tactics or vanilla homing can outvote. The verdict
+	// (Perception.Evaluate) is computed once, cached per NPC, and
+	// enforced at every consumer: Behaviour tactics/adaptation,
+	// Sauce watcher assignment + snapshot refresh, far-apart
+	// pressure, raid player targeting, steer arbitration
+	// (SetSteer rejects orders anchored on an unperceived player),
+	// and a post-AI damp on the velocity component vanilla AI
+	// aims at a player it cannot perceive. Director knowledge
+	// (town anchor, raid advance) is exempt: the campaign knows
+	// where the town is, the individual troop does not know
+	// where you are in the dark. Damage contact and a 6-second
+	// lost-track memory of last-seen are the only exceptions.
+	//
 	// Perf contract (water candle + battle potion + late dungeon
 	// full of taxing modded enemies): think staggered every 30
 	// ticks per NPC, light sampled through a shared 4-tile cell
@@ -180,10 +194,51 @@ namespace Hysteria.Common.NPCs
 			if (tile != null && tile.LiquidAmount > 0 &&
 				tile.LiquidType == LiquidID.Lava)
 				fallback = Math.Max(fallback, 0.8f);
+			// Placed light sources must count on a dedicated
+			// server, where the lighting engine may report
+			// near-zero: a torch beside the player makes them a
+			// beacon, a torch beside only the enemy does not.
+			// Cached cells make this scan amortised, not hot.
+			fallback = Math.Max(fallback, PlacedLight(tx, ty));
 			return Math.Max(engine, fallback * 0.9f);
 		}
 
 		public static void ClearLightCache() => LightCache.Clear();
+
+		// Strongest placed light source within 12 tiles, linear
+		// falloff. Only runs on a light-cache miss (4-tile cell,
+		// 30-tick TTL), so a screen of enemies shares the scan.
+		private static float PlacedLight(int tx, int ty)
+		{
+			float best = 0f;
+			const int radius = 12;
+			for (int x = Math.Max(0, tx - radius);
+				x <= Math.Min(Main.maxTilesX - 1, tx + radius); x++)
+			for (int y = Math.Max(0, ty - radius);
+				y <= Math.Min(Main.maxTilesY - 1, ty + radius); y++)
+			{
+				Tile t = Main.tile[x, y];
+				if (t == null || !t.HasTile)
+					continue;
+				float emission = t.TileType switch
+				{
+					TileID.Torches => 0.95f,
+					TileID.Campfire => 1f,
+					TileID.HangingLanterns => 0.9f,
+					TileID.ChineseLanterns => 0.9f,
+					TileID.Lamps => 0.9f,
+					TileID.Candles => 0.7f,
+					_ => 0f,
+				};
+				if (emission <= 0f)
+					continue;
+				float d = MathF.Sqrt((x - tx) * (x - tx) + (y - ty) * (y - ty));
+				float v = emission * MathHelper.Clamp(1f - d / (radius + 1f), 0f, 1f);
+				if (v > best)
+					best = v;
+			}
+			return best;
+		}
 
 		// ---- mutual darkness perception ---------------------------
 		// Range in pixels at which this enemy can actually perceive
@@ -197,21 +252,43 @@ namespace Hysteria.Common.NPCs
 		{
 			float lightNpc = LightAt(npc.Center);
 			float lightPlayer = LightAt(player.Center);
-			float visibility = Math.Max(lightNpc, lightPlayer);
-			// Adaptation: eyes tuned to their element.
-			float adaptation = profile.Light >= 0f
-				? 0.75f + 0.5f * visibility * profile.Light
-				: 1.15f - 0.55f * visibility * -profile.Light;
-			float range = MathHelper.Lerp(140f, 1500f,
-				MathHelper.Clamp(visibility, 0f, 1f)) * adaptation;
+			return PerceptionRange(lightNpc, lightPlayer, profile);
+		}
+
+		// Seeing is about light ON THE TARGET, not light at
+		// either end. The old max(lightNpc, lightPlayer) made a
+		// lit enemy perceive a dark player across a cave: wrong
+		// physics, wrong game. Now: a lit player is a beacon
+		// even to a dark-adapted enemy; a dark player beside a
+		// lit enemy is a ghost, and the enemy's own bright
+		// surroundings actively hurt (eyes adapted to glare).
+		// Profile bends it: light-lovers see further in light,
+		// light-haters further in dark. Nobody is omniscient.
+		public static float PerceptionRange(float lightNpc,
+			float lightPlayer, AffinityProfile profile)
+		{
+			float vis = MathHelper.Clamp(lightPlayer, 0f, 1f);
+			float range = MathHelper.Lerp(130f, 1500f, MathF.Sqrt(vis));
+			// Observer adaptation: dark-adapted eyes pick a lit
+			// target out further; glare-adapted eyes lose a dark
+			// one sooner.
+			float glare = MathHelper.Clamp(lightNpc - lightPlayer, 0f, 1f);
+			float beacon = MathHelper.Clamp(lightPlayer - lightNpc, 0f, 1f);
+			range *= 1f - 0.35f * glare + 0.15f * beacon;
+			// Element adaptation from taste.
+			range *= profile.Light >= 0f
+				? 0.85f + 0.35f * vis * profile.Light
+				: 1.25f - 0.45f * vis * -profile.Light;
 			return MathHelper.Clamp(range, 90f, 1800f);
 		}
 
 		public static bool CanPerceive(NPC npc, Player player,
-			AffinityProfile profile) =>
-			Vector2.DistanceSquared(npc.Center, player.Center) <=
-			PerceptionRange(npc, player, profile) *
-			PerceptionRange(npc, player, profile);
+			AffinityProfile profile)
+		{
+			float range = PerceptionRange(npc, player, profile);
+			return Vector2.DistanceSquared(npc.Center, player.Center) <=
+				range * range;
+		}
 
 		// Ground taste: home vs foreign blocks underfoot.
 		// Returns -1 foreign .. +1 home, 0 neutral/unknown/modded.
@@ -256,6 +333,159 @@ namespace Hysteria.Common.NPCs
 		}
 	}
 
+
+	// ---- central perception gate --------------------------------
+	// One verdict per NPC, cached, enforced everywhere (see the
+	// file header). Disabled means mutual darkness is off, Calm,
+	// or this enemy is exempt/dumb: consumers proceed as vanilla.
+	// Perceived: act on the player. LostTrack: act only on the
+	// stale last-seen point. Unperceived: do not act on the
+	// player at all, and vanilla homing gets damped.
+	public enum PerceptionState
+	{
+		Disabled,
+		Perceived,
+		LostTrack,
+		Unperceived
+	}
+
+	public struct PerceptionVerdict
+	{
+		public PerceptionState State;
+		public int PlayerIndex;
+		public float Range;
+		public float Distance;
+		public float LightNpc;
+		public float LightPlayer;
+		public Vector2 LastSeenCenter;
+		public int LastSeenTick;
+		public int VerdictTick;
+		public bool Eligible;
+	}
+
+	public static class Perception
+	{
+		public const int LostTrackTicks = 60 * 6;
+		public const int ContactTicks = 60 * 2;
+		private const int VerdictFreshTicks = 45;
+
+		public static bool Enabled
+		{
+			get
+			{
+				var config = ModContent.GetInstance<HysteriaServerConfig>();
+				return config != null && config.MutualDarknessEnabled &&
+					config.Level != HysteriaLevel.Calm;
+			}
+		}
+
+		// Who darkness applies to. Dumb stays dumb (it never
+		// could see; vanilla charge is its job), exempt/segment/
+		// event/boss are never gated. Unknown modded flyers at
+		// Instinct are gated gently via the same verdict.
+		public static bool Eligible(NPC npc, EnemyTraits traits) =>
+			traits.Handling != Handling.Exempt && !traits.IsSegment &&
+			!traits.IsEventEnemy && !traits.IsBoss &&
+			Behaviour.TierFor(npc, traits) != Intelligence.Dumb;
+
+		// Compute (and cache on the NPC) the verdict for this
+		// player. Perceived refreshes last-seen; damage contact
+		// counts as perceived briefly, you know where a hit
+		// came from even in the dark.
+		public static PerceptionVerdict Evaluate(NPC npc, Player player)
+		{
+			var aff = npc.GetGlobalNPC<AffinitiesGlobalNPC>();
+			if (!Enabled || player == null || !player.active || player.dead)
+				return aff.StoreVerdict(PerceptionState.Disabled,
+					player?.whoAmI ?? -1, 0f, 0f, 0f, 0f, false);
+			EnemyTraits traits = TraitClassifier.Classify(npc);
+			if (!Eligible(npc, traits))
+				return aff.StoreVerdict(PerceptionState.Disabled,
+					player.whoAmI, 0f, 0f, 0f, 0f, false);
+			AffinityProfile profile = Affinities.ProfileFor(npc, traits);
+			float lightNpc = Affinities.LightAt(npc.Center);
+			float lightPlayer = Affinities.LightAt(player.Center);
+			float range = Affinities.PerceptionRange(
+				lightNpc, lightPlayer, profile);
+			float dist = Vector2.Distance(npc.Center, player.Center);
+			int now = (int)Main.GameUpdateCount;
+			if (dist <= range || aff.HasFreshContact(player.whoAmI, now))
+			{
+				aff.NoteSeen(player, now);
+				return aff.StoreVerdict(PerceptionState.Perceived,
+					player.whoAmI, range, dist, lightNpc, lightPlayer, true);
+			}
+			if (aff.LastSeenPlayerIndex == player.whoAmI &&
+				now - aff.LastSeenTickValue < LostTrackTicks)
+				return aff.StoreVerdict(PerceptionState.LostTrack,
+					player.whoAmI, range, dist, lightNpc, lightPlayer, true);
+			return aff.StoreVerdict(PerceptionState.Unperceived,
+				player.whoAmI, range, dist, lightNpc, lightPlayer, true);
+		}
+
+		public static PerceptionVerdict Cached(NPC npc) =>
+			npc.GetGlobalNPC<AffinitiesGlobalNPC>().CachedVerdict;
+
+		public static bool CachedFresh(PerceptionVerdict v) =>
+			(int)Main.GameUpdateCount - v.VerdictTick < VerdictFreshTicks;
+
+		// Vanilla-homing damp, called from SteerGlobalNPC.PostAI
+		// after any steer bias, every tick, only on a fresh
+		// Unperceived/LostTrack verdict. Removes most of the
+		// velocity component aimed at the exact player position:
+		// the enemy can still wander, turn, jump, flee, and walk
+		// to last-seen, it just cannot home on someone it cannot
+		// see. Raid/scout/leader are exempt (director orders,
+		// town advance); their player targeting is gated at
+		// PickTarget/tactics instead.
+		internal static void DampVanillaHoming(NPC npc)
+		{
+			PerceptionVerdict v = Cached(npc);
+			if (!v.Eligible || !CachedFresh(v))
+				return;
+			if (v.State != PerceptionState.Unperceived &&
+				v.State != PerceptionState.LostTrack)
+				return;
+			if (npc.GetGlobalNPC<RaidNPC>().IsRaid)
+				return;
+			var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
+			if (morale.IsScout || morale.IsLeader || morale.IsFleeing)
+				return;
+			if (v.PlayerIndex < 0 || v.PlayerIndex >= Main.maxPlayers)
+				return;
+			Player player = Main.player[v.PlayerIndex];
+			if (player == null || !player.active || player.dead)
+				return;
+			// Lost track: walking to last-seen is legitimate.
+			// Only damp when the player is no longer near that
+			// point, i.e. vanilla is homing on exact position,
+			// not on memory.
+			if (v.State == PerceptionState.LostTrack &&
+				Vector2.DistanceSquared(player.Center, v.LastSeenCenter) <
+				200f * 200f)
+				return;
+			Vector2 toPlayer = player.Center - npc.Center;
+			float dist = toPlayer.Length();
+			if (dist < 1f || dist > 1700f)
+				return;
+			EnemyTraits traits = TraitClassifier.Classify(npc);
+			if (traits.Movement == MovementFamily.Ground)
+			{
+				// Horizontal homing only; gravity/jumps untouched.
+				if (Math.Sign(npc.velocity.X) == Math.Sign(toPlayer.X) &&
+					Math.Abs(toPlayer.X) > 24f)
+					npc.velocity.X *= 0.12f;
+			}
+			else
+			{
+				Vector2 dir = toPlayer / dist;
+				float toward = Vector2.Dot(npc.velocity, dir);
+				if (toward > 0f)
+					npc.velocity -= dir * toward * 0.88f;
+			}
+		}
+	}
+
 	public class AffinitiesGlobalNPC : GlobalNPC
 	{
 		public override bool InstancePerEntity => true;
@@ -268,6 +498,44 @@ namespace Hysteria.Common.NPCs
 		private Vector2 lastSeenPlayer;
 		private int lastSeenTick;
 		private int lastTarget = -1;
+		private int contactPlayer = -1;
+		private int contactTick = -100000;
+		private PerceptionVerdict cachedVerdict;
+
+		internal int LastSeenPlayerIndex => lastTarget;
+		internal int LastSeenTickValue => lastSeenTick;
+		internal PerceptionVerdict CachedVerdict => cachedVerdict;
+
+		internal bool HasFreshContact(int playerIndex, int now) =>
+			contactPlayer == playerIndex &&
+			now - contactTick < Perception.ContactTicks;
+
+		internal void NoteSeen(Player player, int now)
+		{
+			lastSeenPlayer = player.Center;
+			lastSeenTick = now;
+			lastTarget = player.whoAmI;
+		}
+
+		internal PerceptionVerdict StoreVerdict(PerceptionState state,
+			int playerIndex, float range, float dist,
+			float lightNpc, float lightPlayer, bool eligible)
+		{
+			cachedVerdict = new PerceptionVerdict
+			{
+				State = state,
+				PlayerIndex = playerIndex,
+				Range = range,
+				Distance = dist,
+				LightNpc = lightNpc,
+				LightPlayer = lightPlayer,
+				LastSeenCenter = lastSeenPlayer,
+				LastSeenTick = lastSeenTick,
+				VerdictTick = (int)Main.GameUpdateCount,
+				Eligible = eligible,
+			};
+			return cachedVerdict;
+		}
 
 		private void ResetState()
 		{
@@ -277,18 +545,48 @@ namespace Hysteria.Common.NPCs
 			lastSeenPlayer = Vector2.Zero;
 			lastSeenTick = 0;
 			lastTarget = -1;
+			contactPlayer = -1;
+			contactTick = -100000;
+			cachedVerdict = default;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
 		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
 
 		public override void OnHitByItem(NPC npc, Player player, Item item,
-			NPC.HitInfo hit, int damageDone) =>
+			NPC.HitInfo hit, int damageDone)
+		{
+			NoteContact(player.whoAmI);
 			LearnAversion(item?.DamageType, damageDone, npc.lifeMax);
+		}
 
 		public override void OnHitByProjectile(NPC npc, Projectile projectile,
-			NPC.HitInfo hit, int damageDone) =>
+			NPC.HitInfo hit, int damageDone)
+		{
+			if (projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+				NoteContact(projectile.owner);
 			LearnAversion(projectile?.DamageType, damageDone, npc.lifeMax);
+		}
+
+		// Being hit is perception: brief, local, earned.
+		private void NoteContact(int playerIndex)
+		{
+			contactPlayer = playerIndex;
+			contactTick = (int)Main.GameUpdateCount;
+			if (playerIndex >= 0 && playerIndex < Main.maxPlayers)
+			{
+				Player p = Main.player[playerIndex];
+				if (p != null && p.active)
+					NoteSeen(p, contactTick);
+			}
+		}
+
+		// NOTE: no PreAI target clearing. Vanilla despawns
+		// no-target enemies, so clearing npc.target in the dark
+		// deleted enemies instead of blinding them (rig-proven:
+		// archer/zombie gone in ~5 ticks). The post-AI homing
+		// damp + consumer gates are the enforcement; npc.target
+		// stays as vanilla's bookkeeping, not as knowledge.
 
 		private void LearnAversion(DamageClass dc, int damageDone, int lifeMax)
 		{
@@ -311,12 +609,14 @@ namespace Hysteria.Common.NPCs
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			int now = (int)Main.GameUpdateCount;
-			// Stagger: one think per NPC per 30 ticks, spread by slot.
-			if ((now + npc.whoAmI * 7) % 30 != 0)
+			// Perception think every 15 ticks (verdict freshness
+			// for the every-tick homing damp); taste below runs
+			// on the same think but is Ambient weather.
+			if ((now + npc.whoAmI * 7) % 15 != 0)
 				return;
 			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			if (config == null || !config.AffinitiesEnabled ||
-				config.Level == HysteriaLevel.Calm)
+			if (config == null || config.Level == HysteriaLevel.Calm ||
+				(!config.AffinitiesEnabled && !config.MutualDarknessEnabled))
 				return;
 			if (!npc.active || npc.life <= 0)
 				return;
@@ -325,16 +625,10 @@ namespace Hysteria.Common.NPCs
 				traits.IsEventEnemy || traits.IsBoss)
 				return;
 			var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
-			if (morale.IsFleeing || morale.IsLeader || morale.IsScout)
-				return; // orders and panic outrank taste
-			if (npc.GetGlobalNPC<RaidNPC>().IsRaid)
-				return; // raiders have a job; weather applies after
-			if (MoraleSystem.NearestPlayerIdle(npc.Center))
-				return; // AFK farm friendly, same as everywhere
+			bool orders = morale.IsFleeing || morale.IsLeader ||
+				morale.IsScout || npc.GetGlobalNPC<RaidNPC>().IsRaid;
 
 			float strength = MathHelper.Clamp(config.AffinityStrength, 0f, 2f);
-			if (strength <= 0f)
-				return;
 			AffinityProfile profile = Affinities.ProfileFor(npc, traits);
 			Intelligence tier = Behaviour.TierFor(npc, traits);
 
@@ -350,39 +644,34 @@ namespace Hysteria.Common.NPCs
 				if (dSq < bestSq) { bestSq = dSq; target = p; }
 			}
 
-			// --- mutual darkness: perception before taste ---
-			if (config.MutualDarknessEnabled && target != null &&
-				tier != Intelligence.Dumb)
+			// --- mutual darkness: central verdict, before taste ---
+			// Evaluated even for raid/scout/leader so Behaviour and
+			// raid targeting read a fresh verdict; only the
+			// lost-track steer and taste are order-exempt below.
+			PerceptionVerdict verdict = target != null
+				? Perception.Evaluate(npc, target)
+				: default;
+			if (verdict.State == PerceptionState.LostTrack && !orders &&
+				verdict.Distance < 1600f)
 			{
-				float dist = MathF.Sqrt(bestSq);
-				float range = Affinities.PerceptionRange(npc, target, profile);
-				if (dist <= range)
-				{
-					lastSeenPlayer = target.Center;
-					lastSeenTick = now;
-					lastTarget = target.whoAmI;
-				}
-				else if (lastTarget == target.whoAmI &&
-					now - lastSeenTick < 60 * 6 && dist < 1600f)
-				{
-					// Lost you in the dark. Walks to where you WERE,
-					// hesitates there, gives up. Same blindness you have.
-					float age = (now - lastSeenTick) / 360f;
-					SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
-						lastSeenPlayer, 0.20f * strength * (1f - age),
-						35, 120f, SteerPriority.Ambient, SteerOwner.Affinity);
-					return;
-				}
-				else if (dist > range && dist < 1200f &&
-					Affinities.LightAt(npc.Center) < 0.15f)
-				{
-					// Pitch black, never saw you: no homing. Vanilla
-					// AI still walks, but our bias refuses to help it
-					// find a player it cannot perceive. Hesitation.
-					npc.velocity.X *= 0.92f;
-					return;
-				}
+				// Lost you in the dark. Walks to where you WERE,
+				// hesitates there, gives up. Normal priority now:
+				// this is the perception order, not weather, and
+				// Behaviour yields to the same verdict.
+				float age = (now - verdict.LastSeenTick) /
+					(float)Perception.LostTrackTicks;
+				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+					verdict.LastSeenCenter,
+					0.22f * Math.Max(strength, 0.5f) * (1f - age),
+					20, 120f, SteerPriority.Normal, SteerOwner.Affinity);
+				return;
 			}
+			if (orders)
+				return; // orders and panic outrank taste
+			if (!config.AffinitiesEnabled || strength <= 0f)
+				return;
+			if (MoraleSystem.NearestPlayerIdle(npc.Center))
+				return; // AFK farm friendly, same as everywhere
 
 			// --- environmental taste: strongest stimulus wins ---
 			float light = Affinities.LightAt(npc.Center);
@@ -440,7 +729,9 @@ namespace Hysteria.Common.NPCs
 			}
 
 			// --- player-shaped taste: armor, weapon, damage class ---
-			if (target != null && tier >= Intelligence.Cunning)
+			if (target != null && tier >= Intelligence.Cunning &&
+				verdict.State != PerceptionState.Unperceived &&
+				verdict.State != PerceptionState.LostTrack)
 			{
 				float dist = MathF.Sqrt(bestSq);
 				// Heavy armor reads as "that one is a wall": spacing.

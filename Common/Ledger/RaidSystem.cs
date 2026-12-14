@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Hysteria.Common.Ambient;
 using Hysteria.Common.Config;
+using Hysteria.Common.NPCs;
 using Microsoft.Xna.Framework;
 using Hysteria.Common.Systems;
 using Terraria;
@@ -1113,6 +1114,16 @@ namespace Hysteria.Common.Ledger
 				}
 				// Distance still matters; they are not teleporting.
 				float dist = Vector2.Distance(npc.Center, player.Center);
+				// Mutual darkness: raid advance on the town is
+				// director knowledge, but singling out a player
+				// requires perceiving them. An unperceived
+				// player gets no target weight; if nobody is
+				// perceivable the squad keeps advancing on the
+				// anchor instead of homing in the dark.
+				PerceptionVerdict pv = Perception.Evaluate(npc, player);
+				if (pv.State == PerceptionState.Unperceived ||
+					pv.State == PerceptionState.LostTrack)
+					continue;
 				weight *= 1200f / (1200f + dist);
 				weights[i] = weight;
 				total += weight;

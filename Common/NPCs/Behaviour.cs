@@ -88,9 +88,11 @@ namespace Hysteria.Common.NPCs
 		};
 	}
 
-	// Shared, throttled observation. One scan builds the leader list,
-	// per-player weapon/potion reads, ambient faction skirmishes, and
-	// far-apart-player pressure. Nothing here runs per tick over all
+	// Shared, throttled director-side scans: the leader list, ambient
+	// faction skirmishes, and far-apart-player pressure. Weapon/potion
+	// knowledge is NOT here (#54): that is troop knowledge, cached
+	// per-NPC in BehaviourGlobalNPC from local perception only.
+	// Nothing here runs per tick over all
 	// NPCs: intervals are 15-90 ticks and candidate lists are capped,
 	// because base game lags as is and we are not adding to it.
 	public class BehaviourSystem : ModSystem
@@ -108,47 +110,11 @@ namespace Hysteria.Common.NPCs
 		private static readonly HashSet<int> SkirmishBooked =
 			new HashSet<int>();
 		private static readonly List<int> LeaderTypes = new List<int>();
-		private static readonly DamageClass[] PlayerWeapon = new DamageClass[Main.maxPlayers];
-		private static readonly int[] PlayerPotionTick = new int[Main.maxPlayers];
-		private static readonly int[] PlayerHealTick = new int[Main.maxPlayers];
-		private static readonly int[] PlayerLastLife = new int[Main.maxPlayers];
-		private static readonly bool[] PlayerWasSick = new bool[Main.maxPlayers];
-		// Whose observations each slot holds, by stable PlayerKey.
-		// Slot-keyed statics without an identity check hand the
-		// previous occupant's weapon/potion/heal reads to whoever
-		// joins in that slot next (and same-named players are
-		// different people). Null = slot unclaimed/cleared.
-		private static readonly string[] PlayerIdentity = new string[Main.maxPlayers];
-
-		private static void ClearObservation(int i)
-		{
-			PlayerWeapon[i] = null;
-			PlayerPotionTick[i] = 0;
-			PlayerHealTick[i] = 0;
-			PlayerLastLife[i] = 0;
-			PlayerWasSick[i] = false;
-			PlayerIdentity[i] = null;
-		}
-
-		// True only if slot i still holds observations of the
-		// player currently in it. Accessors check this so the
-		// window between slot reuse and the next ObservePlayers
-		// scan cannot leak the old occupant's reads either.
-		private static bool ObservationCurrent(int i)
-		{
-			if (i < 0 || i >= Main.maxPlayers || PlayerIdentity[i] == null)
-				return false;
-			Player p = Main.player[i];
-			return p != null && p.active &&
-				p.GetModPlayer<HysteriaPlayer>().PlayerKey == PlayerIdentity[i];
-		}
-
 		// Phase-offset starts (#50): zero-initialised timers
 		// with intervals 15/30/60/90 all fired on the same
 		// tick every 90, stacking every scan into one frame.
 		// First fires land on ticks 30/7/41/11 instead.
 		private int leaderTimer;
-		private int observeTimer = 8;
 		private int skirmishTimer = 49;
 		private int farTimer = 49;
 
@@ -160,30 +126,6 @@ namespace Hysteria.Common.NPCs
 			(Leaders[i].GetGlobalNPC<MoraleGlobalNPC>().IsLeader ||
 			 Leaders[i].GetGlobalNPC<RaidNPC>().IsLeader);
 
-		public static DamageClass WeaponOf(int playerIndex) =>
-			ObservationCurrent(playerIndex)
-				? PlayerWeapon[playerIndex]
-				: null;
-
-		// Ticks since this player drank a healing potion (potion
-		// sickness appeared), or int.MaxValue if never observed.
-		// Smart enemies press during sickness: you cannot heal again.
-		public static int TicksSincePotion(int playerIndex)
-		{
-			if (!ObservationCurrent(playerIndex) ||
-				PlayerPotionTick[playerIndex] == 0)
-				return int.MaxValue;
-			return (int)Main.GameUpdateCount - PlayerPotionTick[playerIndex];
-		}
-
-		public static int TicksSinceHeal(int playerIndex)
-		{
-			if (!ObservationCurrent(playerIndex) ||
-				PlayerHealTick[playerIndex] == 0)
-				return int.MaxValue;
-			return (int)Main.GameUpdateCount - PlayerHealTick[playerIndex];
-		}
-
 		public override void PostUpdateWorld()
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -193,11 +135,6 @@ namespace Hysteria.Common.NPCs
 			{
 				leaderTimer = 0;
 				RefreshLeaders();
-			}
-			if (++observeTimer >= 15)
-			{
-				observeTimer = 0;
-				ObservePlayers();
 			}
 			// Skirmish/far-pressure anchors are position snapshots,
 			// so their refresh interval bounds anchor staleness:
@@ -218,8 +155,6 @@ namespace Hysteria.Common.NPCs
 		{
 			Leaders.Clear();
 			LeaderTypes.Clear();
-			for (int i = 0; i < Main.maxPlayers; i++)
-				ClearObservation(i);
 		}
 
 		private static void RefreshLeaders()
@@ -237,54 +172,6 @@ namespace Hysteria.Common.NPCs
 					Leaders.Add(npc);
 					LeaderTypes.Add(npc.type);
 				}
-			}
-		}
-
-		private static void ObservePlayers()
-		{
-			int now = (int)Main.GameUpdateCount;
-			for (int i = 0; i < Main.maxPlayers; i++)
-			{
-				Player p = Main.player[i];
-				if (p == null || !p.active)
-				{
-					// Empty slot: drop the departed player's reads
-					// now, not whenever someone reoccupies it.
-					if (PlayerIdentity[i] != null)
-						ClearObservation(i);
-					continue;
-				}
-				// New occupant (or the stable identity arriving by
-				// sync after the name fallback): start clean. A
-				// rename keeps the same PlayerKey and keeps reads.
-				string key = p.GetModPlayer<HysteriaPlayer>().PlayerKey;
-				if (PlayerIdentity[i] != key)
-				{
-					ClearObservation(i);
-					PlayerIdentity[i] = key;
-				}
-				if (p.dead)
-					continue; // same occupant, just not observable
-				// #52: a partially-synced player (protocol bot,
-				// mid-join) can carry selectedItem outside its
-				// inventory array; HeldItem would throw
-				// IndexOutOfRange. Read the slot directly, guarded.
-				Item held = p.inventory != null &&
-					p.selectedItem >= 0 &&
-					p.selectedItem < p.inventory.Length
-					? p.inventory[p.selectedItem]
-					: null;
-				if (held != null && !held.IsAir && held.damage > 0)
-					PlayerWeapon[i] = held.DamageType;
-				// Potion sickness appearing = they just drank. A big
-				// life jump without sickness = some other heal.
-				bool sick = p.buffType != null && p.HasBuff(BuffID.PotionSickness);
-				if (sick && !PlayerWasSick[i])
-					PlayerPotionTick[i] = now;
-				PlayerWasSick[i] = sick;
-				if (PlayerLastLife[i] > 0 && p.statLife - PlayerLastLife[i] >= 40)
-					PlayerHealTick[i] = now;
-				PlayerLastLife[i] = p.statLife;
 			}
 		}
 
@@ -488,6 +375,15 @@ namespace Hysteria.Common.NPCs
 					Faction faction = ModCallApi.FactionFor(npc);
 					if (ledger != null && ledger.Of(faction).IsAtTruce(hp.PlayerKey))
 						continue;
+					// Mutual darkness: far pressure is not a
+					// director teleport order. An enemy that
+					// cannot perceive this player (dark cave,
+					// unlit player) is not steered onto their
+					// exact position; a lit player is fair game.
+					PerceptionVerdict pv = Perception.Evaluate(npc, p);
+					if (pv.State == PerceptionState.Unperceived ||
+						pv.State == PerceptionState.LostTrack)
+						continue;
 					candidates.Add(npc);
 				}
 
@@ -582,6 +478,21 @@ namespace Hysteria.Common.NPCs
 		private int tierTick;
 		private float flankSign = 1f;
 
+		// #54 per-NPC perception cache: troop knowledge, stale and
+		// local. Weapon class is learned only from an observed
+		// swing in perception range or from being hit by it;
+		// a drink is known only if sickness onset was witnessed
+		// in range; hp is a snapshot, not a live read. Another
+		// enemy across the map knowing none of this is the point.
+		private int perceivedPlayer = -1;
+		private string perceivedKey = "";
+		private DamageClass perceivedWeapon;
+		private int weaponSeenTick;
+		private int potionSeenTick; // witnessed drink, 0 = never
+		private bool perceivedSick;
+		private float perceivedHpFrac = 1f;
+		private int perceivedTick; // last in-range refresh
+
 		// Slot reuse must never inherit tier/panic/attacker (#37).
 		private void ResetState()
 		{
@@ -596,6 +507,14 @@ namespace Hysteria.Common.NPCs
 			lastAttackerTick = 0;
 			tierTick = 0;
 			flankSign = 1f;
+			perceivedPlayer = -1;
+			perceivedKey = "";
+			perceivedWeapon = null;
+			weaponSeenTick = 0;
+			potionSeenTick = 0;
+			perceivedSick = false;
+			perceivedHpFrac = 1f;
+			perceivedTick = 0;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -623,6 +542,9 @@ namespace Hysteria.Common.NPCs
 		public override void OnHitByItem(NPC npc, Player player, Item item,
 			NPC.HitInfo hit, int damageDone)
 		{
+			// Being hit by it is the most local perception there is.
+			if (item != null && item.damage > 0)
+				LearnWeapon(player, item.DamageType);
 			ReactToDamage(npc, player.whoAmI, damageDone);
 		}
 
@@ -630,7 +552,97 @@ namespace Hysteria.Common.NPCs
 			NPC.HitInfo hit, int damageDone)
 		{
 			if (projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+			{
+				Player owner = Main.player[projectile.owner];
+				if (owner != null && owner.active && projectile.damage > 0)
+					LearnWeapon(owner, projectile.DamageType);
 				ReactToDamage(npc, projectile.owner, damageDone);
+			}
+		}
+
+		private void LearnWeapon(Player player, DamageClass weapon)
+		{
+			if (Main.netMode == NetmodeID.MultiplayerClient || weapon == null)
+				return;
+			string key = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			if (perceivedPlayer != player.whoAmI || perceivedKey != key)
+			{
+				perceivedPlayer = player.whoAmI;
+				perceivedKey = key;
+				potionSeenTick = 0;
+				perceivedSick = false;
+				perceivedHpFrac = 1f;
+				perceivedTick = 0;
+			}
+			perceivedWeapon = weapon;
+			weaponSeenTick = (int)Main.GameUpdateCount;
+		}
+
+		// Sight range for troop perception: mutual-darkness light
+		// range when that system is on, plain sight otherwise.
+		private float PerceptionRangeFor(NPC npc, Player target,
+			EnemyTraits traits)
+		{
+			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			if (config != null && config.MutualDarknessEnabled)
+				return Math.Min(1200f, Affinities.PerceptionRange(
+					npc, target, Affinities.ProfileFor(npc, traits)));
+			return 1100f;
+		}
+
+		// Refresh this enemy's stale snapshot, only in range.
+		// Out of range nothing updates: weapon memory ages out,
+		// a drink nobody saw is a drink nobody knows about.
+		private void ObserveLocally(NPC npc, Player target,
+			EnemyTraits traits, float dist, int now)
+		{
+			if (tier < Intelligence.Cunning)
+				return;
+			string key = target.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			if (perceivedPlayer != target.whoAmI || perceivedKey != key)
+			{
+				perceivedPlayer = target.whoAmI;
+				perceivedKey = key;
+				perceivedWeapon = null;
+				weaponSeenTick = 0;
+				potionSeenTick = 0;
+				perceivedSick = false;
+				perceivedHpFrac = 1f;
+				perceivedTick = 0;
+			}
+			if (dist > PerceptionRangeFor(npc, target, traits))
+				return;
+			// Was this enemy already watching last think? Only a
+			// witnessed onset counts as seeing the drink.
+			bool wasWatching = perceivedTick != 0 &&
+				now - perceivedTick <= ThinkInterval * 2 + 5;
+			perceivedTick = now;
+			perceivedHpFrac = target.statLifeMax2 > 0
+				? target.statLife / (float)target.statLifeMax2
+				: 1f;
+			// Weapon only from a swing actually seen (#52 guard
+			// on the inventory slot, same as the old global read).
+			if (target.itemAnimation > 0)
+			{
+				Item held = target.inventory != null &&
+					target.selectedItem >= 0 &&
+					target.selectedItem < target.inventory.Length
+					? target.inventory[target.selectedItem]
+					: null;
+				if (held != null && !held.IsAir && held.damage > 0)
+				{
+					perceivedWeapon = held.DamageType;
+					weaponSeenTick = now;
+				}
+			}
+			// Drink only on witnessed onset. Arriving to find
+			// them already sick tells you they drank sometime,
+			// not that the press window is open.
+			bool sick = target.buffType != null &&
+				target.HasBuff(BuffID.PotionSickness);
+			if (sick && !perceivedSick && wasWatching)
+				potionSeenTick = now;
+			perceivedSick = sick;
 		}
 
 		// Dynamic behaviour on taking damage, by tier. Dumb: nothing,
@@ -823,6 +835,36 @@ namespace Hysteria.Common.NPCs
 
 			EnemyTraits traits = TraitClassifier.Classify(npc);
 
+			// Central perception gate: tactics, adaptation
+			// (weapon/potion reads), and stalking require
+			// actually perceiving
+			// the target. Unperceived: no orders against the
+			// player at all (vanilla homing is damped in
+			// SteerGlobalNPC.PostAI). LostTrack: only the
+			// stale last-seen point is actionable, at Normal
+			// priority, same order Affinities issues.
+			PerceptionVerdict verdict = Perception.Evaluate(npc, target);
+			if (verdict.State == PerceptionState.Unperceived &&
+				Panic == PanicMode.None)
+				return;
+			if (verdict.State == PerceptionState.LostTrack &&
+				Panic == PanicMode.None)
+			{
+				if (!npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
+					SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+						verdict.LastSeenCenter, 0.22f,
+						ThinkInterval + 5, 120f,
+						SteerPriority.Normal, SteerOwner.Behaviour);
+				return;
+			}
+			// Panic anchors are last-seen, never exact position,
+			// when the target is not currently perceived.
+			Vector2 panicAnchor =
+				verdict.State == PerceptionState.Perceived ||
+				verdict.State == PerceptionState.Disabled
+					? target.Center
+					: verdict.LastSeenCenter;
+
 			// Morale flee wins over panic: both steer at Critical,
 			// and panic frenzy (toward) issuing against a flee
 			// (away) is the flip-flop. The fleeing enemy is
@@ -835,14 +877,14 @@ namespace Hysteria.Common.NPCs
 			{
 				if (!traits.NeverFlees)
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-						target.Center, SteerGlobalNPC.MaxWeight, ThinkInterval + 5,
+						panicAnchor, SteerGlobalNPC.MaxWeight, ThinkInterval + 5,
 						0f, SteerPriority.Critical, SteerOwner.Behaviour);
 				return;
 			}
 			if (Panic == PanicMode.Frenzy)
 			{
 				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-					target.Center, SteerGlobalNPC.MaxWeight, ThinkInterval + 5,
+					panicAnchor, SteerGlobalNPC.MaxWeight, ThinkInterval + 5,
 					0f, SteerPriority.Critical, SteerOwner.Behaviour);
 				return;
 			}
@@ -853,6 +895,7 @@ namespace Hysteria.Common.NPCs
 			float dist = Vector2.Distance(npc.Center, target.Center);
 			if (dist > 1500f)
 				return; // not engaged, do not spend thought
+			ObserveLocally(npc, target, traits, dist, now);
 
 			// Truce: this faction leaves this player alone ambiently.
 			ThreatLedger ledger = ThreatLedger.Instance;
@@ -882,8 +925,17 @@ namespace Hysteria.Common.NPCs
 					// their exemption, as above. Failing a gate
 					// keeps our current target, it does not clear it.
 					bool isRaid = npc.GetGlobalNPC<RaidNPC>().IsRaid;
+					// #54: adopting the leader's target needs the
+					// troop to perceive that player itself, or be
+					// within shout range of the leader. A leader
+					// across the map does not telepathically
+					// retarget the squad.
+					bool canPerceiveLeaderTarget = leaderTarget != null &&
+						(Vector2.Distance(npc.Center, leaderTarget.Center) <=
+							PerceptionRangeFor(npc, leaderTarget, traits) ||
+						 Vector2.Distance(npc.Center, leader.Center) <= 420f);
 					if (leaderTarget != null && leaderTarget.active &&
-						!leaderTarget.dead &&
+						!leaderTarget.dead && canPerceiveLeaderTarget &&
 						(isRaid || !MoraleSystem.IsPlayerIdle(leader.target)) &&
 						(isRaid || leaderTarget.GetModPlayer<HysteriaPlayer>()
 							.TargetWeight >= 0.3f) &&
@@ -957,11 +1009,23 @@ namespace Hysteria.Common.NPCs
 		private bool AdaptToPlayer(NPC npc, Player target,
 			EnemyTraits traits, float dist, bool disciplined)
 		{
-			DamageClass weapon = BehaviourSystem.WeaponOf(target.whoAmI);
-			int sincePotion = BehaviourSystem.TicksSincePotion(target.whoAmI);
-			float hpFrac = target.statLifeMax2 > 0
-				? target.statLife / (float)target.statLifeMax2
-				: 1f;
+			// #54: stale per-NPC cache only. Weapon memory ages
+			// out after 20s unobserved; potion timing exists
+			// only for a witnessed drink; hp is the snapshot.
+			int now = (int)Main.GameUpdateCount;
+			bool knowsTarget = perceivedPlayer == target.whoAmI &&
+				perceivedKey ==
+					target.GetModPlayer<HysteriaPlayer>().PlayerKey;
+			DamageClass weapon = knowsTarget &&
+				now - weaponSeenTick < 60 * 20
+				? perceivedWeapon
+				: null;
+			int sincePotion = knowsTarget && potionSeenTick != 0
+				? now - potionSeenTick
+				: int.MaxValue;
+			float hpFrac = knowsTarget ? perceivedHpFrac : 1f;
+			bool snapshotFresh = knowsTarget &&
+				now - perceivedTick < 60 * 5;
 
 			// They just drank: potion sickness means the next heal
 			// is a minute away. Press now.
@@ -975,7 +1039,8 @@ namespace Hysteria.Common.NPCs
 
 			// Low, has not drunk, tactician: hold off and bait it.
 			// Cunning does not think this far ahead.
-			if (tier == Intelligence.Tactician && hpFrac < 0.35f &&
+			if (tier == Intelligence.Tactician && snapshotFresh &&
+				hpFrac < 0.35f && !perceivedSick &&
 				sincePotion > 60 * 60 && dist < 700f) // sickness is 60s
 			{
 				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,

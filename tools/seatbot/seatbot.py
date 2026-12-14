@@ -2,7 +2,7 @@
 """SeatBot v2: Terraria/tModLoader protocol bot for Moonlit Hysteria rig tests.
 Joins modded dedicated server, moves (packet 13), swings weapon, chats,
 soaks, logs telemetry (announces, world time, packet counts). No Steam."""
-import socket, struct, time, collections, sys, math, re
+import socket, struct, time, collections, sys, math, re, os
 PORT=int(sys.argv[1]) if len(sys.argv)>1 else 7787
 DUR=int(sys.argv[2]) if len(sys.argv)>2 else 620
 T0=time.time()
@@ -106,11 +106,14 @@ start=time.time(); last_chat=0; last_swing_log=0; swings=0; moves=0
 while time.time()-start<DUR:
     el=time.time()-start
     # patrol: sine walk +-240px around spawn, direction bits left=4 right=8
-    phase=el/20.0; x=sx*16.0+math.sin(phase)*240.0; vx=math.cos(phase)*12.0
+    patrol=float(os.environ.get('SEATBOT_PATROL_PX','240'))
+    ramp=float(os.environ.get('SEATBOT_DY_RAMP_SEC','0'))
+    dy=float(os.environ.get('SEATBOT_DY_TILES','0'))*16.0*(min(1.0,el/ramp) if ramp else 1.0)
+    phase=el/20.0; x=sx*16.0+math.sin(phase)*patrol; vx=math.cos(phase)*12.0 if patrol else 0.0
     bits=(8 if vx>0 else 4)
     if int(el)%7<2: bits|=32; swings+=1  # use-item swing windows
     if int(el)%13==0: bits|=16  # jump hop
-    try: controls(x,sy*16.0,vx,0.0,bits); moves+=1
+    try: controls(x,sy*16.0+dy,vx,0.0,bits); moves+=1
     except Exception as e: log('controls fail',e); break
     if el-last_chat>120:
         chat(f'seatbot soak {int(el)}s, still here'); last_chat=el

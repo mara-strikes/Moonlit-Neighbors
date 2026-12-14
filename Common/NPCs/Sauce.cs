@@ -17,17 +17,16 @@ namespace Hysteria.Common.NPCs
 	// composition, who farmed whom. Campaign-scale, remembered across
 	// nights, never shown to an individual enemy.
 	//
-	// TROOP knowledge (this file, and what Behaviour *should* trend
-	// toward): a stale local snapshot. Where the player was when last
+	// TROOP knowledge (this file, and Behaviour's per-NPC cache): a stale local snapshot. Where the player was when last
 	// seen, which way they faced, roughly how far. No weapon class, no
 	// potion timer, no ledger, no town anchor, no other players.
 	// A watcher that loses sight keeps walking to where you *were*.
 	// That asymmetry is the Alien/Rampant feel in miniature: the
 	// campaign knows you, the individual enemy only glimpsed you.
 	//
-	// Known leak, filed as an issue: Behaviour.AdaptToPlayer reads
-	// global ObservePlayers weapon/potion state for every cunning
-	// enemy instantly. Troops there are more omniscient than this.
+	// #54 closed the known leak: Behaviour.AdaptToPlayer now reads
+	// a per-NPC stale perception cache (observed swing / being hit /
+	// witnessed drink, light-aware range), not a global player read.
 	public struct TroopPerception
 	{
 		public Vector2 LastSeenCenter; // snapshot, goes stale
@@ -169,10 +168,15 @@ namespace Hysteria.Common.NPCs
 			}
 
 			float dist = Vector2.Distance(npc.Center, player.Center);
-			// Perception refresh is local and lossy: only inside the
-			// watch band, and only while roughly facing the player.
-			// Sprint away and the snapshot stays behind you.
-			if (dist < 1400f)
+			// Perception refresh is local, lossy, and gated by
+			// mutual darkness: only inside the watch band AND
+			// actually perceivable (lit player / close enough).
+			// Go dark or sprint away and the snapshot stays
+			// behind you; the watcher watches where you were.
+			PerceptionVerdict verdict = Perception.Evaluate(npc, player);
+			if (dist < 1400f &&
+				(verdict.State == PerceptionState.Perceived ||
+				 verdict.State == PerceptionState.Disabled))
 				perception = Snapshot(npc, player, now);
 
 			// Noticed: player turns toward it or closes in. Watchers
@@ -319,6 +323,14 @@ namespace Hysteria.Common.NPCs
 					continue;
 				if (ledger != null &&
 					ledger.Of(ModCallApi.FactionFor(npc)).IsAtTruce(key))
+					continue;
+				// A watcher must be able to see what it watches:
+				// no assignment onto an unperceived player in
+				// the dark. A lit player at the edge of light
+				// is exactly the intended case.
+				PerceptionVerdict pv = Perception.Evaluate(npc, player);
+				if (pv.State == PerceptionState.Unperceived ||
+					pv.State == PerceptionState.LostTrack)
 					continue;
 				if (npc.GetGlobalNPC<SauceGlobalNPC>().BeginWatch(npc, player, tier))
 					return true;

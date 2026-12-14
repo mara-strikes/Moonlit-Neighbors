@@ -30,6 +30,14 @@ namespace Hysteria.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
+		private static bool DarkMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
+		// Dark-cave state machine (natural ticking, SeatBot player).
+		private static int darkPhase;
+		private static int darkTick;
+		private static int darkEnemy = -1;
+		private static float darkMinDist;
+		private static int darkCaveY;
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
 
 		private static void Log(string msg) =>
@@ -412,9 +420,140 @@ namespace Hysteria.Common.Debug
 			Log($"soak stage={stage} era={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} plantera={NPC.downedPlantBoss} att={DirectorSystem.Attention:F1} housed={TownAnchor.HousedNpcCount} time={Main.time}");
 		}
 
+		// Dark cave for mutual-darkness SeatBot check. Tunnel
+		// 160 tiles below spawn, floor, no lights. SeatBot
+		// teleports in via packet 13 (SEATBOT_DY_TILES=160,
+		// patrol 0); phases then spawn a cunning ground fighter
+		// 700px east and log verdict/range/distance:
+		//  phase 0 dark player, dark enemy: Unperceived, no close
+		//  phase 1 torch at player: Perceived, closes
+		//  phase 2 torch at enemy only, player dark: still
+		//          Unperceived (max(light) regression check)
+		private static void RunDarkSetup()
+		{
+			int sx = Main.spawnTileX;
+			darkCaveY = Math.Min(Main.spawnTileY + 160, Main.maxTilesY - 80);
+			for (int x = sx - 60; x <= sx + 60; x++)
+			{
+				for (int yy = darkCaveY - 6; yy <= darkCaveY + 1; yy++)
+					Clear(x, yy);
+				Place(x, darkCaveY + 2, TileID.StoneSlab);
+			}
+			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			config.Level = HysteriaLevel.Stirring;
+			config.MutualDarknessEnabled = true;
+			config.AffinitiesEnabled = true;
+			Main.dayTime = false;
+			Main.time = 1000;
+			Log($"dark setup caveTile={sx},{darkCaveY} level={config.Level} mutualDarkness={config.MutualDarknessEnabled}");
+		}
+
+		public override void PostUpdateWorld()
+		{
+			if (!DarkMode || darkPhase >= 3)
+				return;
+			Player player = null;
+			for (int i = 0; i < Main.maxPlayers; i++)
+			{
+				Player pl = Main.player[i];
+				if (pl != null && pl.active && !pl.dead &&
+					Math.Abs(pl.Center.Y / 16f - darkCaveY) < 12f)
+					player = pl;
+			}
+			if (player == null)
+			{
+				// SeatBot position sync underground is rejected
+				// by the server; teleport server-side on join.
+				// Bot controls already report cave Y, so client
+				// and server agree after the teleport.
+				for (int i = 0; i < Main.maxPlayers; i++)
+				{
+					Player pl = Main.player[i];
+					if (pl != null && pl.active && !pl.dead &&
+						pl.Center.Y / 16f < darkCaveY - 12f)
+					{
+						pl.position = new Vector2(
+							Main.spawnTileX * 16f, darkCaveY * 16f);
+						pl.velocity = Vector2.Zero;
+						Log($"dark teleported player to cave tile={Main.spawnTileX},{darkCaveY}");
+					}
+				}
+				if ((int)Main.GameUpdateCount % 600 == 0)
+					for (int i = 0; i < Main.maxPlayers; i++)
+					{
+						Player pl = Main.player[i];
+						if (pl != null && pl.active)
+							Log($"dark waiting playerTile={(int)(pl.Center.X / 16)},{(int)(pl.Center.Y / 16)} caveY={darkCaveY} dead={pl.dead}");
+					}
+				return; // SeatBot not in the cave yet
+			}
+			player.immune = true;
+			player.immuneTime = 600;
+			player.statLife = player.statLifeMax;
+			int sx = Main.spawnTileX;
+			if (darkEnemy < 0)
+			{
+				// Fresh enemy per phase, 700px east, same floor.
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active && !Main.npc[i].townNPC &&
+						!Main.npc[i].friendly)
+						Main.npc[i].active = false;
+				// Clear torches from previous phase.
+				for (int x = sx - 60; x <= sx + 60; x++)
+					for (int yy = darkCaveY - 6; yy <= darkCaveY + 1; yy++)
+						if (Main.tile[x, yy].TileType == TileID.Torches)
+							Clear(x, yy);
+				Affinities.ClearLightCache();
+				if (darkPhase == 1)
+					Main.tile[sx - 3, darkCaveY].ResetToType(TileID.Torches);
+				if (darkPhase == 2)
+					Main.tile[sx + 41, darkCaveY].ResetToType(TileID.Torches);
+				Log($"dark phase={darkPhase} torchTiles player={Main.tile[sx - 3, darkCaveY].TileType} enemy={Main.tile[sx + 41, darkCaveY].TileType} torchId={TileID.Torches}");
+				Affinities.ClearLightCache();
+				darkEnemy = NPC.NewNPC(new EntitySource_Misc("hystest-dark"),
+					sx * 16 + 700, darkCaveY * 16, NPCID.Zombie);
+				if (darkEnemy >= 0 && darkEnemy < Main.maxNPCs)
+				{
+					Main.npc[darkEnemy].despawnEncouraged = false;
+					Main.npc[darkEnemy].timeLeft = 60 * 60 * 10;
+				}
+				darkTick = 0;
+				darkMinDist = float.MaxValue;
+				Log($"dark phase={darkPhase} spawned enemy idx={darkEnemy} playerTile={(int)(player.Center.X / 16)},{(int)(player.Center.Y / 16)}");
+				return;
+			}
+			NPC npc = darkEnemy < Main.maxNPCs ? Main.npc[darkEnemy] : null;
+			if (npc == null || !npc.active)
+			{
+				Log($"dark phase={darkPhase} enemy gone minDist={darkMinDist:F0} tick={darkTick} life={npc?.life} timeLeft={npc?.timeLeft} pos={npc?.Center} day={Main.dayTime} time={Main.time:F0}");
+				darkEnemy = -1;
+				darkPhase++;
+				return;
+			}
+			darkTick++;
+			float dist = Vector2.Distance(npc.Center, player.Center);
+			darkMinDist = Math.Min(darkMinDist, dist);
+			if (darkTick % 60 == 0)
+			{
+				PerceptionVerdict v = Perception.Evaluate(npc, player);
+				Log($"dark phase={darkPhase} t={darkTick} state={v.State} range={v.Range:F0} dist={dist:F0} minDist={darkMinDist:F0} lightNpc={v.LightNpc:F2} lightPlayer={v.LightPlayer:F2} npcTarget={npc.target} velX={npc.velocity.X:F2}");
+			}
+			if (darkTick >= 900)
+			{
+				PerceptionVerdict v = Perception.Evaluate(npc, player);
+				Log($"dark RESULT phase={darkPhase} state={v.State} range={v.Range:F0} startDist=700 minDist={darkMinDist:F0} endDist={dist:F0} lightNpc={v.LightNpc:F2} lightPlayer={v.LightPlayer:F2}");
+				npc.active = false;
+				darkEnemy = -1;
+				darkPhase++;
+				if (darkPhase >= 3)
+					Log("HARNESS DONE");
+			}
+		}
+
 		private static void Run()
 		{
 			if (ClassifyMode) { RunClassify(); return; }
+			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.

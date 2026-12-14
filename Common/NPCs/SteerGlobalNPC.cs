@@ -128,6 +128,34 @@ namespace Hysteria.Common.NPCs
 			if (traits.Handling == Handling.Exempt || traits.IsSegment ||
 				traits.IsEventEnemy)
 				return false;
+			// Central perception gate (defence in depth): an
+			// order anchored on a player this enemy cannot
+			// perceive is rejected, whoever issued it. BiasAway
+			// (flee/panic) and Affinity/Sauce lost-track orders
+			// are exempt: leaving and walking to last-seen are
+			// always legitimate. LostTrack orders must anchor
+			// near last-seen, not on exact position.
+			if ((owner == SteerOwner.Behaviour ||
+				 owner == SteerOwner.FarPressure) &&
+				mode != SteerMode.BiasAway && Perception.Enabled)
+			{
+				for (int i = 0; i < Main.maxPlayers; i++)
+				{
+					Player pl = Main.player[i];
+					if (pl == null || !pl.active || pl.dead)
+						continue;
+					if (Vector2.DistanceSquared(anchor, pl.Center) >
+						260f * 260f)
+						continue;
+					PerceptionVerdict pv = Perception.Evaluate(npc, pl);
+					if (pv.State == PerceptionState.Unperceived)
+						return false;
+					if (pv.State == PerceptionState.LostTrack &&
+						Vector2.DistanceSquared(anchor, pv.LastSeenCenter) >
+						260f * 260f)
+						return false;
+				}
+			}
 			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
 			if (steer.IsSteering &&
 				(priority < steer.priority ||
@@ -178,10 +206,17 @@ namespace Hysteria.Common.NPCs
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			if (mode == SteerMode.None)
+			{
+				// No steer order: vanilla homing still gets
+				// damped against an unperceived player. This
+				// is the enforcement half of mutual darkness.
+				Perception.DampVanillaHoming(npc);
 				return;
+			}
 			if ((int)Main.GameUpdateCount >= expiryTick || !npc.active)
 			{
 				mode = SteerMode.None;
+				Perception.DampVanillaHoming(npc);
 				return;
 			}
 
@@ -298,6 +333,12 @@ namespace Hysteria.Common.NPCs
 				if (newSpeed > cap && newSpeed <= cap + MaxAccelPerTick * 2f)
 					npc.velocity *= cap / newSpeed;
 			}
+
+			// After our bias: vanilla's own homing component
+			// toward an unperceived player does not survive
+			// the tick either. Flee/away velocity is untouched
+			// (damp only removes toward-player component).
+			Perception.DampVanillaHoming(npc);
 
 			// Face travel direction for ground humanoids so fleeing
 			// does not moonwalk. Direction only, never ai[].
