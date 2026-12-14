@@ -1,18 +1,21 @@
 # Shipping checklist: what 9/10 takes
 
 Honest gates between here and a Workshop release people rate 9/10.
-Status as of 2026-12-14, commit 52636ce. Audit rating today: 6/10
-shippable, 8/10 design/systems prototype.
+Status as of 2026-12-14, after rebrand to Moonlit Neighbors
+(display + internal `MoonlitNeighbors`, repo
+mara-strikes/Moonlit-Neighbors). Rig-complete, not human-playtested.
 
 Rule agreed up front: no Workshop publish until a human has playtested.
 Everything below respects that order.
 
 ## Done, with evidence
 
-- [x] Full planned scope built. ~9,700 lines: director, probes, raids,
+- [x] Full planned scope built. ~12,300 lines: director, probes, raids,
       adaptation ledger, faction grudge/truce, nemesis leader, behaviour
-      tiers, critters, town life, hollow hours, tribute, presets,
-      tower defence, Mod.Call API.
+      tiers, perception cache, mutual darkness, affinities, scent trails,
+      watchers, summon/town/critter sense, hollow hours, tribute, presets,
+      tower defence, Mod.Call API. Core enemy AI first in config;
+      non-enemy systems under Town reactions / Optional experimental.
 - [x] Build clean on rig. tModLoader v2026.10.3.1, Terraria 1.4.4.9,
       0 errors / 0 warnings, .tmod packaged.
 - [x] Rig-verified layouts. Shoebox, sky, underground, platform all pass
@@ -21,16 +24,28 @@ Everything below respects that order.
 - [x] Economy fires in normal play. Fresh world, simulated normal early
       play: quiet night 1, probe night 2, raid night 4. Scouts precede
       raids, rest nights guaranteed at every level.
-- [x] Audit loop closed. 52 issues filed across three audit rounds,
-      all fixed and closed with rig evidence. Zero open.
+- [x] Audit loop. 61 issues closed with rig evidence (#1-54, #57-58,
+      #60-63 incl. astra round). Two open, both human-shaped: #55
+      presence frequency, #59 first scout-to-raid readability measure.
 - [x] Performance measured. 150 steered NPCs at ~0.88 ms/tick steady
       on the rig, frame-budget guard sheds ambient scans first.
 - [x] SeatBot playtest rig. Protocol bot joins the modded server as a
       real player without Steam, world ticks naturally, found a bug
       harness never could (issue #52, fixed).
-- [x] Icon and descriptions. Watchful crescent icon merged (PR #53),
-      README/description/workshop text current, shields accurate,
+- [x] Icon and descriptions. Moonlit Neighbors icon v2 (lit cabins
+      under crescent, scout on hill, birds, fireflies; no eye):
+      icon.png 80x80, icon_small.png 30x30, icon_workshop.png 256x256,
+      cabins/moon readable at 30px, scout vanishes at that size.
+      README/description/workshop current, GitHub topics tagged
+      (terraria/tmodloader/ai/game-ai/living-world/mod),
       AI assistance disclosed, no playtested claim we have not earned.
+- [x] Compat in-game soak. 11-mod stack (Calamity/Thorium/Spirit/
+      Fargo's/Magic Storage/Boss Checklist + deps): raids launched at
+      simulated pre-hardmode/hardmode/post-Plantera, 841 modded NPC
+      types classified, zero MoonlitNeighbors exception frames.
+      Simulated flags, not earned progression; QoL client UI untested.
+- [x] Dark-cave perception. Dark player unperceived, torched player
+      perceived, lit enemy glare-blinded into dark (rig three-phase).
 - [x] Anti-grief rules audited. No storage/wiring/build damage,
       barricades restore exact tiles, tribute only eats freshly dropped
       owner coins, Calm means calm, kill switch per system.
@@ -54,7 +69,7 @@ Everything below respects that order.
 
 ### 2. Tuning passes (from playtest, not vibes)
 - [ ] Attention economy in real hands: probe/raid cadence at Stirring,
-      Frenzy, Hysteria across eras. Simulated shape is right; real
+      Frenzy, Full Moon across eras. Simulated shape is right; real
       kill/mining rates will differ.
 - [ ] Raid budget and composition per era, payout curve, tribute price.
 - [ ] Behaviour numbers: stalk distance, flank speed, potion-press
@@ -63,12 +78,10 @@ Everything below respects that order.
 - [ ] At least two tuning iterations with a playtest between them.
 
 ### 3. Compat stack test
-- [ ] Vanilla + Hysteria alone, full progression spot checks.
-- [ ] Big content stack: Calamity or Thorium class mod, confirm
-      classifier appropriateness on modded enemies, no tactic leakage
-      onto unknown enemies, bosses untouched.
-- [ ] QoL stack: Magic Storage, Recipe Browser class mods, spawn-rate
-      mods. Wealth/capability proxy sane with modded gear prices.
+- [ ] Vanilla + Moonlit Neighbors alone (earned progression), full progression spot checks.
+- [x] Big content/QoL stack load + classifier + simulated-era soak
+      (see Done). Still owed: earned-progression play in that stack,
+      QoL client UI, wealth proxy with modded gear prices.
 - [ ] 100+ mod stack smoke: loads, no exceptions in log, perf guard
       behaviour under load.
 - Evidence needed: mod lists, log excerpts, exception count zero.
@@ -99,7 +112,9 @@ Everything below respects that order.
 - [ ] Page copy from description_workshop.txt, screenshots from real
       play (raid night, scout, critters, config), not mockups.
 - [ ] AI-use disclosure on page, matching README honesty.
-- [ ] Internal mod name uniqueness checked on Workshop (`Hysteria`).
+- [ ] Internal/display name uniqueness checked in Workshop browser
+      (`MoonlitNeighbors` / Moonlit Neighbors). Web search found no
+      exact Terraria mod; cannot prove a negative.
 - [ ] Author name confirmed by owner (build.txt says mara, unconfirmed).
 - [ ] Tags, dependencies (none), version compatibility stated.
 

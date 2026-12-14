@@ -157,12 +157,14 @@ with placeholders.
 
 ## Name check (2026-12-14)
 
-Web search found no tModLoader mod named Hysteria and no Terraria
-mod named Moonlit Neighbors. Nearest neighbours: Wysteria Mod, a
-large content mod (different name, different thing), and a
-Primordial Hysteria event inside another mod. Internal name
-Hysteria appears free, but search cannot prove a negative:
-re-check in the in-game Workshop browser immediately before any
-publish, and keep MoonlitHysteria as the fallback internal name
-if Hysteria is taken. Author name in build.txt is currently mara,
-unconfirmed for Workshop.
+Display name Moonlit Neighbors, internal name MoonlitNeighbors
+(renamed from Moonlit Hysteria / Hysteria pre-publish; top pressure
+level is now Full Moon: Calm / Stirring / Frenzy / Full Moon).
+Web search found no Terraria mod named Moonlit Neighbors; nearest
+is Wysteria Mod, a large content mod (different name, different
+thing). Search cannot prove a negative: re-check exact names in
+the in-game Workshop browser immediately before any publish.
+Author name in build.txt is currently mara, unconfirmed for
+Workshop. Icon: lit cabins under a crescent, scout on the hill,
+birds and fireflies (80/30/256px in repo); cabins and moon read
+at 30px, scout does not.
