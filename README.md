@@ -26,7 +26,7 @@ the artwork represents that uncertainty. There’s no new NPC to find.
 
 - **Stirring** is the default. Keep the dusk forecast on and watch for
   scouts as pressure builds. Raids can make combat harder.
-- **Cozy Builder** sets the director to Calm and disables probes. Choose
+- **Cozy Builder** sets the game master to Calm and disables probes. Choose
   it before building to avoid new raids. A raid already underway finishes.
   Critters still quietly turn to face nearby trouble on Calm.
 - **Hold the Town** opts into tower defence, including temporary door
@@ -34,9 +34,14 @@ the artwork represents that uncertainty. There’s no new NPC to find.
 
 ## What it does
 
-- **A director, not a difficulty slider.** Pressure builds and
-  releases over nights. Probes first, raids later, rest nights
-  guaranteed. Named raid leaders have 50% more health.
+- **A game master, not a difficulty slider.** Think tabletop DM:
+  one off-screen game master runs the campaign. It knows how much
+  attention your town has drawn, which factions hold grudges, and
+  what the last scout reported, and it paces pressure over nights:
+  probes first, raids later, rest nights guaranteed. The creatures
+  it sends are not omniscient. Each one only knows what it can see,
+  hear, and smell, which is explained under two kinds of knowledge
+  below. Named raid leaders have 50% more health.
 - **Adaptation you can read.** Composition, entry point, and timing
   shift based on how you actually fight, telegraphed at dusk
   so you can counter it.
@@ -62,7 +67,7 @@ the artwork represents that uncertainty. There’s no new NPC to find.
   tiers by enemy type: slimes stay suicidal, casters stalk and hold
   distance, squads keep discipline near a leader and panic when it
   dies. Every enemy should not be smart.
-- **Two kinds of knowledge.** The director knows the campaign:
+- **Two kinds of knowledge.** The game master knows the campaign:
   attention, era, grudges, probe history. An individual enemy only
   knows what it saw. It learns your weapon by watching a swing or
   getting hit by it, and it only presses after a potion if it
