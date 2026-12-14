@@ -38,6 +38,16 @@ namespace Hysteria.Common.Features
 		private string leaderName = "";
 		private bool leaderDiedThisRaid;
 		private NPC announcedLeader;
+		// Payout inputs snapshotted when the raid is first seen
+		// (#48): era/level/defence/mark read at raid end could be
+		// toggled or built up in the last seconds for a bigger
+		// payout. The mark itself is RaidSystem's StartRaid
+		// snapshot (near town, at start), copied here so a later
+		// raid cannot overwrite it before this payout reads it.
+		private float payoutEraMult = 1f;
+		private float payoutLevelMult = 1f;
+		private float payoutDefenceMult = 1f;
+		private bool payoutMarked;
 
 		// Night memory for the dawn moment.
 		private bool troubleLastNight;
@@ -59,6 +69,10 @@ namespace Hysteria.Common.Features
 			leaderName = "";
 			leaderDiedThisRaid = false;
 			announcedLeader = null;
+			payoutEraMult = 1f;
+			payoutLevelMult = 1f;
+			payoutDefenceMult = 1f;
+			payoutMarked = false;
 			troubleLastNight = false;
 			leaderDiedLastNight = false;
 			deadLeaderName = "";
@@ -146,7 +160,7 @@ namespace Hysteria.Common.Features
 					"Scout down. That buys the town a quieter night.",
 					"That scout will not be reporting back.",
 					"Good catch. They will be guessing at the way in now."
-				}));
+				}), chattyOnly: true);
 			}
 		}
 
@@ -154,6 +168,31 @@ namespace Hysteria.Common.Features
 
 		private void ObserveRaid()
 		{
+			// Lifecycle first, scan second: scanning first counted
+			// the new raid's squad, then the id-change branch reset
+			// the counters it had just incremented.
+			if (RaidSystem.IsRaidActive && RaidSystem.RaidId != seenRaidId)
+			{
+				// A previous raid ended and a new one began between
+				// polls: pay the old one from its own snapshot before
+				// overwriting it. Last* still describe the old raid.
+				if (seenRaidId != 0)
+					OnRaidEnd();
+				seenRaidId = RaidSystem.RaidId;
+				troubleLastNight = true;
+				leaderDiedThisRaid = false;
+				raidSpawned = 0;
+				raidKilled = 0;
+				seenRaid.Clear();
+				SnapshotPayoutInputs();
+			}
+			else if (!RaidSystem.IsRaidActive && seenRaidId != 0
+				&& seenRaidId == RaidSystem.RaidId)
+			{
+				seenRaidId = 0;
+				OnRaidEnd();
+			}
+
 			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC npc = Main.npc[i];
@@ -173,22 +212,26 @@ namespace Hysteria.Common.Features
 					AnnounceLeaderIntro(raid.Faction);
 				}
 			}
+		}
 
-			if (RaidSystem.IsRaidActive && RaidSystem.RaidId != seenRaidId)
-			{
-				seenRaidId = RaidSystem.RaidId;
-				troubleLastNight = true;
-				leaderDiedThisRaid = false;
-				raidSpawned = 0;
-				raidKilled = 0;
-				seenRaid.Clear();
-			}
-			else if (!RaidSystem.IsRaidActive && seenRaidId != 0
-				&& seenRaidId == RaidSystem.RaidId)
-			{
-				seenRaidId = 0;
-				OnRaidEnd();
-			}
+		private void SnapshotPayoutInputs()
+		{
+			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			payoutEraMult = ThreatLedger.CurrentEra() switch {
+				Era.PreBoss => 1f,
+				Era.Probing => 1.6f,
+				Era.Hardmode => 3f,
+				Era.PostPlantera => 4.5f,
+				_ => 6f
+			};
+			payoutLevelMult = config == null ? 1f : config.Level switch {
+				HysteriaLevel.Stirring => 1f,
+				HysteriaLevel.Frenzy => 1.3f,
+				HysteriaLevel.Hysteria => 1.6f,
+				_ => 0.8f
+			};
+			payoutDefenceMult = DefenceSystem.PayoutMultiplier;
+			payoutMarked = RaidSystem.RaidChallengeMarked;
 		}
 
 		internal void NoteRaidKill(NPC npc, bool wasLeader)
@@ -215,7 +258,7 @@ namespace Hysteria.Common.Features
 				$"{name} is leading this one. The others will follow {name}'s lead.",
 				$"That is {name} out front. Drop {name} and the rest will lose their nerve.",
 				$"{name} brought them here. {name} is the one to watch."
-			}));
+			}), chattyOnly: true);
 		}
 
 		// ---- payout tuning ------------------------------------------
@@ -247,46 +290,35 @@ namespace Hysteria.Common.Features
 			if (spawned < 4 || killed < Math.Max(2, spawned / 2))
 				return;
 
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
-			float eraMult = ThreatLedger.CurrentEra() switch {
-				Era.PreBoss => 1f,
-				Era.Probing => 1.6f,
-				Era.Hardmode => 3f,
-				Era.PostPlantera => 4.5f,
-				_ => 6f
-			};
-			float levelMult = config == null ? 1f : config.Level switch {
-				HysteriaLevel.Stirring => 1f,
-				HysteriaLevel.Frenzy => 1.3f,
-				HysteriaLevel.Hysteria => 1.6f,
-				_ => 0.8f
-			};
-			bool marked = false;
-			for (int i = 0; i < Main.maxPlayers; i++)
-			{
-				Player player = Main.player[i];
-				if (player != null && player.active
-					&& player.GetModPlayer<HysteriaPlayer>().ChallengeMark)
-					marked = true;
-			}
+			// Snapshotted at raid start (#48), never re-scanned at
+			// the end: no mark toggle, level change, era jump, or
+			// last-second building inflates this raid's payout.
+			bool marked = payoutMarked;
 
 			// Target total in copper: roughly half a gold per raider
 			// faced pre-hardmode, scaling up by era. A small early
 			// raid pays a few gold; a post-Moon-Lord squad pays real
 			// money. Capped so farming raids is a loop, not a mint.
-			float target = spawned * 5000f * eraMult * levelMult
-				* DefenceSystem.PayoutMultiplier
+			float target = spawned * 5000f * payoutEraMult * payoutLevelMult
+				* payoutDefenceMult
 				* (marked ? 1.5f : 1f)
 				* (leaderDiedThisRaid ? 1.25f : 1f);
 			target = Math.Min(target, 750000f); // 75 gold ceiling
 
 			// What the other systems already dropped: RaidSystem base
-			// (gold-floored) plus Defence bonus when it applies.
+			// (exact copper now, same snapshot mark) plus the Defence
+			// bonus. Defence polls on the same cadence and may not
+			// have paid yet when this runs, so anticipate its bonus
+			// from the snapshotted rating instead of double-paying:
+			// rating >= 0.25 pays max(1, rating*4) gold.
 			int baseCoins = 2000 + killed * 350;
 			if (marked)
 				baseCoins = (int)(baseCoins * 1.5f);
-			float alreadyPaid = Math.Max(1, baseCoins / 10000) * 10000f;
-			alreadyPaid += DefenceSystem.LastBonusPaidCopper;
+			float rating = (payoutDefenceMult - 1f) / 0.5f;
+			int expectedBonus = rating >= 0.25f
+				? Math.Max(1, (int)(rating * 4f)) * 10000 : 0;
+			float alreadyPaid = baseCoins
+				+ Math.Max(DefenceSystem.LastBonusPaidCopper, expectedBonus);
 
 			int remainder = (int)(target - alreadyPaid);
 			if (remainder < 100) // less than a silver: not worth a drop
@@ -369,7 +401,7 @@ namespace Hysteria.Common.Features
 					$"Morning. {name} will not be leading anyone back here.",
 					$"The town is still standing, and {name} is not. Fair trade.",
 					$"Quiet out there now. Losing {name} took the fight out of them."
-				}));
+				}), chattyOnly: true);
 			}
 			else
 			{
@@ -377,7 +409,7 @@ namespace Hysteria.Common.Features
 					"Morning. The town held, and everyone is pretending they slept fine.",
 					"Daylight, and the critters are back. That is usually a good sign.",
 					"Morning. Whatever came in the night has gone home to think it over."
-				}));
+				}), chattyOnly: true);
 			}
 			leaderDiedLastNight = false;
 			deadLeaderName = "";
@@ -387,19 +419,25 @@ namespace Hysteria.Common.Features
 
 		private static string Pick(string[] lines) => lines[Main.rand.Next(lines.Length)];
 
-		internal static void Announce(string line) =>
-			Announcer.Announce(line, new Color(255, 220, 160));
+		internal static void Announce(string line, bool chattyOnly = false) =>
+			Announcer.Announce(line, new Color(255, 220, 160), chattyOnly);
 
 		public override void SaveWorldData(TagCompound tag)
 		{
 			tag["taughtFirstProbe"] = taughtFirstProbe;
 			tag["taughtFirstOutcome"] = taughtFirstOutcome;
+			// Persisted (#48): unsaved, reloading the world on a
+			// probe night reset the once-per-night scout reward
+			// and farmed it.
+			tag["scoutRewardDay"] = scoutRewardDay;
 		}
 
 		public override void LoadWorldData(TagCompound tag)
 		{
 			taughtFirstProbe = tag.GetBool("taughtFirstProbe");
 			taughtFirstOutcome = tag.GetBool("taughtFirstOutcome");
+			scoutRewardDay = tag.ContainsKey("scoutRewardDay")
+				? tag.GetInt("scoutRewardDay") : -100;
 		}
 	}
 

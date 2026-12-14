@@ -49,6 +49,16 @@ Your shoebox NPC tower counts as a town, because of course it does.
 - **Per-player pressure.** In multiplayer, each player sets how much
   the horde cares about them. A new player and a veteran can share a
   world without one of them having a miserable time.
+- **Smart where it fits, dumb where it doesn't.** Intelligence
+  tiers by enemy type: slimes stay suicidal, casters stalk and hold
+  distance, squads keep discipline near a leader and panic when it
+  dies. They read your weapon and your potion use. Every enemy
+  should not be smart.
+- **Tower defence, if you want it.** Defence rating from walls,
+  traps, doors, and lights. Campfires and lanterns slow raiders.
+  Doors barricade during raids and reopen after. Drop a gold
+  mid-raid and they might take it and leave. Default presets stay
+  ambient for builders; Hold the Town is the opt-in.
 - **Settings that fix stacks.** Presets for cozy builders, vanilla,
   hyper-modded runs that got OP too fast, and boring playthroughs
   that need spice. Every system has a kill switch.
@@ -64,22 +74,24 @@ Your shoebox NPC tower counts as a town, because of course it does.
 
 ## Status
 
-In development. The design spec and planning notes are in this repo
-([SPEC.md](SPEC.md), [planning/](planning/)) because building in the
-open is cheaper than building wrong in private. v0.1 is probes,
-critters, and the dusk forecast: prove the director is not annoying
-before building the cathedral.
+In development, full planned scope built: director, probes, raids,
+adaptation, faction memory, behaviour tiers, tower defence, presets.
+Verified on a dedicated-server rig across town layouts (shoebox, sky,
+underground, platform), including a protocol bot joining as a real
+player so the world ticks naturally. Audit rounds file issues in
+the open and fix them with evidence.
 
-Targets tModLoader stable v2026.10.3.1 (Terraria 1.4.4.9). Not on
-the Steam Workshop yet.
+Not human-playtested yet, and not on the Steam Workshop. That order
+is deliberate: a person plays a night first, then it ships.
+
+Targets tModLoader stable v2026.10.3.1 (Terraria 1.4.4.9).
 
 ## Compatibility
 
 Designed for it, honestly: trait-based enemy classification with a
 safe fallback, steer-don't-drive AI bias instead of replacing enemy
 AI, built-in ModConfig settings, and per-system toggles for the one
-interaction nobody predicted. A `Mod.Call` registration API for other
-mod authors is planned.
+interaction nobody predicted. A `Mod.Call` API lets other mods register factions and traits.
 
 ## Building
 
@@ -90,5 +102,5 @@ from there. Internal mod name: `Hysteria`.
 
 MIT. See [LICENSE](LICENSE).
 
-Built with AI assistance, human-directed and playtested. The design
-decisions, and the blame, are ours.
+Built with AI assistance, human-directed. The design decisions,
+and the blame, are ours.

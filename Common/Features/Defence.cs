@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Hysteria.Common.Ambient;
+using Hysteria.Common.Config;
 using Hysteria.Common.Ledger;
 using Microsoft.Xna.Framework;
 using Hysteria.Common.Systems;
@@ -62,6 +63,23 @@ namespace Hysteria.Common.Features
 			// loses both.
 			public short[] FrameX;
 			public short[] FrameY;
+			// Per-cell paint / slope / actuation (#49).
+			// ClearTile strips tile paint/slope/actuation and
+			// ResetToType resets everything except WallType,
+			// so wall paint, coatings, wires, and the actuator
+			// itself went too: a painted, wired, actuated door
+			// came back plain and dead. All of it is recorded
+			// per cell and reapplied. Flags: bit0 IsActuated,
+			// bit1 HasActuator, bit2 tile invisible coating,
+			// bit3 tile fullbright coating, bit4 wall
+			// invisible, bit5 wall fullbright, bits6-9 wires
+			// (red/green/blue/yellow). Liquid is not recorded:
+			// doorway liquid is transient and restoring a
+			// stale amount could flood a drained room.
+			public byte[] TileColor;
+			public byte[] WallColor;
+			public byte[] BlockType;
+			public short[] Flags;
 			public short ClosedFrameX;
 			public short ClosedFrameYBase;
 			public int ClosedColumn;
@@ -112,6 +130,8 @@ namespace Hysteria.Common.Features
 				list.Add(new TagCompound {
 					["x"] = d.Origin.X, ["y"] = d.Origin.Y,
 					["fx"] = d.FrameX, ["fy"] = d.FrameY,
+					["tc"] = d.TileColor, ["wc"] = d.WallColor,
+					["bt"] = d.BlockType, ["fl"] = d.Flags,
 					["cfx"] = d.ClosedFrameX, ["cfy"] = d.ClosedFrameYBase,
 					["col"] = d.ClosedColumn
 				});
@@ -124,17 +144,118 @@ namespace Hysteria.Common.Features
 			barricadedDoors.Clear();
 			if (!tag.ContainsKey("barricadedDoors"))
 				return;
-			foreach (TagCompound d in tag.GetList<TagCompound>("barricadedDoors"))
+			// Validate every record, drop the corrupt ones
+			// (#49). Unchecked coords/frame arrays used to
+			// throw in RestoreDoors before the list cleared,
+			// so one bad record crashed every load of the
+			// world forever. A dropped record leaves its door
+			// closed, which is recoverable by hand; a load
+			// loop is not.
+			try
 			{
-				barricadedDoors.Add(new BarricadedDoor {
-					Origin = new Point(d.GetInt("x"), d.GetInt("y")),
-					FrameX = d.Get<short[]>("fx"), FrameY = d.Get<short[]>("fy"),
-					ClosedFrameX = d.GetShort("cfx"),
-					ClosedFrameYBase = d.GetShort("cfy"),
-					ClosedColumn = d.GetInt("col")
-				});
+				foreach (TagCompound d in tag.GetList<TagCompound>("barricadedDoors"))
+				{
+					if (TryReadDoor(d, out BarricadedDoor door))
+						barricadedDoors.Add(door);
+				}
+			}
+			catch
+			{
+				// Wrong-typed list in a hand-edited/corrupt
+				// save: no records is a safe state.
+				barricadedDoors.Clear();
 			}
 		}
+
+		private static bool TryReadDoor(TagCompound d, out BarricadedDoor door)
+		{
+			door = default;
+			try
+			{
+				int x = d.GetInt("x"), y = d.GetInt("y");
+				int col = d.GetInt("col");
+				short[] fx = d.Get<short[]>("fx");
+				short[] fy = d.Get<short[]>("fy");
+				short cfx = d.GetShort("cfx");
+				short cfy = d.GetShort("cfy");
+				if (!DoorCellsInBounds(x, y))
+					return false;
+				if (col != x && col != x + 1)
+					return false;
+				if (fx == null || fy == null ||
+					fx.Length != 6 || fy.Length != 6)
+					return false;
+				for (int i = 0; i < 6; i++)
+				{
+					if (!PlausibleFrame(fx[i], 108) ||
+						!PlausibleFrame(fy[i], 54 * 64))
+						return false;
+				}
+				if (!PlausibleFrame(cfx, 108) ||
+					!PlausibleFrame(cfy, 54 * 64) || cfy % 54 != 0)
+					return false;
+				door = new BarricadedDoor {
+					Origin = new Point(x, y),
+					FrameX = fx, FrameY = fy,
+					// Optional in pre-#49 saves: missing or
+					// malformed paint/slope/flags default to
+					// plain rather than rejecting the door.
+					TileColor = ReadCells(d, "tc", 32),
+					WallColor = ReadCells(d, "wc", 32),
+					BlockType = ReadCells(d, "bt", 5),
+					Flags = ReadFlags(d),
+					ClosedFrameX = cfx,
+					ClosedFrameYBase = cfy,
+					ClosedColumn = col
+				};
+				return true;
+			}
+			catch
+			{
+				return false;
+			}
+		}
+
+		private static byte[] ReadCells(TagCompound d, string key, byte max)
+		{
+			var cells = new byte[6];
+			try
+			{
+				byte[] raw = d.Get<byte[]>(key);
+				if (raw != null && raw.Length == 6)
+					for (int i = 0; i < 6; i++)
+						cells[i] = raw[i] <= max ? raw[i] : (byte)0;
+			}
+			catch
+			{
+				// defaults stand
+			}
+			return cells;
+		}
+
+		private static short[] ReadFlags(TagCompound d)
+		{
+			var flags = new short[6];
+			try
+			{
+				short[] raw = d.Get<short[]>("fl");
+				if (raw != null && raw.Length == 6)
+					for (int i = 0; i < 6; i++)
+						flags[i] = (short)(raw[i] & 0x3FF);
+			}
+			catch
+			{
+				// defaults stand
+			}
+			return flags;
+		}
+
+		private static bool PlausibleFrame(short frame, int limit) =>
+			frame >= 0 && frame < limit && frame % 18 == 0;
+
+		private static bool DoorCellsInBounds(int x, int y) =>
+			x >= 0 && y >= 0 &&
+			x + 1 < Main.maxTilesX && y + 2 < Main.maxTilesY;
 
 		public override void OnWorldLoad()
 		{
@@ -151,6 +272,7 @@ namespace Hysteria.Common.Features
 			tickTimer = 0;
 
 			Vector2 anchor = RaidSystem.TownAnchor();
+			TributeCoins.Observe();
 
 			scanTimer += 30;
 			if (scanTimer >= ScanIntervalTicks)
@@ -199,6 +321,12 @@ namespace Hysteria.Common.Features
 			int cy = (int)(anchor.Y / 16f);
 			int solid = 0, walls = 0, doors = 0, traps = 0;
 			int wiring = 0, lava = 0, lights = 0;
+			// Terrain baseline (#48): the scan box border samples
+			// what the surrounding terrain looks like, so natural
+			// stone/dirt walls filling the box are not credited as
+			// defence investment. Underground shoeboxes rated ~0.55
+			// on terrain alone while a sky base rated near zero.
+			int cells = 0, borderCells = 0, borderSolid = 0, borderWalls = 0;
 			beacons.Clear();
 
 			for (int x = cx - ScanRadiusX; x <= cx + ScanRadiusX; x++)
@@ -212,6 +340,17 @@ namespace Hysteria.Common.Features
 					Tile tile = Main.tile[x, y];
 					if (tile == null)
 						continue;
+					cells++;
+					bool border = x == cx - ScanRadiusX || x == cx + ScanRadiusX
+						|| y == cy - ScanRadiusY || y == cy + ScanRadiusY;
+					if (border)
+					{
+						borderCells++;
+						if (tile.HasTile && Main.tileSolid[tile.TileType])
+							borderSolid++;
+						if (tile.WallType != WallID.None)
+							borderWalls++;
+					}
 
 					if (tile.HasTile)
 					{
@@ -230,6 +369,13 @@ namespace Hysteria.Common.Features
 							|| tile.TileType == TileID.ChineseLanterns)
 						{
 							lights++;
+							// Lit fixtures only (#49): these are
+							// 2-high toggleable lights, and vanilla
+							// wiring offsets TileFrameY by height*18
+							// (36) when off. An unlit campfire is
+							// furniture, not a ward. It still counts
+							// as investment above; it just does not
+							// slow anyone.
 							// One beacon per fixture, style-aware:
 							// campfire is 3x2 (style stride 54px),
 							// lanterns 1x2 (style stride 18px). Origin
@@ -238,7 +384,8 @@ namespace Hysteria.Common.Features
 							int col = tile.TileFrameX / 18 % w;
 							int row = tile.TileFrameY / 18 % 2;
 							var origin = new Point(x - col, y - row);
-							if (!beacons.Contains(origin) && beacons.Count < 64)
+							if (tile.TileFrameY < 36 &&
+								!beacons.Contains(origin) && beacons.Count < 64)
 								beacons.Add(origin);
 						}
 						else if (tile.TileType == TileID.Torches)
@@ -265,12 +412,29 @@ namespace Hysteria.Common.Features
 				beacons.RemoveRange(32, beacons.Count - 32);
 			}
 
+			// Excess over the terrain baseline: solid/walls the
+			// border says the landscape would have provided anyway
+			// earn nothing. A sky base (empty border) credits its
+			// whole structure; an underground town credits only
+			// what rises above the surrounding stone, plus the
+			// doors/traps/wiring/lava/lights below, which terrain
+			// never provides.
+			double excessSolid = solid;
+			double excessWalls = walls;
+			if (borderCells > 0 && cells > 0)
+			{
+				excessSolid = Math.Max(0.0,
+					solid - (double)borderSolid / borderCells * cells);
+				excessWalls = Math.Max(0.0,
+					walls - (double)borderWalls / borderCells * cells);
+			}
+
 			// Weighted, then log-scaled. Traps and wiring are real
 			// investment, doors are shaping, raw solid volume is
 			// capped hard so a brick cube is not a fortress.
 			double score =
-				Math.Log10(1 + solid) * 10.0
-				+ Math.Log10(1 + walls) * 6.0
+				Math.Log10(1 + excessSolid) * 10.0
+				+ Math.Log10(1 + excessWalls) * 6.0
 				+ Math.Min(doors, 12) * 2.0
 				+ Math.Min(traps, 40) * 1.5
 				+ Math.Log10(1 + wiring) * 8.0
@@ -293,8 +457,8 @@ namespace Hysteria.Common.Features
 			if (beacons.Count > 0)
 			{
 				// Alarm: the town knows, critters know, early.
-				TownLifeSystem.SetAlert(60 * 30);
-				ThreatCache.SetExternalThreat(anchor, 1f, 60 * 30);
+				TownLifeSystem.SetAlert(900); // capped, refreshed while live
+				ThreatCache.SetExternalThreat(anchor, 1f, 900);
 			}
 		}
 
@@ -346,6 +510,22 @@ namespace Hysteria.Common.Features
 					var origin = new Point(left, top);
 					if (!seen.Add(origin))
 						continue;
+					// Whole door, in bounds, before touching
+					// anything (#49): a partial or edge door is
+					// left exactly as found, never half-cleared.
+					if (!DoorCellsInBounds(left, top))
+						continue;
+					bool wholeDoor = true;
+					for (int xx = left; xx <= left + 1 && wholeDoor; xx++)
+						for (int yy = top; yy <= top + 2; yy++)
+						{
+							Tile cellTile = Main.tile[xx, yy];
+							if (cellTile == null || !cellTile.HasTile ||
+								cellTile.TileType != TileID.OpenDoor)
+								wholeDoor = false;
+						}
+					if (!wholeDoor)
+						continue;
 					// Style lives in TileFrameY (54px per style);
 					// swing direction in TileFrameX: >=36 opened to
 					// the left, so the doorway is the right column.
@@ -355,6 +535,10 @@ namespace Hysteria.Common.Features
 						Origin = origin,
 						FrameX = new short[6],
 						FrameY = new short[6],
+						TileColor = new byte[6],
+						WallColor = new byte[6],
+						BlockType = new byte[6],
+						Flags = new short[6],
 						ClosedFrameX = 0,
 						ClosedFrameYBase = styleFrameY,
 						ClosedColumn = closedColumn
@@ -366,6 +550,20 @@ namespace Hysteria.Common.Features
 							Tile orig = Main.tile[xx, yy];
 							record.FrameX[cell] = orig.TileFrameX;
 							record.FrameY[cell] = orig.TileFrameY;
+							record.TileColor[cell] = orig.TileColor;
+							record.WallColor[cell] = orig.WallColor;
+							record.BlockType[cell] = (byte)orig.BlockType;
+							record.Flags[cell] = (short)(
+								(orig.IsActuated ? 1 : 0) |
+								(orig.HasActuator ? 2 : 0) |
+								(orig.IsTileInvisible ? 4 : 0) |
+								(orig.IsTileFullbright ? 8 : 0) |
+								(orig.IsWallInvisible ? 16 : 0) |
+								(orig.IsWallFullbright ? 32 : 0) |
+								(orig.RedWire ? 64 : 0) |
+								(orig.GreenWire ? 128 : 0) |
+								(orig.BlueWire ? 256 : 0) |
+								(orig.YellowWire ? 512 : 0));
 							cell++;
 						}
 					for (int xx = left; xx <= left + 1; xx++)
@@ -373,10 +571,17 @@ namespace Hysteria.Common.Features
 							Main.tile[xx, yy].ClearTile();
 					for (int yy = top; yy <= top + 2; yy++)
 					{
+						// ref, not copy: Tile is a struct, and
+						// mutating a copy writes nothing back.
 						Tile dt = Main.tile[closedColumn, yy];
 						dt.ResetToType(TileID.ClosedDoor);
 						dt.TileFrameX = 0;
 						dt.TileFrameY = (short)(styleFrameY + (yy - top) * 18);
+						// The closed door wears the open door's
+						// paint/slope/actuation (#49), taken
+						// from the column it now occupies.
+						int cellIndex = (closedColumn - left) * 3 + (yy - top);
+						ApplyCellFinish(ref dt, record, cellIndex);
 					}
 					barricadedDoors.Add(record);
 					if (Main.netMode == NetmodeID.Server)
@@ -387,10 +592,47 @@ namespace Hysteria.Common.Features
 				Announce("Doors are barricaded. Whatever wants in has to work for it.");
 		}
 
+		private static void ApplyCellFinish(ref Tile tile,
+			BarricadedDoor door, int cell)
+		{
+			if (door.TileColor != null && cell < door.TileColor.Length)
+				tile.TileColor = door.TileColor[cell];
+			if (door.WallColor != null && cell < door.WallColor.Length)
+				tile.WallColor = door.WallColor[cell];
+			if (door.BlockType != null && cell < door.BlockType.Length)
+				tile.BlockType = (BlockType)door.BlockType[cell];
+			if (door.Flags != null && cell < door.Flags.Length)
+			{
+				short f = door.Flags[cell];
+				tile.HasActuator = (f & 2) != 0;
+				tile.IsActuated = (f & 1) != 0;
+				tile.IsTileInvisible = (f & 4) != 0;
+				tile.IsTileFullbright = (f & 8) != 0;
+				tile.IsWallInvisible = (f & 16) != 0;
+				tile.IsWallFullbright = (f & 32) != 0;
+				tile.RedWire = (f & 64) != 0;
+				tile.GreenWire = (f & 128) != 0;
+				tile.BlueWire = (f & 256) != 0;
+				tile.YellowWire = (f & 512) != 0;
+			}
+		}
+
 		private void RestoreDoors()
 		{
+			// Finally-clear (#49): whatever a record does, it
+			// gets exactly one restore attempt. A record that
+			// throws or no longer fits this world must not
+			// survive to throw again on the next load.
+			try
+			{
 			foreach (BarricadedDoor door in barricadedDoors)
 			{
+				if (!DoorCellsInBounds(door.Origin.X, door.Origin.Y) ||
+					door.FrameX == null || door.FrameY == null ||
+					door.FrameX.Length != 6 || door.FrameY.Length != 6 ||
+					(door.ClosedColumn != door.Origin.X &&
+					 door.ClosedColumn != door.Origin.X + 1))
+					continue;
 				// Skip restoration entirely if any destination cell
 				// changed since barricading: a block placed in the
 				// vacated swing column is the player's build now,
@@ -423,12 +665,17 @@ namespace Hysteria.Common.Features
 						dt.ResetToType(TileID.OpenDoor);
 						dt.TileFrameX = door.FrameX[cell];
 						dt.TileFrameY = door.FrameY[cell];
+						ApplyCellFinish(ref dt, door, cell);
 						cell++;
 					}
 				if (Main.netMode == NetmodeID.Server)
 					NetMessage.SendTileSquare(-1, door.Origin.X, door.Origin.Y, 2, 3);
 			}
-			barricadedDoors.Clear();
+			}
+			finally
+			{
+				barricadedDoors.Clear();
+			}
 		}
 
 		// ---- beacons --------------------------------------------------
@@ -465,57 +712,44 @@ namespace Hysteria.Common.Features
 
 		private void MaybeMidRaidTribute(Vector2 anchor)
 		{
-			if (!Presets.Current.TributeEnabled)
+			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			if (!Presets.Current.TributeEnabled ||
+				config == null || config.Level == HysteriaLevel.Calm)
 				return;
-			// Gather first, mutate never until threshold and a living
-			// nearby donor are both confirmed. Below 1 gold, every
-			// coin stays exactly where it fell.
-			var stacks = new List<(int index, long value, long perCoin)>();
-			long coins = 0;
-			for (int i = 0; i < Main.maxItems; i++)
+			TributeCoins.Observe();
+			// Only coins we saw this donor deliberately drop, at
+			// least half a second ago, count toward the buy-off
+			// (issue #40). Loot, death drops, other players'
+			// coins, and pre-existing piles are never eaten.
+			string donor = null;
+			long bestTotal = 0;
+			for (int i = 0; i < Main.maxPlayers; i++)
 			{
-				Item item = Main.item[i];
-				if (item == null || !item.active || item.stack <= 0)
+				Player player = Main.player[i];
+				if (player == null || !player.active || player.dead)
 					continue;
-				long perCoin = item.type switch {
-					ItemID.CopperCoin => 1L,
-					ItemID.SilverCoin => 100L,
-					ItemID.GoldCoin => 10000L,
-					ItemID.PlatinumCoin => 1000000L,
-					_ => 0L
-				};
-				if (perCoin == 0
-					|| Vector2.Distance(item.Center, anchor) > TributeRadiusPixels)
+				if (Vector2.Distance(player.Center, anchor) > TributeRadiusPixels * 2f)
 					continue;
-				stacks.Add((i, perCoin * item.stack, perCoin));
-				coins += perCoin * item.stack;
+				// Stable PlayerKey (#43): coin ownership and
+				// the ledger credit both key on it, never on
+				// a display name two players can share.
+				string key = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
+				long total = TributeCoins.EligibleTotal(anchor,
+					TributeRadiusPixels, key, 30);
+				if (total > bestTotal)
+				{
+					bestTotal = total;
+					donor = key;
+				}
 			}
-			if (coins < 10000)
-				return;
-			string donor = NearestPlayerKey(anchor);
-			if (donor == null)
+			if (donor == null || bestTotal < 10000)
 				return;
 
-			// Consume only enough to reach the buy-off, smallest
-			// denominations first, partial stacks split. Death drops
-			// and other players' excess coins are not ours to eat.
-			stacks.Sort((a, b) => a.perCoin.CompareTo(b.perCoin));
-			long taken = 0;
-			foreach (var (index, value, perCoin) in stacks)
-			{
-				if (taken >= 10000)
-					break;
-				Item item = Main.item[index];
-				long need = 10000 - taken;
-				int takeCoins = (int)Math.Min(item.stack,
-					(need + perCoin - 1) / perCoin);
-				item.stack -= takeCoins;
-				taken += takeCoins * perCoin;
-				if (item.stack <= 0)
-					item.active = false;
-				if (Main.netMode == NetmodeID.Server)
-					NetMessage.SendData(MessageID.SyncItem, -1, -1, null, index);
-			}
+			var stacks = TributeCoins.Eligible(anchor,
+				TributeRadiusPixels, donor, 30);
+			long taken = TributeCoins.Consume(stacks, 10000);
+			if (taken < 10000)
+				return;
 
 			ThreatLedger ledger = ThreatLedger.Instance;
 			Faction faction = Faction.Wilds;
@@ -546,27 +780,6 @@ namespace Hysteria.Common.Features
 					&& npc.GetGlobalNPC<RaidNPC>().IsRaid)
 					npc.GetGlobalNPC<RaidNPC>().Retreating = true;
 			}
-		}
-
-		private static string NearestPlayerKey(Vector2 anchor)
-		{
-			string best = null;
-			float bestDist = float.MaxValue;
-			for (int i = 0; i < Main.maxPlayers; i++)
-			{
-				Player player = Main.player[i];
-				if (player == null || !player.active || player.dead)
-					continue;
-				float dist = Vector2.Distance(player.Center, anchor);
-				if (dist > TributeRadiusPixels * 2f)
-					continue;
-				if (dist < bestDist)
-				{
-					bestDist = dist;
-					best = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
-				}
-			}
-			return best;
 		}
 
 		internal static void Announce(string line) =>

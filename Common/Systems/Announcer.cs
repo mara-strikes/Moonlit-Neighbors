@@ -13,17 +13,24 @@ namespace Hysteria.Common.Systems
 	// singleplayer AND multiplayer: chattiness syncs per player
 	// (HysteriaPlayer), and the server sends chat only to players
 	// who did not opt out, instead of broadcasting to everyone.
+	// Chatty is a real tier (#49), not Vanilla with a different
+	// label: flavour lines (dawn aftermath, leader intros,
+	// repeat scout callouts) are chattyOnly and reach Chatty
+	// players only. Teaching, warning, and outcome lines are
+	// not chattyOnly and reach Vanilla and Chatty alike.
 	public static class Announcer
 	{
-		public static void Announce(string line, Color color)
+		public static void Announce(string line, Color color,
+			bool chattyOnly = false)
 		{
 			ModContent.GetInstance<global::Hysteria.Hysteria>()
 				.Logger.Info("[HYST-ANNOUNCE] " + line);
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				var client = ModContent.GetInstance<HysteriaClientConfig>();
-				if (client == null ||
-					client.ChattinessLevel != Chattiness.Silent)
+				Chattiness level = client?.ChattinessLevel
+					?? Chattiness.Vanilla;
+				if (Wants(level, chattyOnly))
 					Main.NewText(line, color);
 			}
 			else if (Main.netMode == NetmodeID.Server)
@@ -33,13 +40,17 @@ namespace Hysteria.Common.Systems
 					Player player = Main.player[i];
 					if (player == null || !player.active)
 						continue;
-					if (player.GetModPlayer<HysteriaPlayer>().ChattinessLevel
-						== Chattiness.Silent)
+					if (!Wants(player.GetModPlayer<HysteriaPlayer>()
+						.ChattinessLevel, chattyOnly))
 						continue;
 					ChatHelper.SendChatMessageToClient(
 						NetworkText.FromLiteral(line), color, i);
 				}
 			}
 		}
+
+		private static bool Wants(Chattiness level, bool chattyOnly) =>
+			level == Chattiness.Chatty ||
+			(level == Chattiness.Vanilla && !chattyOnly);
 	}
 }

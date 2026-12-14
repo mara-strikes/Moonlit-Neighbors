@@ -30,11 +30,18 @@ namespace Hysteria.Common.Systems
 		}
 
 		/// Ambient work gate: run at most every interval ticks, and
-		/// half as often again while degraded.
-		public static bool AmbientDue(int interval)
+		/// half as often again while degraded. Callers pass a
+		/// distinct phase (#50): with phase 0 everywhere, every
+		/// ambient system fired on the same tick (interval 30 and
+		/// 60 align every 60), stacking the scans the guard was
+		/// supposed to spread out. Phase survives degradation:
+		/// the effective interval doubles, the offset does not
+		/// collapse back onto the shared tick.
+		public static bool AmbientDue(int interval, int phase = 0)
 		{
 			int effective = Degraded ? interval * 2 : interval;
-			return Main.GameUpdateCount % (ulong)effective == 0;
+			long tick = (long)Main.GameUpdateCount + phase;
+			return tick % effective == 0;
 		}
 	}
 }

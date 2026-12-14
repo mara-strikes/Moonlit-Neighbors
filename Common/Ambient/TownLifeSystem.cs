@@ -41,6 +41,7 @@ namespace Hysteria.Common.Ambient
 
 		private static int _externalAlertTicks;
 		private static int _lingerTicks;
+		private static long _lastScanTick = -1;
 
 		/// <summary>
 		/// Director hook: raise the town alert for probes/raids.
@@ -48,7 +49,18 @@ namespace Hysteria.Common.Ambient
 		/// </summary>
 		public static void SetAlert(int ticks)
 		{
-			_externalAlertTicks = Math.Max(_externalAlertTicks, ticks);
+			// Capped + refresh-based (issue #39): callers refresh
+			// every poll while danger is live, so a 30-minute
+			// max-only duration just meant 28 stale minutes of
+			// sheltering after a 2-minute raid.
+			_externalAlertTicks = Math.Min(
+				Math.Max(_externalAlertTicks, ticks), 900);
+		}
+
+		public static void ClearAlert()
+		{
+			_externalAlertTicks = 0;
+			_lingerTicks = Math.Min(_lingerTicks, AlertLinger);
 		}
 
 		public override void PostUpdateNPCs()
@@ -59,7 +71,7 @@ namespace Hysteria.Common.Ambient
 			if (_externalAlertTicks > 0)
 				_externalAlertTicks--;
 
-			if (!PerfSystem.AmbientDue(ScanInterval))
+			if (!PerfSystem.AmbientDue(ScanInterval, phase: 0))
 			{
 				// Alert state still needs its linger countdown between scans.
 				if (!IsAlert && _externalAlertTicks > 0)
@@ -67,8 +79,17 @@ namespace Hysteria.Common.Ambient
 				return;
 			}
 
+			// Real elapsed ticks since the last scan (#50):
+			// degraded mode scans half as often, and charging
+			// linger a flat ScanInterval per scan doubled the
+			// alert tail exactly when frames were already long.
+			long now = (long)Main.GameUpdateCount;
+			int elapsed = _lastScanTick < 0
+				? ScanInterval
+				: (int)Math.Min(now - _lastScanTick, 60 * 10);
+			_lastScanTick = now;
 			ScanTown();
-			UpdateAlert();
+			UpdateAlert(elapsed);
 		}
 
 		private static void ScanTown()
@@ -93,7 +114,7 @@ namespace Hysteria.Common.Ambient
 				TownAnchor = sum / count;
 		}
 
-		private static void UpdateAlert()
+		private static void UpdateAlert(int elapsedTicks)
 		{
 			bool danger = _externalAlertTicks > 0
 				|| Main.bloodMoon
@@ -123,7 +144,7 @@ namespace Hysteria.Common.Ambient
 			}
 			else if (_lingerTicks > 0)
 			{
-				_lingerTicks -= ScanInterval;
+				_lingerTicks -= elapsedTicks;
 				IsAlert = _lingerTicks > 0;
 			}
 			else
@@ -177,6 +198,7 @@ namespace Hysteria.Common.Ambient
 			HousedNpcCount = 0;
 			_externalAlertTicks = 0;
 			_lingerTicks = 0;
+			_lastScanTick = -1;
 		}
 	}
 }

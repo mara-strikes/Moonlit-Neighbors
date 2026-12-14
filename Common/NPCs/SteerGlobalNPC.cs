@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
@@ -12,6 +13,23 @@ namespace Hysteria.Common.NPCs
 		Normal = 1,  // behaviour spacing/stalking
 		High = 2,    // raid cohesion, repositioning
 		Critical = 3 // flee, panic, scout/leader retreat
+	}
+
+	// Who issued the live steer. Priority alone cannot tell a
+	// refresh of your own order from a rival order at the same
+	// priority (panic frenzy vs morale flee are both Critical and
+	// opposite; skirmish vs far-pressure are both Ambient), so
+	// ownership is part of the arbitration: an equal-priority
+	// order only overwrites a live steer from the same owner.
+	// None is the legacy/unowned lane (morale flee, test harness);
+	// it is still protected from equal-priority takeover, and the
+	// parameterless ClearSteer only clears None-owned steers.
+	public enum SteerOwner
+	{
+		None,
+		Behaviour,   // tactics, reposition, panic, cohesion
+		Skirmish,    // ambient faction theatre
+		FarPressure  // async-multiplayer local pressure
 	}
 
 	public enum SteerMode
@@ -43,50 +61,114 @@ namespace Hysteria.Common.NPCs
 		private float holdDistance;
 		private int expiryTick;
 		private SteerPriority priority;
+		private SteerOwner owner;
 		private float cruiseSpeed; // observed, smoothed
+		// Cached nearest-player-idle verdict (#50): idle is an
+		// 8-second state, re-asking every tick per ambient NPC
+		// was the hot path. Rechecked on a stagger, 30 ticks.
+		private bool idleCached;
+		private int idleRecheckTick;
 
-		public bool IsSteering => mode != SteerMode.None;
-		public SteerMode Mode => mode;
-
-		// Director/morale entry point. Weight is clamped; duration in ticks.
-		public static void SetSteer(NPC npc, SteerMode mode, Vector2 anchor,
-			float weight, int durationTicks, float holdDistance = 0f,
-			SteerPriority priority = SteerPriority.Normal)
+		// Slot reuse must never inherit steer/cruise state (#37).
+		private void ResetState()
 		{
-			if (npc == null || !npc.active)
-				return;
+			mode = SteerMode.None;
+			anchor = Vector2.Zero;
+			weight = 0f;
+			holdDistance = 0f;
+			expiryTick = 0;
+			priority = SteerPriority.Ambient;
+			owner = SteerOwner.None;
+			cruiseSpeed = 0f;
+			idleCached = false;
+			idleRecheckTick = 0;
+		}
+
+		public override void SetDefaults(NPC npc) => ResetState();
+
+		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
+
+		// Live means unexpired: an expired steer that PostAI has
+		// not swept yet must not count as steering for exclusions
+		// or caps in other systems.
+		public bool IsSteering =>
+			mode != SteerMode.None &&
+			(int)Main.GameUpdateCount < expiryTick;
+		public SteerMode Mode => IsSteering ? mode : SteerMode.None;
+		public SteerPriority Priority =>
+			IsSteering ? priority : SteerPriority.Ambient;
+		public SteerOwner Owner => IsSteering ? owner : SteerOwner.None;
+
+		// Director/morale entry point. Weight is clamped; duration
+		// in ticks. Returns whether the order was accepted, so
+		// callers counting pairs/caps only count steers that
+		// actually landed.
+		//
+		// Arbitration against a live steer:
+		//  - lower priority never overwrites, even its own owner;
+		//  - equal priority overwrites only the same owner's steer
+		//    (a refresh), never a rival's. First order wins until
+		//    it expires, which is what stops panic-vs-flee and
+		//    skirmish-vs-far-pressure flip-flopping every think;
+		//  - higher priority preempts regardless of owner.
+		public static bool SetSteer(NPC npc, SteerMode mode, Vector2 anchor,
+			float weight, int durationTicks, float holdDistance = 0f,
+			SteerPriority priority = SteerPriority.Normal,
+			SteerOwner owner = SteerOwner.None)
+		{
+			if (npc == null || !npc.active || mode == SteerMode.None)
+				return false;
+			if (float.IsNaN(anchor.X) || float.IsNaN(anchor.Y) ||
+				float.IsInfinity(anchor.X) || float.IsInfinity(anchor.Y) ||
+				float.IsNaN(weight) || float.IsInfinity(weight))
+				return false;
 			EnemyTraits traits = TraitClassifier.Classify(npc);
 			if (traits.Handling == Handling.Exempt || traits.IsSegment ||
 				traits.IsEventEnemy)
-				return;
-			var existing = npc.GetGlobalNPC<SteerGlobalNPC>();
-			// A live higher-priority order (flee/panic/raid) is never
-			// overwritten by ambient theatre.
-			if (existing.mode != SteerMode.None &&
-				(int)Main.GameUpdateCount < existing.expiryTick &&
-				priority < existing.priority)
-				return;
+				return false;
+			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
+			if (steer.IsSteering &&
+				(priority < steer.priority ||
+				 (priority == steer.priority && owner != steer.owner)))
+				return false;
 			// Unknown/ambient enemies only ever get the gentlest bias,
 			// and never a flee order (morale enforces that too).
 			float cap = traits.Handling == Handling.AmbientOnly ? 0.12f : MaxWeight;
 
-			var steer = existing;
 			steer.priority = priority;
+			steer.owner = owner;
 			steer.mode = mode;
 			steer.anchor = anchor;
 			steer.weight = MathHelper.Clamp(weight, 0f, cap);
-			steer.holdDistance = holdDistance;
+			steer.holdDistance = float.IsNaN(holdDistance) ||
+				float.IsInfinity(holdDistance)
+				? 0f
+				: Math.Max(0f, holdDistance);
 			steer.expiryTick = (int)Main.GameUpdateCount + Math.Max(1, durationTicks);
+			return true;
 		}
 
-		public static void ClearSteer(NPC npc)
+		// Owned clear: a system may only cancel its own steer.
+		// Morale expiry, for example, must not cancel a panic
+		// steer that legitimately replaced its flee order.
+		public static void ClearSteer(NPC npc, SteerOwner owner)
 		{
 			if (npc == null)
 				return;
 			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
+			if (steer.owner != owner)
+				return;
 			steer.mode = SteerMode.None;
 			steer.priority = SteerPriority.Ambient;
+			steer.owner = SteerOwner.None;
 		}
+
+		// Legacy parameterless clear, kept for existing callers
+		// (morale flee expiry): clears only unowned steers, which
+		// is exactly the lane those callers issue in. It can no
+		// longer cancel another system's order.
+		public static void ClearSteer(NPC npc) =>
+			ClearSteer(npc, SteerOwner.None);
 
 		public override void PostAI(NPC npc)
 		{
@@ -112,18 +194,46 @@ namespace Hysteria.Common.NPCs
 			// the nearest player is idle/stationary. Fleeing scouts and
 			// leaders (BiasAway at high weight) are exempt from this;
 			// morale only issues those in raid/probe contexts anyway.
-			if (traits.Handling == Handling.AmbientOnly &&
-				MoraleSystem.NearestPlayerIdle(npc.Center))
-				return;
+			if (traits.Handling == Handling.AmbientOnly)
+			{
+				int now = (int)Main.GameUpdateCount;
+				if (now >= idleRecheckTick)
+				{
+					idleCached = MoraleSystem.NearestPlayerIdle(npc.Center);
+					// Stagger rechecks across NPCs so a screen
+					// of ambient enemies does not all re-ask on
+					// the same tick.
+					idleRecheckTick = now + 30 + npc.whoAmI % 30;
+				}
+				if (idleCached)
+					return;
+			}
 
 			// Track the enemy's own cruise speed so bias authority and
 			// final speed stay proportional to what it already does.
-			float speed = npc.velocity.Length();
+			// Horizontal only, and spike-rejecting (#51): total
+			// velocity includes knockback, dashes, and falls, and
+			// the old ratchet (never sample below 0.995x cruise)
+			// licensed flee speeds no vanilla enemy has. A sample
+			// far above the established cruise is somebody else's
+			// physics, not this enemy's legs; ignore it. Samples
+			// below cruise pull it back down, so an inflated
+			// estimate decays instead of sticking.
+			float speed = Math.Abs(npc.velocity.X);
+			if (traits.Movement != MovementFamily.Ground)
+				speed = Math.Min(npc.velocity.Length(),
+					Math.Abs(npc.velocity.X) + Math.Abs(npc.velocity.Y) * 0.5f);
 			if (speed > 0.1f)
-				cruiseSpeed = cruiseSpeed <= 0f
-					? speed
-					: MathHelper.Lerp(cruiseSpeed, Math.Max(cruiseSpeed * 0.995f, speed), 0.05f);
-			float cruise = MathHelper.Clamp(cruiseSpeed, 1.5f, 9f);
+			{
+				if (cruiseSpeed <= 0f)
+					// First sample could still be a knockback;
+					// cap the seed at a plausible cruise and let
+					// honest samples move it from there.
+					cruiseSpeed = Math.Min(speed, 5f);
+				else if (speed <= cruiseSpeed * 1.5f + 0.5f)
+					cruiseSpeed = MathHelper.Lerp(cruiseSpeed, speed, 0.05f);
+			}
+			float cruise = MathHelper.Clamp(cruiseSpeed, 1.5f, 7f);
 
 			Vector2 toAnchor = anchor - npc.Center;
 			float dist = toAnchor.Length();
@@ -135,6 +245,13 @@ namespace Hysteria.Common.NPCs
 			Vector2 dir = dist > 0.01f ? toAnchor / dist : Vector2.Zero;
 
 			Vector2 desired;
+			// Ground types: horizontal bias only. A 2D desired
+			// velocity pushed fleeing ground enemies up/down
+			// slopes with vertical authority vanilla never gave
+			// them (#51); gravity and jumping stay vanilla's.
+			if (traits.Movement == MovementFamily.Ground)
+				dir = Math.Abs(dir.X) > 0.01f
+					? new Vector2(Math.Sign(dir.X), 0f) : Vector2.Zero;
 			switch (mode)
 			{
 				case SteerMode.BiasToward:
@@ -153,6 +270,8 @@ namespace Hysteria.Common.NPCs
 
 			// Capped bias: nudge velocity toward desired, never set it.
 			Vector2 delta = (desired - npc.velocity) * weight * 0.10f;
+			if (traits.Movement == MovementFamily.Ground)
+				delta.Y = 0f; // never brake a fall or a jump
 			float maxDelta = MaxAccelPerTick * (0.35f + weight);
 			if (delta.Length() > maxDelta)
 				delta = Vector2.Normalize(delta) * maxDelta;

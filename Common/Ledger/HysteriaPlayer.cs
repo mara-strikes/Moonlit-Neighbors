@@ -38,6 +38,8 @@ namespace Hysteria.Common.Ledger
 		public float Capability { get; private set; } = 1f;
 		private int capabilityTimer;
 		private int miningTimer;
+		// D0 relay rate limit (issue #42), server-side per player.
+		private static readonly int[] LastSyncTick = new int[Main.maxPlayers];
 
 		// Stationary/idle detection for farm-friendly defaults. A player
 		// who has not moved or swung in a while gets vanilla ambient
@@ -45,7 +47,21 @@ namespace Hysteria.Common.Ledger
 		public int IdleTicks { get; private set; }
 		private Vector2 lastPosition;
 
-		public string PlayerKey => Player.name;
+		// Stable per-character identity for ledger standing
+		// (grudge/truce). A display name is not an identity: two
+		// players can share one, and a rename would reset standing.
+		// This GUID is generated once, persisted in the character
+		// file (SaveData/LoadData), and synced to the server and
+		// other clients, so it survives renames and slot changes
+		// and never collides between same-named characters.
+		// Empty only before LoadData/sync has run (e.g. the server
+		// copy of a just-joined player); PlayerKey falls back to
+		// the name for that brief window rather than keying
+		// standing to "".
+		private string stableId = "";
+
+		public string PlayerKey =>
+			string.IsNullOrEmpty(stableId) ? Player.name : stableId;
 
 		// The weight the director uses for targeting and budget share.
 		// Handicap bends targeting, not a separate brain.
@@ -74,9 +90,42 @@ namespace Hysteria.Common.Ledger
 
 		public override void OnEnterWorld()
 		{
-			if (Main.myPlayer == Player.whoAmI)
-				ReadClientConfig();
+			// ModPlayer instances are reused when a player slot is
+			// reoccupied, so nothing transient may survive entry:
+			// the next occupant must not inherit the previous
+			// player's pressure, Silent chattiness, or death grace.
+			// Pressure/chattiness are re-derived below (local) or
+			// by the sync packet (remote).
+			PersonalPressure = 100;
+			ChattinessLevel = Chattiness.Vanilla;
+			GraceTicks = 0;
+			Capability = 1f;
+			capabilityTimer = 0;
+			miningTimer = 0;
+			IdleTicks = 0;
 			lastPosition = Player.position;
+			if (Main.myPlayer == Player.whoAmI)
+			{
+				// Local player: ManualChallengeMark and stableId
+				// were just loaded from this character's file by
+				// LoadData, which also covers switching characters
+				// in the same slot. Keep them; only make sure a
+				// character that predates stable IDs gets one.
+				if (string.IsNullOrEmpty(stableId))
+					stableId = Guid.NewGuid().ToString("N");
+				ReadClientConfig();
+			}
+			else
+			{
+				// Remote copy (server or another client): the mark
+				// and identity belong to whoever occupied this slot
+				// last until this player's sync packet lands, and
+				// that packet always carries both. Clear them so
+				// the window between join and sync cannot attribute
+				// the old occupant's standing to the new one.
+				ManualChallengeMark = false;
+				stableId = "";
+			}
 		}
 
 		private void ReadClientConfig()
@@ -85,7 +134,8 @@ namespace Hysteria.Common.Ledger
 			if (config != null)
 			{
 				PersonalPressure = Math.Clamp(config.PersonalPressure, 0, 200);
-				ChattinessLevel = config.ChattinessLevel;
+				ChattinessLevel = Enum.IsDefined(typeof(Chattiness), config.ChattinessLevel)
+					? config.ChattinessLevel : Chattiness.Vanilla;
 			}
 		}
 
@@ -99,7 +149,8 @@ namespace Hysteria.Common.Ledger
 			PersonalPressure = Math.Clamp(pressure, 0, 200);
 			var config = ModContent.GetInstance<HysteriaClientConfig>();
 			if (config != null)
-				ChattinessLevel = config.ChattinessLevel;
+				ChattinessLevel = Enum.IsDefined(typeof(Chattiness), config.ChattinessLevel)
+					? config.ChattinessLevel : Chattiness.Vanilla;
 		}
 
 		public void SetChallengeMark(bool marked)
@@ -155,6 +206,8 @@ namespace Hysteria.Common.Ledger
 		public override void SaveData(TagCompound tag)
 		{
 			tag["manualChallengeMark"] = ManualChallengeMark;
+			if (!string.IsNullOrEmpty(stableId))
+				tag["stableId"] = stableId;
 		}
 
 		public override void LoadData(TagCompound tag)
@@ -164,6 +217,14 @@ namespace Hysteria.Common.Ledger
 			ManualChallengeMark = tag.ContainsKey("manualChallengeMark")
 				? tag.GetBool("manualChallengeMark")
 				: tag.GetBool("challengeMark");
+			// Assign unconditionally: LoadData is what separates
+			// one character from the next in a reused slot, so a
+			// character without a saved ID must not keep the
+			// previous character's. It gets a fresh one here,
+			// which SaveData then persists with this character.
+			stableId = tag.GetString("stableId");
+			if (string.IsNullOrEmpty(stableId))
+				stableId = Guid.NewGuid().ToString("N");
 		}
 
 		// ---- sync --------------------------------------------------------
@@ -185,6 +246,7 @@ namespace Hysteria.Common.Ledger
 			clone.PersonalPressure = PersonalPressure;
 			clone.ManualChallengeMark = ManualChallengeMark;
 			clone.ChattinessLevel = ChattinessLevel;
+			clone.stableId = stableId;
 		}
 
 		public override void SendClientChanges(ModPlayer clientPlayer)
@@ -192,7 +254,8 @@ namespace Hysteria.Common.Ledger
 			var clone = (HysteriaPlayer)clientPlayer;
 			if (clone.PersonalPressure != PersonalPressure
 				|| clone.ManualChallengeMark != ManualChallengeMark
-				|| clone.ChattinessLevel != ChattinessLevel)
+				|| clone.ChattinessLevel != ChattinessLevel
+				|| clone.stableId != stableId)
 			{
 				SendSync(toWho: -1, fromWho: Player.whoAmI);
 			}
@@ -208,21 +271,47 @@ namespace Hysteria.Common.Ledger
 			packet.Write((short)PersonalPressure);
 			packet.Write(ManualChallengeMark);
 			packet.Write((byte)ChattinessLevel);
+			// Stable identity appended; older readers ignore the
+			// trailing bytes, older writers are tolerated below.
+			packet.Write(stableId ?? "");
 			packet.Send(toWho, fromWho);
 		}
 
 		public static void HandleSyncPacket(BinaryReader reader, int whoAmI)
 		{
+			// Guard before reading: truncated packets must never
+			// throw, and auth/range checks precede any apply or
+			// relay (issue #42). Fixed part is 4 bytes; chattiness
+			// byte is appended by current clients.
+			long remaining = reader.BaseStream.Length - reader.BaseStream.Position;
+			if (remaining < 4)
+				return;
+			if (whoAmI < 0 || whoAmI >= Main.maxPlayers)
+				return;
 			int playerIndex = reader.ReadByte();
 			int pressure = reader.ReadInt16();
 			bool mark = reader.ReadBoolean();
-			// Chattiness byte appended; tolerate older packets.
 			Chattiness chattiness = Chattiness.Vanilla;
-			try { chattiness = (Chattiness)reader.ReadByte(); } catch { }
-			// Server only accepts a client speaking for itself. A
-			// modified client must not set another player's pressure
-			// or mark; server-originated relays arrive on clients,
-			// where this check does not apply.
+			if (remaining >= 5)
+			{
+				byte chatByte = reader.ReadByte();
+				if (!Enum.IsDefined(typeof(Chattiness), (int)chatByte))
+					return; // invalid enum: drop whole packet
+				chattiness = (Chattiness)chatByte;
+			}
+			// Stable identity appended after chattiness (#43);
+			// tolerate packets from before it existed. Only the
+			// GUID "N" format our writer emits is accepted.
+			string incomingId = "";
+			if (remaining > 5)
+			{
+				try { incomingId = reader.ReadString(); }
+				catch { return; } // malformed string: drop packet
+				if (incomingId.Length != 0 &&
+					!Guid.TryParseExact(incomingId, "N", out _))
+					return;
+			}
+			// Server only accepts a client speaking for itself.
 			if (Main.netMode == NetmodeID.Server && playerIndex != whoAmI)
 				return;
 			if (playerIndex < 0 || playerIndex >= Main.maxPlayers)
@@ -231,7 +320,48 @@ namespace Hysteria.Common.Ledger
 			if (player == null || !player.active)
 				return;
 			var hp = player.GetModPlayer<HysteriaPlayer>();
-			hp.PersonalPressure = Math.Clamp(pressure, 0, 200);
+			int clamped = Math.Clamp(pressure, 0, 200);
+			// A different stable identity in this slot is a
+			// different character, however the slot changed hands.
+			bool identityChanged = incomingId.Length != 0 &&
+				incomingId != hp.stableId;
+			bool changed = hp.PersonalPressure != clamped
+				|| hp.ManualChallengeMark != mark
+				|| hp.ChattinessLevel != chattiness
+				|| identityChanged;
+			if (!changed)
+				return; // unchanged: no apply, no relay amplification
+			if (Main.netMode == NetmodeID.Server)
+			{
+				// Relay rate limit: slider drags are legit, packet
+				// floods are not. 6 ticks bounds relay to 10/s.
+				// The join sync is exempt while this copy has no
+				// identity yet (OnEnterWorld cleared it): dropping
+				// it would leave the slot keyed to the name
+				// fallback until the player next moves a slider.
+				// Alternating IDs after that stays rate-limited.
+				int now = (int)Main.GameUpdateCount;
+				bool joinSync = identityChanged &&
+					string.IsNullOrEmpty(hp.stableId);
+				if (!joinSync && now - LastSyncTick[whoAmI] < 6)
+					return;
+				LastSyncTick[whoAmI] = now;
+			}
+			if (identityChanged)
+			{
+				// Transient state from the previous occupant
+				// (death grace, idle time, capability) does not
+				// transfer. Same identity is a mid-session
+				// slider/mark change and must not clear grace.
+				hp.stableId = incomingId;
+				hp.GraceTicks = 0;
+				hp.IdleTicks = 0;
+				hp.Capability = 1f;
+				hp.capabilityTimer = 0;
+				hp.miningTimer = 0;
+				hp.lastPosition = player.position;
+			}
+			hp.PersonalPressure = clamped;
 			hp.ManualChallengeMark = mark;
 			hp.ChattinessLevel = chattiness;
 

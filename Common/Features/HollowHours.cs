@@ -64,6 +64,23 @@ namespace Hysteria.Common.Features
 			bool enabled = config != null && config.Level != HysteriaLevel.Calm
 				&& Presets.Current.HollowHoursEnabled;
 
+			// The kill switch works mid-night (#49): Active
+			// used to ignore disable entirely, refreshing
+			// alert/threat until dawn whatever the config
+			// said. Turning it off ends it now, forecast
+			// included, with no survival reward for a night
+			// the player switched off.
+			if (!enabled && (Active || ForecastTonight))
+			{
+				bool wasActive = Active;
+				ForecastTonight = false;
+				if (wasActive)
+					EndHollowHour(reward: false);
+				else
+					Broadcast();
+				return;
+			}
+
 			// Dawn ends it, whatever else is happening.
 			if (Main.dayTime)
 			{
@@ -79,7 +96,7 @@ namespace Hysteria.Common.Features
 				}
 				// Forecast flicker in the last stretch before dusk:
 				// lights stutter, critters get skittish, one plain line.
-				if (ForecastTonight && Main.time > 46000 &&
+				if (ForecastTonight && enabled && Main.time > 46000 &&
 					config.ForecastEnabled)
 					ForecastFlicker();
 				return;
@@ -110,8 +127,8 @@ namespace Hysteria.Common.Features
 			Broadcast();
 			lastHollowDay = ThreatLedger.Instance.DayCount;
 			Announce("The air feels wrong tonight. Staying inside would not be a bad idea.");
-			TownLifeSystem.SetAlert(60 * 30);
-			ThreatCache.SetExternalThreat(RaidSystem.TownAnchor(), 1f, 60 * 30);
+			TownLifeSystem.SetAlert(900); // capped, refreshed while live
+			ThreatCache.SetExternalThreat(RaidSystem.TownAnchor(), 1f, 900);
 		}
 
 		private bool DecideTonight(HysteriaServerConfig config)
@@ -132,7 +149,7 @@ namespace Hysteria.Common.Features
 				_ => 0.07f
 			};
 			// A loud world gets stranger nights. Capped, still rare.
-			chance += Math.Min(0.05f, ThreatLedger.Instance.Attention / 800f);
+			chance += Math.Min(0.05f, ThreatLedger.Instance.Attention / 400f); // rescaled economy
 			return Main.rand.NextFloat() < chance;
 		}
 
@@ -160,13 +177,15 @@ namespace Hysteria.Common.Features
 			Announce("The lamps keep flickering. Something is off about tonight.");
 		}
 
-		private void EndHollowHour()
+		private void EndHollowHour(bool reward = true)
 		{
 			Active = false;
+			TownLifeSystem.ClearAlert();
+			ThreatCache.ClearExternalThreat();
 			Broadcast();
 			// Surviving it settles the world a little. No loot pinata,
 			// no punishment either. Quiet is the reward.
-			if (Main.netMode != NetmodeID.MultiplayerClient)
+			if (reward && Main.netMode != NetmodeID.MultiplayerClient)
 				ThreatLedger.Instance.AddAttention(-3f);
 		}
 
@@ -191,8 +210,8 @@ namespace Hysteria.Common.Features
 
 		private static void Broadcast()
 		{
-			if (Main.netMode != NetmodeID.Server)
-				return;
+			if (Main.netMode != NetmodeID.Server || Main.gameMenu)
+				return; // load-time: packet not registered yet
 			ModPacket packet = ModContent.GetInstance<global::Hysteria.Hysteria>().GetPacket();
 			packet.Write(SyncPacketId);
 			packet.Write(Active);
@@ -203,6 +222,8 @@ namespace Hysteria.Common.Features
 		internal static void HandleSyncPacket(System.IO.BinaryReader reader, int whoAmI)
 		{
 			if (Main.netMode != NetmodeID.MultiplayerClient)
+				return;
+			if (reader.BaseStream.Length - reader.BaseStream.Position < 2)
 				return;
 			Active = reader.ReadBoolean();
 			ForecastTonight = reader.ReadBoolean();
@@ -228,7 +249,8 @@ namespace Hysteria.Common.Features
 	{
 		public override void EditSpawnPool(System.Collections.Generic.IDictionary<int, float> pool, NPCSpawnInfo spawnInfo)
 		{
-			if (!HollowHoursSystem.Active)
+			if (!HollowHoursSystem.Active ||
+				!Presets.Current.HollowHoursEnabled)
 				return;
 			// Inside a proper house the night leaves you alone.
 			if (spawnInfo.Player != null && spawnInfo.Player.ZonePeaceCandle)
@@ -253,7 +275,8 @@ namespace Hysteria.Common.Features
 
 		public override void EditSpawnRate(Player player, ref int spawnRate, ref int maxSpawns)
 		{
-			if (!HollowHoursSystem.Active)
+			if (!HollowHoursSystem.Active ||
+				!Presets.Current.HollowHoursEnabled)
 				return;
 			// Barely busier. Dread is the point, not a spawn flood.
 			spawnRate = Math.Max(60, (int)(spawnRate * 0.9f));
@@ -278,7 +301,13 @@ namespace Hysteria.Common.Features
 				return;
 
 			var serverConfig = ModContent.GetInstance<HysteriaServerConfig>();
-			if (HollowHoursSystem.ForecastTonight && Main.dayTime && Main.time > 46000 &&
+			// Client copy of the server config is synced, so the
+			// kill switch gates local feel too (#49) instead of
+			// flickering on until the next broadcast lands.
+			bool enabled = serverConfig == null ||
+				(serverConfig.Level != HysteriaLevel.Calm &&
+				 Presets.Current.HollowHoursEnabled);
+			if (HollowHoursSystem.ForecastTonight && enabled && Main.dayTime && Main.time > 46000 &&
 				(serverConfig == null || serverConfig.ForecastEnabled))
 			{
 				// Lamps stutter. A soft light around the player
@@ -290,7 +319,7 @@ namespace Hysteria.Common.Features
 				Lighting.AddLight(player.Center, 0.25f * pulse, 0.22f * pulse, 0.35f * pulse);
 			}
 
-			if (HollowHoursSystem.Active && !Main.dayTime)
+			if (HollowHoursSystem.Active && enabled && !Main.dayTime)
 			{
 				// Duck the music, keep the world audible. Restores
 				// itself when the hollow hour ends because vanilla

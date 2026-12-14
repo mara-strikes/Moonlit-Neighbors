@@ -1,1 +1,3 @@
-Moonlit Hysteria gives the enemies you already have a memory, a director, and a reason to care where you live. Scouts watch your town. Raids learn your habits. Factions hold grudges, or accept truces. No new enemies, no boss rewrites, no stat padding. Works vanilla or a hundred mods deep.
+Moonlit Hysteria gives the enemies you already have a memory, a director, and a reason to care where you live. Scouts watch your town and run home. Raids learn your habits. Factions hold grudges, or accept truces. Smart enemies stalk and read your weapon; dumb ones stay dumb. No new enemies, no boss rewrites, no stat padding. Works vanilla or a hundred mods deep.
+
+In development. Not on the Steam Workshop yet.

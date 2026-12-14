@@ -197,6 +197,7 @@ namespace Hysteria.Common.Ledger
 
 		public int DayCount { get; private set; }
 		private bool wasDayTime = true;
+		private double lastTime;
 
 		// Reset in ClearWorld, not OnWorldLoad: LoadWorldData runs
 		// before OnWorldLoad, so zeroing there wipes saved state.
@@ -217,6 +218,7 @@ namespace Hysteria.Common.Ledger
 					Factions[f] = new FactionMemory();
 			}
 			wasDayTime = Main.dayTime;
+			lastTime = Main.time;
 		}
 
 		public override void OnWorldUnload()
@@ -247,6 +249,9 @@ namespace Hysteria.Common.Ledger
 
 		public void AddAttention(float amount, float playerWeight = 1f)
 		{
+			if (float.IsNaN(amount) || float.IsInfinity(amount)
+				|| float.IsNaN(playerWeight) || float.IsInfinity(playerWeight))
+				return;
 			Systems.DirectorSystem.AddAttention(amount * playerWeight);
 		}
 
@@ -271,11 +276,32 @@ namespace Hysteria.Common.Ledger
 			}
 			mem.Grudge[playerKey] = Math.Min(150f, mem.GrudgeFor(playerKey) + grudgeGain);
 
-			if (environmental) mem.DiedToEnvironment += 1f;
-			else if (damageClass == DamageClass.Melee) mem.DiedToMelee += 1f;
-			else if (damageClass == DamageClass.Ranged) mem.DiedToRanged += 1f;
-			else if (damageClass == DamageClass.Magic) mem.DiedToMagic += 1f;
-			else if (damageClass == DamageClass.Summon) mem.DiedToSummon += 1f;
+			if (environmental)
+			{
+				mem.DiedToEnvironment += 1f;
+				return;
+			}
+			// CountsAsClass, not reference equality (#47): modded
+			// subclasses (true melee, summoner hybrids, throwing
+			// offshoots) never equalled the vanilla class objects,
+			// so adaptation learned nothing from them. A class that
+			// counts as several parents shares the one death across
+			// them instead of double-counting or picking a winner.
+			if (damageClass == null)
+				return;
+			bool melee = damageClass.CountsAsClass(DamageClass.Melee);
+			bool ranged = damageClass.CountsAsClass(DamageClass.Ranged);
+			bool magic = damageClass.CountsAsClass(DamageClass.Magic);
+			bool summon = damageClass.CountsAsClass(DamageClass.Summon);
+			int matched = (melee ? 1 : 0) + (ranged ? 1 : 0)
+				+ (magic ? 1 : 0) + (summon ? 1 : 0);
+			if (matched == 0)
+				return; // standalone modded class: grudge only
+			float share = 1f / matched;
+			if (melee) mem.DiedToMelee += share;
+			if (ranged) mem.DiedToRanged += share;
+			if (magic) mem.DiedToMagic += share;
+			if (summon) mem.DiedToSummon += share;
 		}
 
 		// Sparing a scout, leaving tribute, and simply not farming a
@@ -505,16 +531,28 @@ namespace Hysteria.Common.Ledger
 		public override void PostUpdateWorld()
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
+			{
+				wasDayTime = Main.dayTime;
+				lastTime = Main.time;
 				return;
+			}
 
-			// Dawn: a new day, memory decays, attention cools.
-			if (Main.dayTime && !wasDayTime)
+			// Dawn: a new day, memory decays. Time jumps can skip
+			// dawn entirely (sundial from daytime to next dawn,
+			// moondial through a day): same phase with the clock
+			// far behind where it was means a cycle wrapped and a
+			// day passed unobserved. Without this DayCount stalls
+			// and every schedule/gap keyed to it stalls with it.
+			bool wrapped = Main.dayTime == wasDayTime
+				&& Main.time < lastTime - 1000;
+			if ((Main.dayTime && !wasDayTime) || wrapped)
 			{
 				DayCount++;
 				foreach (FactionMemory mem in Factions.Values)
 					mem.DecayDay();
 			}
 			wasDayTime = Main.dayTime;
+			lastTime = Main.time;
 		}
 
 		public override void SaveWorldData(TagCompound tag)

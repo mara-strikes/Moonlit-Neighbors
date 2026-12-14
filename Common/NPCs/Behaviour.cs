@@ -5,6 +5,7 @@ using Hysteria.Common.Features;
 using Hysteria.Common.Ledger;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
@@ -90,26 +91,66 @@ namespace Hysteria.Common.NPCs
 	// Shared, throttled observation. One scan builds the leader list,
 	// per-player weapon/potion reads, ambient faction skirmishes, and
 	// far-apart-player pressure. Nothing here runs per tick over all
-	// NPCs: intervals are 15-180 ticks and candidate lists are capped,
+	// NPCs: intervals are 15-90 ticks and candidate lists are capped,
 	// because base game lags as is and we are not adding to it.
 	public class BehaviourSystem : ModSystem
 	{
 		private const int MaxCandidates = 64;
 		private const int MaxSkirmishPairs = 4;
 		private const int MaxFarPressurePerPlayer = 2;
+		private const int MaxFarPressureTotal = 8;
 
 		private static readonly List<NPC> Leaders = new List<NPC>();
+		private static readonly List<NPC> SkirmishCandidates =
+			new List<NPC>(MaxCandidates);
+		private static readonly List<Faction> SkirmishFactions =
+			new List<Faction>(MaxCandidates);
+		private static readonly HashSet<int> SkirmishBooked =
+			new HashSet<int>();
 		private static readonly List<int> LeaderTypes = new List<int>();
 		private static readonly DamageClass[] PlayerWeapon = new DamageClass[Main.maxPlayers];
 		private static readonly int[] PlayerPotionTick = new int[Main.maxPlayers];
 		private static readonly int[] PlayerHealTick = new int[Main.maxPlayers];
 		private static readonly int[] PlayerLastLife = new int[Main.maxPlayers];
 		private static readonly bool[] PlayerWasSick = new bool[Main.maxPlayers];
+		// Whose observations each slot holds, by stable PlayerKey.
+		// Slot-keyed statics without an identity check hand the
+		// previous occupant's weapon/potion/heal reads to whoever
+		// joins in that slot next (and same-named players are
+		// different people). Null = slot unclaimed/cleared.
+		private static readonly string[] PlayerIdentity = new string[Main.maxPlayers];
 
+		private static void ClearObservation(int i)
+		{
+			PlayerWeapon[i] = null;
+			PlayerPotionTick[i] = 0;
+			PlayerHealTick[i] = 0;
+			PlayerLastLife[i] = 0;
+			PlayerWasSick[i] = false;
+			PlayerIdentity[i] = null;
+		}
+
+		// True only if slot i still holds observations of the
+		// player currently in it. Accessors check this so the
+		// window between slot reuse and the next ObservePlayers
+		// scan cannot leak the old occupant's reads either.
+		private static bool ObservationCurrent(int i)
+		{
+			if (i < 0 || i >= Main.maxPlayers || PlayerIdentity[i] == null)
+				return false;
+			Player p = Main.player[i];
+			return p != null && p.active &&
+				p.GetModPlayer<HysteriaPlayer>().PlayerKey == PlayerIdentity[i];
+		}
+
+		// Phase-offset starts (#50): zero-initialised timers
+		// with intervals 15/30/60/90 all fired on the same
+		// tick every 90, stacking every scan into one frame.
+		// First fires land on ticks 30/7/41/11 instead.
 		private int leaderTimer;
-		private int observeTimer;
-		private int skirmishTimer;
-		private int farTimer;
+		private int observeTimer = 8;
+		private int skirmishTimer = 49;
+		private int farTimer = 49;
 
 		public static IReadOnlyList<NPC> ActiveLeaders => Leaders;
 		public static bool LeaderSlotValid(int i) =>
@@ -120,7 +161,7 @@ namespace Hysteria.Common.NPCs
 			 Leaders[i].GetGlobalNPC<RaidNPC>().IsLeader);
 
 		public static DamageClass WeaponOf(int playerIndex) =>
-			playerIndex >= 0 && playerIndex < Main.maxPlayers
+			ObservationCurrent(playerIndex)
 				? PlayerWeapon[playerIndex]
 				: null;
 
@@ -129,7 +170,7 @@ namespace Hysteria.Common.NPCs
 		// Smart enemies press during sickness: you cannot heal again.
 		public static int TicksSincePotion(int playerIndex)
 		{
-			if (playerIndex < 0 || playerIndex >= Main.maxPlayers ||
+			if (!ObservationCurrent(playerIndex) ||
 				PlayerPotionTick[playerIndex] == 0)
 				return int.MaxValue;
 			return (int)Main.GameUpdateCount - PlayerPotionTick[playerIndex];
@@ -137,7 +178,7 @@ namespace Hysteria.Common.NPCs
 
 		public static int TicksSinceHeal(int playerIndex)
 		{
-			if (playerIndex < 0 || playerIndex >= Main.maxPlayers ||
+			if (!ObservationCurrent(playerIndex) ||
 				PlayerHealTick[playerIndex] == 0)
 				return int.MaxValue;
 			return (int)Main.GameUpdateCount - PlayerHealTick[playerIndex];
@@ -158,16 +199,27 @@ namespace Hysteria.Common.NPCs
 				observeTimer = 0;
 				ObservePlayers();
 			}
-			if (++skirmishTimer >= 150)
+			// Skirmish/far-pressure anchors are position snapshots,
+			// so their refresh interval bounds anchor staleness:
+			// 90 ticks for circling NPCs, 60 for a moving player.
+			if (++skirmishTimer >= 90)
 			{
 				skirmishTimer = 0;
 				AmbientSkirmishes();
 			}
-			if (++farTimer >= 180)
+			if (++farTimer >= 60)
 			{
 				farTimer = 0;
 				FarApartPressure();
 			}
+		}
+
+		public override void OnWorldUnload()
+		{
+			Leaders.Clear();
+			LeaderTypes.Clear();
+			for (int i = 0; i < Main.maxPlayers; i++)
+				ClearObservation(i);
 		}
 
 		private static void RefreshLeaders()
@@ -194,14 +246,39 @@ namespace Hysteria.Common.NPCs
 			for (int i = 0; i < Main.maxPlayers; i++)
 			{
 				Player p = Main.player[i];
-				if (p == null || !p.active || p.dead)
+				if (p == null || !p.active)
+				{
+					// Empty slot: drop the departed player's reads
+					// now, not whenever someone reoccupies it.
+					if (PlayerIdentity[i] != null)
+						ClearObservation(i);
 					continue;
-				Item held = p.HeldItem;
+				}
+				// New occupant (or the stable identity arriving by
+				// sync after the name fallback): start clean. A
+				// rename keeps the same PlayerKey and keeps reads.
+				string key = p.GetModPlayer<HysteriaPlayer>().PlayerKey;
+				if (PlayerIdentity[i] != key)
+				{
+					ClearObservation(i);
+					PlayerIdentity[i] = key;
+				}
+				if (p.dead)
+					continue; // same occupant, just not observable
+				// #52: a partially-synced player (protocol bot,
+				// mid-join) can carry selectedItem outside its
+				// inventory array; HeldItem would throw
+				// IndexOutOfRange. Read the slot directly, guarded.
+				Item held = p.inventory != null &&
+					p.selectedItem >= 0 &&
+					p.selectedItem < p.inventory.Length
+					? p.inventory[p.selectedItem]
+					: null;
 				if (held != null && !held.IsAir && held.damage > 0)
 					PlayerWeapon[i] = held.DamageType;
 				// Potion sickness appearing = they just drank. A big
 				// life jump without sickness = some other heal.
-				bool sick = p.HasBuff(BuffID.PotionSickness);
+				bool sick = p.buffType != null && p.HasBuff(BuffID.PotionSickness);
 				if (sick && !PlayerWasSick[i])
 					PlayerPotionTick[i] = now;
 				PlayerWasSick[i] = sick;
@@ -224,7 +301,12 @@ namespace Hysteria.Common.NPCs
 			if (TraitClassifier.EventActive())
 				return;
 
-			var candidates = new List<NPC>(MaxCandidates);
+			// Reused scratch (#50): this runs every 90 ticks and
+			// used to allocate a list + hash set per round, then
+			// recompute both factions and a sqrt per pair.
+			SkirmishCandidates.Clear();
+			SkirmishFactions.Clear();
+			var candidates = SkirmishCandidates;
 			for (int i = 0; i < Main.maxNPCs && candidates.Count < MaxCandidates; i++)
 			{
 				NPC npc = Main.npc[i];
@@ -234,34 +316,71 @@ namespace Hysteria.Common.NPCs
 				if (traits.Handling != Handling.Steerable &&
 					traits.Handling != Handling.MayFlee)
 					continue;
+				if (traits.IsSegment || traits.IsEventEnemy)
+					continue;
 				if (Behaviour.TierFor(npc, traits) == Intelligence.Dumb)
+					continue;
+				// Theatre never diverts an enemy with an actual job:
+				// raid members, leaders, scouts, and anything
+				// fleeing or panicking are excluded, as is anything
+				// already under a live steer from another system.
+				var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
+				if (npc.GetGlobalNPC<RaidNPC>().IsRaid ||
+					morale.IsLeader || morale.IsScout || morale.IsFleeing ||
+					npc.GetGlobalNPC<BehaviourGlobalNPC>().Panic != PanicMode.None ||
+					npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
 					continue;
 				// Only where no player is being fought right now:
 				// a skirmish next to a player reads as a bug.
-				if (NearestPlayerDistance(npc.Center) < 700f)
+				if (NearestPlayerDistanceSquared(npc.Center) < 700f * 700f)
 					continue;
 				candidates.Add(npc);
+				// Faction once per candidate, not once per pair.
+				SkirmishFactions.Add(ModCallApi.FactionFor(npc));
 			}
 
 			int pairs = 0;
+			// One skirmish per enemy per round: without this the
+			// same NPC could be paired repeatedly and each new
+			// order silently replaced the last.
+			SkirmishBooked.Clear();
+			var booked = SkirmishBooked;
 			for (int a = 0; a < candidates.Count && pairs < MaxSkirmishPairs; a++)
 			{
+				NPC x = candidates[a];
+				if (booked.Contains(x.whoAmI))
+					continue;
 				for (int b = a + 1; b < candidates.Count && pairs < MaxSkirmishPairs; b++)
 				{
-					NPC x = candidates[a];
 					NPC y = candidates[b];
-					if (ModCallApi.FactionFor(x) == ModCallApi.FactionFor(y))
+					if (booked.Contains(y.whoAmI))
 						continue;
-					float dist = Vector2.Distance(x.Center, y.Center);
-					if (dist < 200f || dist > 1100f)
+					if (SkirmishFactions[a] == SkirmishFactions[b])
+						continue;
+					float distSq = Vector2.DistanceSquared(x.Center, y.Center);
+					if (distSq < 200f * 200f || distSq > 1100f * 1100f)
 						continue;
 					// Stalk: hold a ring around each other, offset so
 					// it reads as circling, not a staring contest.
+					// Duration ends just before the 90-tick refresh
+					// scan, so the snapshot anchor never goes very
+					// stale and candidates are not still steering
+					// (and thus excluded) when re-pairing runs.
 					Vector2 offset = new Vector2(0f, -60f);
-					SteerGlobalNPC.SetSteer(x, SteerMode.HoldRange,
-						y.Center + offset, 0.18f, 150, 260f, SteerPriority.Ambient);
-					SteerGlobalNPC.SetSteer(y, SteerMode.HoldRange,
-						x.Center - offset, 0.18f, 150, 260f, SteerPriority.Ambient);
+					if (!SteerGlobalNPC.SetSteer(x, SteerMode.HoldRange,
+						y.Center + offset, 0.18f, 85, 260f,
+						SteerPriority.Ambient, SteerOwner.Skirmish))
+						continue;
+					if (!SteerGlobalNPC.SetSteer(y, SteerMode.HoldRange,
+						x.Center - offset, 0.18f, 85, 260f,
+						SteerPriority.Ambient, SteerOwner.Skirmish))
+					{
+						// No half-pairs: roll x back and keep looking.
+						SteerGlobalNPC.ClearSteer(x, SteerOwner.Skirmish);
+						continue;
+					}
+					booked.Add(x.whoAmI);
+					booked.Add(y.whoAmI);
 					pairs++;
 					break;
 				}
@@ -283,18 +402,24 @@ namespace Hysteria.Common.NPCs
 				return;
 			if (Main.dayTime && config.Level == HysteriaLevel.Stirring)
 				return; // daytime stirring stays gentle
-			// Never stack on a boss/event night: that player already
-			// has a problem with a health bar.
+			// Never stack on an event night: that player already
+			// has a problem with a health bar. A boss only exempts
+			// the player it is actually near/targeting, below; a
+			// boss on the other side of the map must not switch
+			// far pressure off for everyone.
 			if (TraitClassifier.EventActive())
 				return;
-			for (int i = 0; i < Main.maxNPCs; i++)
-				if (Main.npc[i].active && Main.npc[i].boss)
-					return;
 
 			Vector2 anchor = RaidSystem.TownAnchor();
 			ThreatLedger ledger = ThreatLedger.Instance;
+			// One enemy, one far-pressure assignment per round, and
+			// a total cap across players so a full server does not
+			// turn this into a second raid.
+			var claimed = new HashSet<int>();
+			int totalSteered = 0;
 
-			for (int i = 0; i < Main.maxPlayers; i++)
+			for (int i = 0; i < Main.maxPlayers &&
+				totalSteered < MaxFarPressureTotal; i++)
 			{
 				Player p = Main.player[i];
 				if (p == null || !p.active || p.dead)
@@ -306,10 +431,18 @@ namespace Hysteria.Common.NPCs
 				var hp = p.GetModPlayer<HysteriaPlayer>();
 				if (hp.TargetWeight < 0.3f)
 					continue; // low-pressure player asked for quiet
+				if (BossThreatens(i, p.Center))
+					continue; // this player already has a boss problem
 
-				int steered = 0;
-				int nearby = 0;
-				for (int n = 0; n < Main.maxNPCs && steered < MaxFarPressurePerPlayer; n++)
+				// First pass: how much pressure is already on this
+				// player, and who could be steered in. Hostiles
+				// already close count against the per-player cap;
+				// counting them and then discarding the count (the
+				// old behaviour) stacked steered enemies on top of
+				// an already-busy fight.
+				int nearbyClose = 0;
+				var candidates = new List<NPC>();
+				for (int n = 0; n < Main.maxNPCs; n++)
 				{
 					NPC npc = Main.npc[n];
 					if (!Usable(npc))
@@ -317,13 +450,19 @@ namespace Hysteria.Common.NPCs
 					float dist = Vector2.Distance(npc.Center, p.Center);
 					if (dist > 1700f)
 						continue;
-					nearby++;
 					if (dist < 500f)
-						continue; // already on them, vanilla is handling it
+					{
+						nearbyClose++; // already on them, vanilla handles it
+						continue;
+					}
+					if (claimed.Contains(npc.whoAmI) ||
+						npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
+						continue; // already assigned/steered this round
 					EnemyTraits traits = TraitClassifier.Classify(npc);
 					// Only understood, steerable, non-dumb ambient
 					// hostiles. Never raid/scout/leader/segment/
-					// event/dumb diverted from their actual job.
+					// event/dumb/fleeing/panicking diverted from
+					// their actual job.
 					if (traits.Handling != Handling.Steerable &&
 						traits.Handling != Handling.MayFlee)
 						continue;
@@ -331,21 +470,63 @@ namespace Hysteria.Common.NPCs
 						continue;
 					if (Behaviour.TierFor(npc, traits) == Intelligence.Dumb)
 						continue;
+					var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
 					if (npc.GetGlobalNPC<RaidNPC>().IsRaid ||
-						npc.GetGlobalNPC<MoraleGlobalNPC>().IsScout ||
-						npc.GetGlobalNPC<MoraleGlobalNPC>().IsLeader ||
-						npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
+						morale.IsScout || morale.IsLeader || morale.IsFleeing ||
+						npc.GetGlobalNPC<BehaviourGlobalNPC>().Panic != PanicMode.None)
 						continue;
+					// Already engaged with someone else nearby:
+					// do not steal another player's fight.
+					if (npc.target >= 0 && npc.target < Main.maxPlayers &&
+						npc.target != i)
+					{
+						Player other = Main.player[npc.target];
+						if (other != null && other.active && !other.dead &&
+							Vector2.Distance(npc.Center, other.Center) < 700f)
+							continue;
+					}
 					Faction faction = ModCallApi.FactionFor(npc);
 					if (ledger != null && ledger.Of(faction).IsAtTruce(hp.PlayerKey))
 						continue;
-					float w = 0.22f * MathHelper.Clamp(hp.TargetWeight, 0.3f, 1.5f);
-					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-						p.Center, w, 180, 0f, SteerPriority.Ambient);
-					steered++;
+					candidates.Add(npc);
 				}
-				_ = nearby; // counted for future tuning hooks
+
+				int budget = Math.Min(
+					MaxFarPressurePerPlayer - nearbyClose,
+					MaxFarPressureTotal - totalSteered);
+				float w = 0.22f * MathHelper.Clamp(hp.TargetWeight, 0.3f, 1.5f);
+				for (int c = 0; c < candidates.Count && budget > 0; c++)
+				{
+					NPC npc = candidates[c];
+					// Anchor is a snapshot of a moving player, so
+					// the steer ends just before the 60-tick refresh
+					// re-anchors it; only accepted steers count
+					// against either cap or claim the enemy.
+					if (!SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
+						p.Center, w, 55, 0f, SteerPriority.Ambient,
+						SteerOwner.FarPressure))
+						continue;
+					claimed.Add(npc.whoAmI);
+					budget--;
+					totalSteered++;
+				}
 			}
+		}
+
+		// A boss exempts only the player it threatens: targeting
+		// them, or close enough that it is their fight.
+		private static bool BossThreatens(int playerIndex, Vector2 center)
+		{
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				NPC npc = Main.npc[i];
+				if (npc == null || !npc.active || !npc.boss || npc.friendly)
+					continue;
+				if (npc.target == playerIndex ||
+					Vector2.DistanceSquared(npc.Center, center) < 2000f * 2000f)
+					return true;
+			}
+			return false;
 		}
 
 		internal static bool Usable(NPC npc)
@@ -359,7 +540,9 @@ namespace Hysteria.Common.NPCs
 			return true;
 		}
 
-		internal static float NearestPlayerDistance(Vector2 center)
+		// Squared (#50): callers compare against a radius, so
+		// the sqrt per player slot was never needed.
+		internal static float NearestPlayerDistanceSquared(Vector2 center)
 		{
 			float best = float.MaxValue;
 			for (int i = 0; i < Main.maxPlayers; i++)
@@ -367,7 +550,7 @@ namespace Hysteria.Common.NPCs
 				Player p = Main.player[i];
 				if (p == null || !p.active || p.dead)
 					continue;
-				float d = Vector2.Distance(center, p.Center);
+				float d = Vector2.DistanceSquared(center, p.Center);
 				if (d < best)
 					best = d;
 			}
@@ -398,6 +581,26 @@ namespace Hysteria.Common.NPCs
 		private int lastAttackerTick;
 		private int tierTick;
 		private float flankSign = 1f;
+
+		// Slot reuse must never inherit tier/panic/attacker (#37).
+		private void ResetState()
+		{
+			tier = Intelligence.Dumb;
+			tierKnown = false;
+			repositionUntilTick = 0;
+			repositionCooldownUntilTick = 0;
+			panicUntilTick = 0;
+			panic = PanicMode.None;
+			lastAttacker = -1;
+			lastAttackerKey = "";
+			lastAttackerTick = 0;
+			tierTick = 0;
+			flankSign = 1f;
+		}
+
+		public override void SetDefaults(NPC npc) => ResetState();
+
+		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
 
 		public Intelligence Tier => tier;
 		public PanicMode Panic =>
@@ -439,10 +642,36 @@ namespace Hysteria.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// Same gates as the PostAI think, which this path used
+			// to bypass entirely: Calm means no damage reaction,
+			// and ambient enemies do not react against an idle
+			// (farming) player or a player their faction is at
+			// truce with. Raid enemies are exempt from the
+			// idle/truce gates, exactly as in PostAI; Calm has
+			// no exemptions. Gated hits are not recorded either,
+			// so lifting Calm does not resurrect a stale attacker.
+			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			if (config != null && config.Level == HysteriaLevel.Calm)
+				return;
+			Player p = attacker >= 0 && attacker < Main.maxPlayers
+				? Main.player[attacker]
+				: null;
+			if (p == null || !p.active)
+				return;
+			bool isRaid = npc.GetGlobalNPC<RaidNPC>().IsRaid;
+			if (!isRaid && MoraleSystem.IsPlayerIdle(attacker))
+				return;
+			if (!isRaid)
+			{
+				ThreatLedger ledger = ThreatLedger.Instance;
+				if (ledger != null &&
+					ledger.Of(ModCallApi.FactionFor(npc))
+						.IsAtTruce(p.GetModPlayer<HysteriaPlayer>().PlayerKey))
+					return;
+			}
 			lastAttacker = attacker;
 			lastAttackerTick = (int)Main.GameUpdateCount;
-			lastAttackerKey = attacker >= 0 && attacker < Main.maxPlayers
-				? Main.player[attacker]?.name ?? "" : "";
+			lastAttackerKey = p.GetModPlayer<HysteriaPlayer>().PlayerKey;
 			EnsureTier(npc);
 			int now = (int)Main.GameUpdateCount;
 			if (now < repositionCooldownUntilTick || Panic != PanicMode.None)
@@ -451,11 +680,6 @@ namespace Hysteria.Common.NPCs
 				return;
 
 			float burst = npc.lifeMax > 0 ? damageDone / (float)npc.lifeMax : 0f;
-			Player p = attacker >= 0 && attacker < Main.maxPlayers
-				? Main.player[attacker]
-				: null;
-			if (p == null || !p.active)
-				return;
 
 			switch (tier)
 			{
@@ -465,7 +689,8 @@ namespace Hysteria.Common.NPCs
 					if (burst < 0.10f)
 						return;
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-						p.Center, 0.20f, 25, 0f, SteerPriority.High);
+						p.Center, 0.20f, 25, 0f, SteerPriority.High,
+						SteerOwner.Behaviour);
 					repositionCooldownUntilTick = now + 90;
 					break;
 				default: // Cunning, Tactician
@@ -481,7 +706,8 @@ namespace Hysteria.Common.NPCs
 					Vector2 side = new Vector2(-away.Y, away.X) * flankSign;
 					Vector2 anchor = npc.Center + side * 220f + away * 90f;
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-						anchor, SteerGlobalNPC.MaxWeight, 35, 0f, SteerPriority.High);
+						anchor, SteerGlobalNPC.MaxWeight, 35, 0f, SteerPriority.High,
+						SteerOwner.Behaviour);
 					repositionUntilTick = now + 35;
 					repositionCooldownUntilTick = now + (tier == Intelligence.Tactician ? 100 : 140);
 					break;
@@ -542,7 +768,8 @@ namespace Hysteria.Common.NPCs
 				{
 					Player tp = Main.player[other.target];
 					if (tp != null && tp.active &&
-						ledger.Of(faction).IsAtTruce(tp.name))
+						ledger.Of(faction).IsAtTruce(
+							tp.GetModPlayer<HysteriaPlayer>().PlayerKey))
 						continue;
 				}
 
@@ -572,9 +799,11 @@ namespace Hysteria.Common.NPCs
 			if (!BehaviourSystem.Usable(npc))
 				return;
 
+			// Calm stops in-flight panic steering too, not just
+			// new tactics: the panic timer runs out on its own,
+			// but nothing steers while Calm is set.
 			var serverConfig = ModContent.GetInstance<HysteriaServerConfig>();
-			if (serverConfig != null && serverConfig.Level == HysteriaLevel.Calm &&
-				Panic == PanicMode.None)
+			if (serverConfig != null && serverConfig.Level == HysteriaLevel.Calm)
 				return;
 			EnsureTier(npc);
 			if (tier == Intelligence.Dumb && Panic == PanicMode.None)
@@ -594,27 +823,32 @@ namespace Hysteria.Common.NPCs
 
 			EnemyTraits traits = TraitClassifier.Classify(npc);
 
+			// Morale flee wins over panic: both steer at Critical,
+			// and panic frenzy (toward) issuing against a flee
+			// (away) is the flip-flop. The fleeing enemy is
+			// already being steered by morale; issue nothing.
+			if (npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
+				return;
+
 			// Panic overrides tactics.
 			if (Panic == PanicMode.Flee)
 			{
 				if (!traits.NeverFlees)
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
 						target.Center, SteerGlobalNPC.MaxWeight, ThinkInterval + 5,
-						0f, SteerPriority.Critical);
+						0f, SteerPriority.Critical, SteerOwner.Behaviour);
 				return;
 			}
 			if (Panic == PanicMode.Frenzy)
 			{
 				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
 					target.Center, SteerGlobalNPC.MaxWeight, ThinkInterval + 5,
-					0f, SteerPriority.Critical);
+					0f, SteerPriority.Critical, SteerOwner.Behaviour);
 				return;
 			}
 
 			if (now < repositionUntilTick)
 				return; // mid-reposition, let it finish
-			if (npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
-				return;
 
 			float dist = Vector2.Distance(npc.Center, target.Center);
 			if (dist > 1500f)
@@ -626,7 +860,8 @@ namespace Hysteria.Common.NPCs
 				? npc.GetGlobalNPC<RaidNPC>().Faction
 				: ModCallApi.FactionFor(npc);
 			if (ledger != null && !npc.GetGlobalNPC<RaidNPC>().IsRaid &&
-				ledger.Of(faction).IsAtTruce(target.name))
+				ledger.Of(faction).IsAtTruce(
+				target.GetModPlayer<HysteriaPlayer>().PlayerKey))
 				return;
 
 			// Leader discipline: fall into line. Cohesion toward a
@@ -638,7 +873,23 @@ namespace Hysteria.Common.NPCs
 				if (leader.target >= 0 && leader.target < Main.maxPlayers)
 				{
 					Player leaderTarget = Main.player[leader.target];
-					if (leaderTarget != null && leaderTarget.active && !leaderTarget.dead)
+					// Adopting the leader's target must pass the
+					// same ambient gates as our own target did:
+					// cohesion used to retarget onto idle/farming,
+					// low-pressure, and truce players unchecked,
+					// dragging the squad onto someone every other
+					// system was leaving alone. Raid enemies keep
+					// their exemption, as above. Failing a gate
+					// keeps our current target, it does not clear it.
+					bool isRaid = npc.GetGlobalNPC<RaidNPC>().IsRaid;
+					if (leaderTarget != null && leaderTarget.active &&
+						!leaderTarget.dead &&
+						(isRaid || !MoraleSystem.IsPlayerIdle(leader.target)) &&
+						(isRaid || leaderTarget.GetModPlayer<HysteriaPlayer>()
+							.TargetWeight >= 0.3f) &&
+						(isRaid || ledger == null ||
+						 !ledger.Of(faction).IsAtTruce(
+							leaderTarget.GetModPlayer<HysteriaPlayer>().PlayerKey)))
 						npc.target = leader.target;
 				}
 				float leaderDist = Vector2.Distance(npc.Center, leader.Center);
@@ -649,7 +900,8 @@ namespace Hysteria.Common.NPCs
 					Vector2 slot = leader.Center +
 						new Vector2(flankSign * 90f, 0f);
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-						slot, 0.24f, ThinkInterval + 5, 0f, SteerPriority.High);
+						slot, 0.24f, ThinkInterval + 5, 0f, SteerPriority.High,
+						SteerOwner.Behaviour);
 					return;
 				}
 			}
@@ -670,7 +922,8 @@ namespace Hysteria.Common.NPCs
 				// Keep distance: spitters and casters do not hug.
 				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
 					target.Center, 0.26f, ThinkInterval + 5,
-					tier == Intelligence.Tactician ? 520f : 430f);
+					tier == Intelligence.Tactician ? 520f : 430f,
+					SteerPriority.Normal, SteerOwner.Behaviour);
 			}
 			else if (tier >= Intelligence.Cunning && dist > 620f)
 			{
@@ -683,14 +936,16 @@ namespace Hysteria.Common.NPCs
 					new Vector2(flankSign * (playerFacingAway ? 160f : 340f), -40f);
 				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
 					flank, playerFacingAway ? 0.28f : 0.20f,
-					ThinkInterval + 5);
+					ThinkInterval + 5, 0f,
+					SteerPriority.Normal, SteerOwner.Behaviour);
 			}
 			else if (tier == Intelligence.Instinct && dist < 260f &&
 				Main.rand.NextFloat() < 0.25f)
 			{
 				// Beasts dart in and out. Not planning, just nerves.
 				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-					target.Center, 0.16f, ThinkInterval + 5);
+					target.Center, 0.16f, ThinkInterval + 5, 0f,
+					SteerPriority.Normal, SteerOwner.Behaviour);
 			}
 		}
 
@@ -713,7 +968,8 @@ namespace Hysteria.Common.NPCs
 			if (sincePotion < 60 * 8 && dist > 180f)
 			{
 				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-					target.Center, 0.30f, ThinkInterval + 5);
+					target.Center, 0.30f, ThinkInterval + 5, 0f,
+					SteerPriority.Normal, SteerOwner.Behaviour);
 				return true;
 			}
 
@@ -723,7 +979,8 @@ namespace Hysteria.Common.NPCs
 				sincePotion > 60 * 60 && dist < 700f) // sickness is 60s
 			{
 				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
-					target.Center, 0.22f, ThinkInterval + 5, 560f);
+					target.Center, 0.22f, ThinkInterval + 5, 560f,
+					SteerPriority.Normal, SteerOwner.Behaviour);
 				return true;
 			}
 
@@ -740,7 +997,8 @@ namespace Hysteria.Common.NPCs
 					traits.Attack == AttackStyle.Caster)
 				{
 					SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
-						target.Center, 0.28f, ThinkInterval + 5, 600f);
+						target.Center, 0.28f, ThinkInterval + 5, 600f,
+						SteerPriority.Normal, SteerOwner.Behaviour);
 					return true;
 				}
 				if (!disciplined && dist < 300f)
@@ -748,7 +1006,8 @@ namespace Hysteria.Common.NPCs
 					Vector2 circle = target.Center +
 						new Vector2(flankSign * 330f, -30f);
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-						circle, 0.22f, ThinkInterval + 5);
+						circle, 0.22f, ThinkInterval + 5, 0f,
+						SteerPriority.Normal, SteerOwner.Behaviour);
 					return true;
 				}
 				return false;
@@ -766,7 +1025,8 @@ namespace Hysteria.Common.NPCs
 					Vector2 approach = target.Center +
 						new Vector2(flankSign * Math.Min(dist * 0.45f, 380f), -60f);
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-						approach, 0.28f, ThinkInterval + 5);
+						approach, 0.28f, ThinkInterval + 5, 0f,
+						SteerPriority.Normal, SteerOwner.Behaviour);
 					return true;
 				}
 				return false;
@@ -779,7 +1039,8 @@ namespace Hysteria.Common.NPCs
 				if (dist > 200f)
 				{
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-						target.Center, 0.26f, ThinkInterval + 5);
+						target.Center, 0.26f, ThinkInterval + 5, 0f,
+						SteerPriority.Normal, SteerOwner.Behaviour);
 					return true;
 				}
 			}
@@ -847,7 +1108,8 @@ namespace Hysteria.Common.NPCs
 			{
 				Player attacker = Main.player[lastAttacker];
 				if (attacker != null && attacker.active && !attacker.dead &&
-					attacker.name == lastAttackerKey &&
+					attacker.GetModPlayer<HysteriaPlayer>().PlayerKey ==
+					lastAttackerKey &&
 					Vector2.Distance(npc.Center, attacker.Center) < 1600f)
 					return attacker;
 			}

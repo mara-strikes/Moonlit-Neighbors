@@ -4,6 +4,7 @@ using Hysteria.Common.Features;
 using Hysteria.Common.Ledger;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
@@ -26,10 +27,22 @@ namespace Hysteria.Common.NPCs
 		private static readonly int[] StillTicks = new int[Main.maxPlayers];
 		private const int IdleThresholdTicks = 60 * 8; // 8 seconds still
 
+		// Snapshot of present players, rebuilt once per tick in
+		// PostUpdateEverything (#50). NearestPlayerIdle used to
+		// scan all 255 slots, and SteerGlobalNPC called it per
+		// ambient NPC per tick: O(NPCs x 255) for a question
+		// whose answer is usually one player. The snapshot is
+		// one tick stale at worst, against an 8-second idle
+		// threshold, so nothing observable changes.
+		private static readonly Vector2[] PresentPos = new Vector2[Main.maxPlayers];
+		private static readonly bool[] PresentIdle = new bool[Main.maxPlayers];
+		private static int presentCount;
+
 		public override void PostUpdateEverything()
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			presentCount = 0;
 			for (int i = 0; i < Main.maxPlayers; i++)
 			{
 				Player p = Main.player[i];
@@ -43,8 +56,14 @@ namespace Hysteria.Common.NPCs
 					|| p.itemAnimation > 0 || p.grappling[0] >= 0;
 				StillTicks[i] = active ? 0 : StillTicks[i] + 1;
 				LastPlayerPos[i] = p.Center;
+				PresentPos[presentCount] = p.Center;
+				PresentIdle[presentCount] =
+					StillTicks[i] >= IdleThresholdTicks;
+				presentCount++;
 			}
 		}
+
+		public override void OnWorldUnload() => presentCount = 0;
 
 		public static bool IsPlayerIdle(int playerIndex)
 		{
@@ -56,19 +75,16 @@ namespace Hysteria.Common.NPCs
 		{
 			int best = -1;
 			float bestDist = float.MaxValue;
-			for (int i = 0; i < Main.maxPlayers; i++)
+			for (int i = 0; i < presentCount; i++)
 			{
-				Player p = Main.player[i];
-				if (p == null || !p.active || p.dead)
-					continue;
-				float d = Vector2.DistanceSquared(p.Center, center);
+				float d = Vector2.DistanceSquared(PresentPos[i], center);
 				if (d < bestDist)
 				{
 					bestDist = d;
 					best = i;
 				}
 			}
-			return best >= 0 && IsPlayerIdle(best);
+			return best >= 0 && PresentIdle[best];
 		}
 
 		// Era + level scaling for flee chance. Calm means calm: no fleeing
@@ -107,7 +123,15 @@ namespace Hysteria.Common.NPCs
 		private int lastAttacker = -1;  // player index, for flee direction
 		private string lastAttackerKey = "";
 		private int lastAttackerTick;
-		private int rolledEpisode = -1; // one morale roll per wound episode
+		// High-water marks for the one-roll-per-episode rule
+		// (#51). A fresh roll is earned only by a strictly worse
+		// episode than any already rolled on: more ally deaths
+		// than the previous peak, or a deeper wound band.
+		// Decay back down and re-climbing to the same level
+		// earns nothing, which is what stops ally-death decay
+		// re-arming flee rolls every few seconds.
+		private int rolledAllyMax;
+		private int rolledHpBand;
 
 		// Director marks. Scouts/leaders are existing enemies given a job;
 		// marking one is the only way an ambient-class enemy may flee.
@@ -115,21 +139,101 @@ namespace Hysteria.Common.NPCs
 		public bool IsLeader { get; private set; }
 		public bool IsFleeing => (int)Main.GameUpdateCount < fleeUntilTick;
 
-		public static void MarkScout(NPC npc) =>
-			npc.GetGlobalNPC<MoraleGlobalNPC>().IsScout = true;
+		// Slot reuse must never inherit marks/flee state (#37).
+		private void ResetState()
+		{
+			recentDamage = 0;
+			recentDamageTick = 0;
+			allyDeathsNearby = 0;
+			allyDeathTick = 0;
+			fleeUntilTick = 0;
+			fleeCooldownUntilTick = 0;
+			lastAttacker = -1;
+			lastAttackerKey = "";
+			lastAttackerTick = 0;
+			rolledAllyMax = 0;
+			rolledHpBand = 0;
+			IsScout = false;
+			IsLeader = false;
+		}
 
-		public static void MarkLeader(NPC npc) =>
+		// Genuine recovery (or a served flee + cooldown) is the
+		// only way the episode marks reset. Decay alone is not
+		// recovery: the squad that broke once does not get a
+		// fresh coin flip for breaking the same way again.
+		private void ResetEpisode()
+		{
+			rolledAllyMax = 0;
+			rolledHpBand = 0;
+		}
+
+		// Wound severity bands, deepest last. The scout (0.60)
+		// and leader (0.35) trigger depths are bands of their
+		// own, so a marked NPC that fails its first flip earns
+		// another only by being hurt worse, not by waiting.
+		private static int HpBand(float hpFrac) =>
+			hpFrac < 0.15f ? 5
+			: hpFrac < 0.25f ? 4
+			: hpFrac < 0.35f ? 3
+			: hpFrac < 0.45f ? 2
+			: hpFrac < 0.60f ? 1
+			: 0;
+
+		public override void SetDefaults(NPC npc) => ResetState();
+
+		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
+
+		// Marking is guarded (#51): the never-flee classes stay
+		// never-flee even if a caller wires a mark onto the
+		// wrong NPC. Returns whether the mark landed.
+		private static bool Markable(NPC npc)
+		{
+			if (npc == null || !npc.active || npc.life <= 0 ||
+				npc.boss || npc.friendly || npc.townNPC)
+				return false;
+			EnemyTraits traits = TraitClassifier.Classify(npc);
+			return traits.Handling != Handling.Exempt &&
+				!traits.IsSegment && !traits.IsEventEnemy &&
+				!traits.IsBoss && !traits.IsCritter;
+		}
+
+		public static bool MarkScout(NPC npc)
+		{
+			if (!Markable(npc))
+				return false;
+			npc.GetGlobalNPC<MoraleGlobalNPC>().IsScout = true;
+			return true;
+		}
+
+		public static bool MarkLeader(NPC npc)
+		{
+			if (!Markable(npc))
+				return false;
 			npc.GetGlobalNPC<MoraleGlobalNPC>().IsLeader = true;
+			return true;
+		}
 
 		// Director-ordered retreat (scout done watching, leader mauled).
 		// Still respects the never-flee classes unless explicitly marked.
 		public static void OrderRetreat(NPC npc, Vector2 awayFrom)
 		{
+			if (npc == null || !npc.active || npc.life <= 0)
+				return;
+			if (float.IsNaN(awayFrom.X) || float.IsNaN(awayFrom.Y) ||
+				float.IsInfinity(awayFrom.X) || float.IsInfinity(awayFrom.Y))
+				return;
 			var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
+			// Already fleeing: an order refresh must not extend
+			// the chase cap, and a served cooldown is served.
+			int now = (int)Main.GameUpdateCount;
+			if (morale.IsFleeing || now < morale.fleeCooldownUntilTick)
+				return;
 			EnemyTraits traits = TraitClassifier.Classify(npc);
 			bool marked = morale.IsScout || morale.IsLeader;
 			if ((traits.Handling != Handling.MayFlee && !marked) ||
-				traits.IsSegment || traits.IsEventEnemy || traits.IsBoss)
+				traits.Handling == Handling.Exempt ||
+				traits.IsSegment || traits.IsEventEnemy || traits.IsBoss ||
+				traits.IsCritter)
 				return;
 			if (MoraleSystem.FleeChanceMultiplier() <= 0f)
 				return; // Calm means calm, marked or not
@@ -160,8 +264,14 @@ namespace Hysteria.Common.NPCs
 			recentDamage += damageDone;
 			lastAttacker = attacker;
 			lastAttackerTick = now;
-			lastAttackerKey = attacker >= 0 && attacker < Main.maxPlayers
-				? Main.player[attacker]?.name ?? "" : "";
+			// Stable PlayerKey, not display name (#43): the slot
+			// check in ThreatPosition must tell a same-named
+			// replacement occupant from the actual attacker,
+			// and a rename must not orphan the threat.
+			Player p = attacker >= 0 && attacker < Main.maxPlayers
+				? Main.player[attacker] : null;
+			lastAttackerKey = p != null
+				? p.GetModPlayer<HysteriaPlayer>().PlayerKey : "";
 		}
 
 		public override void OnKill(NPC npc)
@@ -189,10 +299,12 @@ namespace Hysteria.Common.NPCs
 					ThreatLedger.FactionForNPC(npc))
 					continue;
 				if (now - morale.allyDeathTick > 60 * 8)
-				{
 					morale.allyDeathsNearby = 0;
-					morale.allyDeathTick = now;
-				}
+				// Sliding window (#51): every ally death refreshes
+				// the tick. Anchoring decay to the first death
+				// wiped the count mid-mauling, 8s after it started
+				// however many had died since.
+				morale.allyDeathTick = now;
 				morale.allyDeathsNearby++;
 			}
 		}
@@ -214,6 +326,28 @@ namespace Hysteria.Common.NPCs
 				fleeCooldownUntilTick = now + FleeCooldownTicks;
 				allyDeathsNearby = 0;
 				recentDamage = 0;
+				// Served flee + cooldown is a new episode (#51);
+				// without this the high-water marks would make
+				// fleeing once-per-lifetime at a given depth.
+				ResetEpisode();
+				return;
+			}
+			// Calm stops a flee already in flight, not just new
+			// rolls: switching to Calm mid-chase ends the chase
+			// (steer cleared, normal flee cooldown applies so
+			// leaving Calm again does not instantly re-trigger).
+			// FleeChanceMultiplier is 0 exactly on Calm.
+			if (IsFleeing && MoraleSystem.FleeChanceMultiplier() <= 0f)
+			{
+				fleeUntilTick = 0;
+				SteerGlobalNPC.ClearSteer(npc);
+				fleeCooldownUntilTick = now + FleeCooldownTicks;
+				allyDeathsNearby = 0;
+				recentDamage = 0;
+				// Served flee + cooldown is a new episode (#51);
+				// without this the high-water marks would make
+				// fleeing once-per-lifetime at a given depth.
+				ResetEpisode();
 				return;
 			}
 			if (IsFleeing)
@@ -264,8 +398,12 @@ namespace Hysteria.Common.NPCs
 
 			// Wounded tiers: hobbled, still fighting. Speed is nudged
 			// via steering authority, not by rewriting stats.
-			if (hpFrac > 0.5f && allyDeathsNearby < 2)
-				rolledEpisode = -1; // recovered: next mauling is new
+			// Recovered means above every trigger depth (scout
+			// 0.60 included, with hysteresis) and no fresh ally
+			// deaths. Anything less is decay, not recovery, and
+			// decay must not re-arm rolls (#51).
+			if (hpFrac > 0.65f && allyDeathsNearby == 0)
+				ResetEpisode();
 			if (hpFrac > 0.25f && allyDeathsNearby < 3 &&
 				!(IsScout && hpFrac < 0.60f) && !(IsLeader && hpFrac < 0.35f))
 				return;
@@ -289,12 +427,18 @@ namespace Hysteria.Common.NPCs
 				return;
 
 			// One roll per episode, not every 30 ticks compounding
-			// to certainty. A worse episode (more ally deaths, or
-			// crossing into critical HP) earns a fresh roll.
-			int episode = allyDeathsNearby * 10 + (hpFrac < 0.15f ? 2 : hpFrac < 0.25f ? 1 : 0);
-			if (episode == rolledEpisode)
+			// to certainty, and monotonic (#51): only a strictly
+			// worse episode than any already rolled on earns a
+			// fresh flip. Ally count decaying and re-climbing to
+			// the same peak, or HP bobbing across a band edge,
+			// earns nothing. A scout hurt from 0.59 to 0.44 does
+			// earn one: deeper band, worse episode.
+			int hpBand = HpBand(hpFrac);
+			if (allyDeathsNearby <= rolledAllyMax &&
+				hpBand <= rolledHpBand)
 				return;
-			rolledEpisode = episode;
+			rolledAllyMax = Math.Max(rolledAllyMax, allyDeathsNearby);
+			rolledHpBand = Math.Max(rolledHpBand, hpBand);
 			if (Main.rand.NextFloat() < Math.Min(chance, 0.85f))
 				StartFleeing(npc, ThreatPosition(npc));
 		}
@@ -305,7 +449,7 @@ namespace Hysteria.Common.NPCs
 				(int)Main.GameUpdateCount - lastAttackerTick < 60 * 10)
 			{
 				Player p = Main.player[lastAttacker];
-				if (p != null && p.active && !p.dead && p.name == lastAttackerKey)
+				if (p != null && p.active && !p.dead && p.GetModPlayer<HysteriaPlayer>().PlayerKey == lastAttackerKey)
 					return p.Center;
 			}
 			int target = npc.target;

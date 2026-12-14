@@ -24,6 +24,8 @@ namespace Hysteria.Common.Debug
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
 		private static bool TdMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_TD") == "1";
+		private static bool EconMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_ECON") == "1";
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
 
 		private static void Log(string msg) =>
@@ -52,6 +54,7 @@ namespace Hysteria.Common.Debug
 				if (Main.dayTime && Main.time >= 54000) { Main.dayTime = false; Main.time = 0; }
 				else if (!Main.dayTime && Main.time >= 32400) { Main.dayTime = true; Main.time = 0; }
 				director.PostUpdateWorld();
+				ThreatLedger.Instance.PostUpdateWorld();
 				forecast.PostUpdateWorld();
 				raid.PostUpdateWorld();
 				ModContent.GetInstance<DefenceSystem>().PostUpdateWorld();
@@ -233,6 +236,69 @@ namespace Hysteria.Common.Debug
 			}
 		}
 
+
+		private static void StepEcon(int ticks, bool injectDayInputs)
+		{
+			var director = ModContent.GetInstance<DirectorSystem>();
+			var raid = ModContent.GetInstance<RaidSystem>();
+			var forecast = ModContent.GetInstance<ForecastSystem>();
+			for (int t = 0; t < ticks; t++)
+			{
+				Main.time += 1;
+				if (Main.dayTime && Main.time >= 54000) { Main.dayTime = false; Main.time = 0; }
+				else if (!Main.dayTime && Main.time >= 32400) { Main.dayTime = true; Main.time = 0; }
+				// Normal early play inputs spread over the day:
+				// 40 kills x 0.15 + 4 min mining (0.1 per 5 s) = 10.8/day.
+				if (injectDayInputs && Main.dayTime && t % 600 == 0)
+					DirectorSystem.AddAttention(10.8f / 90f);
+				director.PostUpdateWorld();
+				ThreatLedger.Instance.PostUpdateWorld();
+				forecast.PostUpdateWorld();
+				raid.PostUpdateWorld();
+				// NPC updates only when something is actually out there.
+				if (DirectorSystem.ProbeTonight || RaidSystem.IsRaidActive)
+				{
+					for (int i = 0; i < Main.maxNPCs; i++)
+					{
+						NPC n = Main.npc[i];
+						if (n.active && !n.townNPC)
+						{
+							try { n.UpdateNPC(i); } catch (Exception e) { Log($"npc update exception type={n.type}: {e.Message}"); n.active = false; }
+						}
+					}
+				}
+			}
+		}
+
+		private static void RunEcon(Vector2 anchor)
+		{
+			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			config.Level = HysteriaLevel.Stirring;
+			Main.hardMode = false;
+			Main.bloodMoon = false; Main.eclipse = false; Main.invasionType = 0;
+			Main.dayTime = true; Main.time = 0;
+			Log($"econ start att={DirectorSystem.Attention:F2} night={DirectorSystem.NightCount} dayCount={ThreatLedger.Instance.DayCount} housed={TownAnchor.HousedNpcCount} level={config.Level} hardMode={Main.hardMode}");
+			Snapshot("econ-day1-dawn", anchor);
+			bool probeSeen = false, raidSeen = false;
+			for (int day = 1; day <= 6; day++)
+			{
+				StepEcon(47000, injectDayInputs: true);
+				Snapshot($"econ-day{day}-telegraph", anchor);
+				StepEcon(7000, injectDayInputs: true); // to dusk
+				Snapshot($"econ-night{day}-dusk", anchor);
+				StepEcon(3600, injectDayInputs: false); // first night hour: probe/raid spawn
+				Snapshot($"econ-night{day}-early", anchor);
+				if (DirectorSystem.ProbeTonight) probeSeen = true;
+				if (RaidSystem.IsRaidActive) raidSeen = true;
+				StepEcon(32400 - 3600, injectDayInputs: false); // rest of night to dawn
+				Snapshot($"econ-night{day}-dawn", anchor);
+				Log($"econ day{day} done probeSeen={probeSeen} raidSeen={raidSeen} lastProbeNight={DirectorSystem.LastProbeNight} lastRaidNight={RaidSystem.LastRaidNight}");
+				if (probeSeen && raidSeen) break;
+			}
+			Log($"econ RESULT probeSeen={probeSeen} raidSeen={raidSeen} att={DirectorSystem.Attention:F2}");
+			Log("HARNESS DONE");
+		}
+
 		private static void Run()
 		{
 			// Fresh world should only have the Guide; clear any town NPCs
@@ -300,6 +366,7 @@ namespace Hysteria.Common.Debug
 				return;
 			}
 
+			if (EconMode) { RunEcon(anchor); return; }
 			DirectorSystem.AddAttention(40f);
 			ThreatLedger.Instance.AddAttention(200f);
 			Main.moonPhase = 0; // full moon: forecast line guaranteed if attention high

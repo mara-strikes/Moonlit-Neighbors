@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Terraria;
 using Terraria.ID;
+using Terraria.ModLoader;
 
 namespace Hysteria.Common.NPCs
 {
@@ -137,6 +138,25 @@ namespace Hysteria.Common.NPCs
 			NPCID.DesertLamiaLight, NPCID.DesertLamiaDark
 		};
 
+		// Worm heads: realLife is -1 on the head (body segments
+		// point at the head), so realLife alone reads the head as
+		// a free steerable enemy (issue #38). Exclusion identity
+		// only, same rule as event types. aiStyle 6 is the vanilla
+		// worm family and covers modded worms riding it.
+		private static readonly HashSet<int> WormHeadTypes = new HashSet<int>
+		{
+			NPCID.EaterofWorldsHead, NPCID.TheDestroyer,
+			NPCID.WyvernHead, NPCID.DiggerHead, NPCID.DevourerHead,
+			NPCID.SeekerHead, NPCID.TombCrawlerHead,
+			NPCID.SolarCrawltipedeHead, NPCID.StardustWormHead,
+			NPCID.BoneSerpentHead, NPCID.GiantWormHead,
+			NPCID.LeechHead, NPCID.BloodEelHead
+		};
+
+		private static bool IsSegmentInstance(NPC npc) =>
+			npc.realLife >= 0 || npc.aiStyle == 6
+			|| WormHeadTypes.Contains(npc.type);
+
 		// Context backstop for event families identity lists miss
 		// (moon events, DD2, lunar apocalypse).
 		public static bool EventActive() =>
@@ -161,30 +181,36 @@ namespace Hysteria.Common.NPCs
 
 		public static EnemyTraits Classify(NPC npc)
 		{
-			if (Cache.TryGetValue(npc.type, out EnemyTraits cached))
+			// Cache holds TYPE-intrinsic traits only (issue #38).
+			// Instance state (boss/friendly/town/critter/segment
+			// flips, scaled stats) is patched onto a copy every
+			// call, so the first instance seen can never downgrade
+			// the type forever.
+			if (!Cache.TryGetValue(npc.type, out EnemyTraits traits))
 			{
-				// Instance flags differ from the type default and
-				// must not freeze from the first instance seen:
-				// segments, critters, boss/friendly flips, and
-				// scaled life all patch per instance.
-				cached.IsBoss = npc.boss;
-				cached.IsFriendly = npc.friendly;
-				cached.IsTown = npc.townNPC;
-				cached.IsCritter = npc.catchItem != 0;
-				cached.IsSegment = npc.realLife >= 0;
-				if (npc.lifeMax > 0)
-					cached.LifeMax = npc.lifeMax;
-				cached.Damage = npc.damage;
-				if (cached.IsBoss || cached.IsFriendly || cached.IsTown ||
-					cached.IsCritter)
-					cached.Handling = Handling.Exempt;
-				else if (cached.IsSegment || cached.IsEventEnemy)
-					cached.Handling = Handling.AmbientOnly;
-				return cached;
+				traits = ClassifyUncached(npc);
+				Cache[npc.type] = traits;
 			}
 
-			EnemyTraits traits = ClassifyUncached(npc);
-			Cache[npc.type] = traits;
+			traits.IsBoss = npc.boss;
+			traits.IsFriendly = npc.friendly;
+			traits.IsTown = npc.townNPC;
+			traits.IsCritter = npc.catchItem != 0;
+			traits.IsSegment = IsSegmentInstance(npc);
+			traits.IsEventEnemy = EventTypes.Contains(npc.type);
+			if (npc.lifeMax > 0)
+				traits.LifeMax = npc.lifeMax;
+			traits.Damage = npc.damage;
+			traits.Defense = npc.defense;
+			traits.KnockbackResist = npc.knockBackResist;
+			traits.SizeTiles = Math.Max(npc.width, npc.height) / 16f;
+			if (traits.IsBoss || traits.IsFriendly || traits.IsTown
+				|| traits.IsCritter)
+				traits.Handling = Handling.Exempt;
+			else if (traits.IsSegment || traits.IsEventEnemy)
+				traits.Handling = Handling.AmbientOnly;
+			// else: base Handling from the cached type traits,
+			// restored even if a previous instance was downgraded.
 			return traits;
 		}
 
@@ -195,37 +221,29 @@ namespace Hysteria.Common.NPCs
 
 			if (Registered.TryGetValue(npc.type, out EnemyTraits reg))
 			{
-				reg.IsBoss = npc.boss;
-				reg.IsFriendly = npc.friendly;
-				reg.IsTown = npc.townNPC;
-				reg.IsCritter = npc.catchItem != 0;
-				reg.IsSegment = npc.realLife >= 0;
+				// Type-intrinsic base only; Classify patches
+				// instance flags/stats and downgrades per call.
 				reg.IsEventEnemy = EventTypes.Contains(npc.type);
 				reg.IsModded = isModded;
 				reg.SourceMod = sourceMod;
-				// Registration carries intent, not stats: fill every
-				// zero field from the observed instance, or a
-				// registered enemy reads LifeMax 0 and tiers Dumb.
 				if (reg.LifeMax <= 0) reg.LifeMax = npc.lifeMax;
 				if (reg.Damage <= 0) reg.Damage = npc.damage;
 				if (reg.Defense == 0) reg.Defense = npc.defense;
 				if (reg.SizeTiles <= 0f)
 					reg.SizeTiles = Math.Max(npc.width, npc.height) / 16f;
-				if (reg.IsBoss || reg.IsFriendly || reg.IsTown || reg.IsCritter)
-					reg.Handling = Handling.Exempt;
-				else if (reg.IsSegment || reg.IsEventEnemy)
-					reg.Handling = Handling.AmbientOnly;
 				return reg;
 			}
 
 			var t = new EnemyTraits
 			{
-				IsBoss = npc.boss,
-				IsFriendly = npc.friendly,
-				IsTown = npc.townNPC,
-				IsCritter = npc.catchItem != 0,
+				// Instance flags stay false in the cached base;
+				// Classify patches them per instance.
+				IsBoss = false,
+				IsFriendly = false,
+				IsTown = false,
+				IsCritter = false,
 				IsEventEnemy = EventTypes.Contains(npc.type),
-				IsSegment = npc.realLife >= 0,
+				IsSegment = false,
 				IsModded = isModded,
 				IsRegistered = false,
 				LifeMax = npc.lifeMax,
@@ -239,23 +257,22 @@ namespace Hysteria.Common.NPCs
 				Handling = Handling.AmbientOnly
 			};
 
-			if (t.IsBoss || t.IsFriendly || t.IsTown || t.IsCritter)
-			{
-				t.Handling = Handling.Exempt;
-				return t;
-			}
-
+			// No early Exempt return: a boss/friendly first instance
+			// must not cache Movement/Attack Unknown for the type.
 			// Movement family from physics flags + aiStyle family.
 			// aiStyle numbers are vanilla AI families, not enemy identity:
 			// 1 slime, 2 demon eye, 3 fighter, 9 caster, 10 jellyfish,
 			// 13 bat. Anything unrecognised stays Unknown.
-			if (npc.noGravity)
+			if (IsSegmentInstance(npc))
+				t.Movement = MovementFamily.Burrow;
+			else if (npc.noGravity && npc.aiStyle != 9)
 				t.Movement = MovementFamily.Fly;
 			else if (npc.aiStyle == 10)
 				t.Movement = MovementFamily.Swim;
-			else if (t.IsSegment)
-				t.Movement = MovementFamily.Burrow;
 			else if (npc.aiStyle == 1 || npc.aiStyle == 3 || npc.aiStyle == 9)
+				// Hovering casters (Dark Caster: aiStyle 9 +
+				// noGravity) are ground-plan humanoids that hover,
+				// not flyers (issue #38).
 				t.Movement = MovementFamily.Ground;
 
 			if (npc.damage <= 0)
@@ -270,11 +287,12 @@ namespace Hysteria.Common.NPCs
 			else if (npc.aiStyle == 3)
 				t.Attack = AttackStyle.Contact;
 
-			// Humanoid-ish: ground fighter/caster with a body plan that
-			// could plausibly decide to run. Hands, weapon, brain.
-			t.Humanoid = t.Movement == MovementFamily.Ground &&
-				(npc.aiStyle == 3 || npc.aiStyle == 9) &&
-				npc.height >= 32;
+			// Humanoid-ish: fighter/caster body plan that could
+			// plausibly decide to run, independent of gravity:
+			// hovering casters count (issue #38).
+			t.Humanoid = (npc.aiStyle == 3 || npc.aiStyle == 9) &&
+				npc.height >= 32 &&
+				!IsSegmentInstance(npc);
 
 			if (isModded)
 			{
@@ -285,15 +303,19 @@ namespace Hysteria.Common.NPCs
 				return t;
 			}
 
-			// Vanilla hostile we understand.
-			if (t.IsEventEnemy || t.IsSegment)
-			{
-				t.Handling = Handling.AmbientOnly;
-				return t;
-			}
-
+			// Vanilla hostile we understand. Event/segment
+			// downgrade is per-instance in Classify; the cached
+			// base keeps the type's real handling.
 			t.Handling = t.Humanoid ? Handling.MayFlee : Handling.Steerable;
 			return t;
 		}
+	}
+	// Cache is per-world-load: modded type ids/registrations can
+	// differ between sessions, and ClearCache had no callers.
+	public class TraitClassifierCacheSystem : ModSystem
+	{
+		public override void ClearWorld() => TraitClassifier.ClearCache();
+		public override void OnWorldLoad() => TraitClassifier.ClearCache();
+		public override void OnWorldUnload() => TraitClassifier.ClearCache();
 	}
 }

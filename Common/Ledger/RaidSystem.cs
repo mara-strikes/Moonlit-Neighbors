@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Hysteria.Common.Ambient;
 using Hysteria.Common.Config;
 using Microsoft.Xna.Framework;
 using Hysteria.Common.Systems;
@@ -41,6 +42,19 @@ namespace Hysteria.Common.Ledger
 		private bool leaderEscapedPending;
 		private bool wasDayTime = true;
 		private bool boughtOff;
+		private int raidStartTick;
+		private int forceEndTick;
+		private bool forcedRetreat;
+		private double lastTime;
+		// Snapshots taken at StartRaid (#48): waves spend from this
+		// budget along this arc, and payout reads this mark. Nothing
+		// recomputed mid-raid can overshoot the budget, change the
+		// telegraphed arc, or toggle a mark on at the last second.
+		private int raidBudgetRemaining;
+		private EntryArc raidArc;
+		private bool markedAtStart;
+		// A faction this scared does not raid, whatever the grudge.
+		private const float FearVeto = 70f;
 
 		// Authoritative raid lifecycle for observer systems. Polling
 		// for zero raid NPCs false-fires in wave gaps and buy-off
@@ -50,6 +64,14 @@ namespace Hysteria.Common.Ledger
 		public static int LastSpawned { get; private set; }
 		public static int LastKilled { get; private set; }
 		public static bool LastBoughtOff { get; private set; }
+		// Challenge-mark snapshot for the current/last raid, taken at
+		// StartRaid from marked players actually near town (#48).
+		public static bool RaidChallengeMarked { get; private set; }
+		// Shared night ownership with probes (issue #35).
+		public static bool ScheduledTonight { get; private set; }
+		// Night number (DirectorSystem.NightCount scale) of the
+		// last raid: lastRaidDay is a DayCount, raid night = day+1.
+		public static int LastRaidNight { get; private set; }
 
 		private static readonly string[] LeaderNames = {
 			"Ghorza", "Marn", "Skell", "Vess", "Torga", "Hask",
@@ -112,12 +134,14 @@ namespace Hysteria.Common.Ledger
 		{
 			ResetTransient();
 			lastRaidDay = -100;
+			LastRaidNight = 0;
 		}
 
 		public override void OnWorldUnload()
 		{
 			ResetTransient();
 			lastRaidDay = -100;
+			LastRaidNight = 0;
 		}
 
 		private void ResetTransient()
@@ -136,7 +160,13 @@ namespace Hysteria.Common.Ledger
 			retreating = false;
 			leaderEscapedPending = false;
 			boughtOff = false;
+			forcedRetreat = false;
+			forceEndTick = 0;
+			raidBudgetRemaining = 0;
+			markedAtStart = false;
+			RaidChallengeMarked = false;
 			IsRaidActive = false;
+			ScheduledTonight = false;
 		}
 
 		// LoadWorldData has already restored the ledger by now, so
@@ -153,6 +183,9 @@ namespace Hysteria.Common.Ledger
 				foreach (FactionMemory mem in ledger.Factions.Values)
 					lastRaidDay = Math.Max(lastRaidDay, mem.LastRaidDay);
 			}
+			LastRaidNight = lastRaidDay >= 0 ? lastRaidDay + 1 : 0;
+			wasDayTime = Main.dayTime;
+			lastTime = Main.time;
 		}
 
 		public override void PostUpdateWorld()
@@ -164,55 +197,81 @@ namespace Hysteria.Common.Ledger
 			tickTimer = 0;
 
 			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			ThreatLedger ledger = ThreatLedger.Instance;
 			if (config == null || config.Level == HysteriaLevel.Calm)
 			{
 				// A schedule made before Calm must not launch stale
-				// when the level is raised again later.
+				// when the level is raised again later. An active
+				// raid still updates and ends: Calm must not freeze
+				// a squad (and its barricades) forever (issue #36).
 				scheduledFaction = null;
+				ScheduledTonight = false;
 				wasDayTime = Main.dayTime;
+				lastTime = Main.time;
+				if (raidActive)
+					UpdateRaid(ledger);
 				return;
 			}
 
-			ThreatLedger ledger = ThreatLedger.Instance;
-
-			// Dawn: any unlaunched schedule is stale (its night is
-			// over). Truce gifts are TributeBeaconSystem's dawn path.
-			if (Main.dayTime && !wasDayTime)
+			// Dawn, or a time jump that wrapped a whole phase: any
+			// unlaunched schedule is stale (its night is over, or
+			// was skipped entirely). Truce gifts are
+			// TributeBeaconSystem's dawn path.
+			bool wrapped = Main.dayTime == wasDayTime
+				&& Main.time < lastTime - 1000;
+			if ((Main.dayTime && !wasDayTime) || wrapped)
 			{
 				scheduledFaction = null;
+				ScheduledTonight = false;
 			}
 			wasDayTime = Main.dayTime;
+			lastTime = Main.time;
 
-			// Dusk: decide tonight, telegraph it plainly. One night,
-			// one owner: blood moons, eclipses, invasions, and bosses
-			// already own their nights, we do not pile on.
-			if (Main.dayTime && Main.time > 47000 && telegraphedDay != ledger.DayCount)
+			// Late afternoon: decide tonight, telegraph it plainly.
+			// One night, one owner: blood moons, eclipses,
+			// invasions, and bosses already own their nights.
+			// A null decision is NOT one-shot (#47): a boss active
+			// at 47000 that dies by dusk, or attention crossing
+			// the gate late, re-decides on the next poll. Only an
+			// actual schedule consumes the day's telegraph, so the
+			// line is never announced twice. DecideTonight's score
+			// is deterministic per day+faction, so retrying cannot
+			// re-roll its way past the fear veto.
+			if (Main.dayTime && Main.time > 47000
+				&& !scheduledFaction.HasValue
+				&& telegraphedDay != ledger.DayCount)
 			{
-				telegraphedDay = ledger.DayCount;
 				scheduledFaction = DecideTonight(config, ledger);
+				ScheduledTonight = scheduledFaction.HasValue;
 				if (scheduledFaction.HasValue)
 				{
+					telegraphedDay = ledger.DayCount;
 					scheduledArc = ledger.PreferredArc(scheduledFaction.Value);
 					Announce(TelegraphLine(scheduledFaction.Value, scheduledArc, ledger));
 				}
 			}
 
 			// Nightfall: the scheduled raid arrives, or the schedule
-			// dies. It never launches a night late: if a raid is
-			// still active, the window has passed, an event owns
-			// the night, or the rest-gap no longer holds, cancel
+			// dies. The telegraph is revalidated whole (#47), not
+			// just the event/gap checks: town gone, faction at
+			// truce or over the fear veto, attention collapsed, a
+			// probe owning the night, nobody present. Cancel
 			// without consuming cooldown (lastRaidDay is only set
-			// in StartRaid) and without rewards.
+			// in StartRaid) and without rewards. The launch window
+			// runs to mid-night so a time jump into the evening
+			// does not silently eat a telegraphed raid; dawn/wrap
+			// clearing above is what stops a night-late launch.
 			if (scheduledFaction.HasValue && !Main.dayTime)
 			{
-				if (Main.time >= 3600 || raidActive || NightExcluded()
-					|| ledger.DayCount - lastRaidDay < MinGap(config))
+				if (Main.time >= 16200 || raidActive
+					|| !ValidateScheduled(config, ledger, scheduledFaction.Value))
 					scheduledFaction = null;
 				else
 				{
 					StartRaid(config, ledger, scheduledFaction.Value, scheduledArc);
 					scheduledFaction = null;
 				}
+				ScheduledTonight = false;
 			}
 
 			if (raidActive)
@@ -227,28 +286,7 @@ namespace Hysteria.Common.Ledger
 
 		private Faction? DecideTonight(HysteriaServerConfig config, ThreatLedger ledger)
 		{
-			if (NightExcluded())
-				return null;
-
-			// Rest nights are guaranteed. Frequency scales with level,
-			// never below one clear night between raids.
-			// DayCount increments once at dawn, so a gap of 2 is the
-			// minimum that guarantees one full clear night between
-			// raid nights at every level, Hysteria included.
-			int minGap = MinGap(config);
-			if (ledger.DayCount - lastRaidDay < minGap)
-				return null;
-
-			// Attention gates raids, on the unified director scale
-			// (cap 40 pre-hardmode). Thresholds sit above the probe
-			// thresholds (14/8/5) so scouts precede raids, and are
-			// reachable from town presence plus normal killing.
-			float threshold = config.Level switch {
-				HysteriaLevel.Stirring => 18f,
-				HysteriaLevel.Frenzy => 12f,
-				_ => 7f
-			};
-			if (ledger.Attention < threshold)
+			if (!GlobalRaidGate(config, ledger, attentionScale: 1f))
 				return null;
 
 			// The faction with the biggest grudge against anyone present
@@ -257,33 +295,8 @@ namespace Hysteria.Common.Ledger
 			float bestScore = 0f;
 			foreach (Faction faction in Enum.GetValues(typeof(Faction)))
 			{
-				if (!FactionAvailable(faction))
+				if (!FactionCanRaid(config, ledger, faction, out float score))
 					continue;
-				FactionMemory mem = ledger.Of(faction);
-				if (ledger.DayCount - mem.LastRaidDay < minGap)
-					continue;
-
-				float score = 10f + Main.rand.NextFloat(0f, 15f) - mem.Fear * 0.3f;
-				bool everyoneAtTruce = true;
-				bool anyonePresent = false;
-				for (int i = 0; i < Main.maxPlayers; i++)
-				{
-					Player player = Main.player[i];
-					if (player == null || !player.active || player.dead)
-						continue;
-					anyonePresent = true;
-					var hp = player.GetModPlayer<HysteriaPlayer>();
-					score += mem.GrudgeFor(hp.PlayerKey) * hp.TargetWeight;
-					if (!mem.IsAtTruce(hp.PlayerKey))
-						everyoneAtTruce = false;
-				}
-				if (!anyonePresent)
-					return null;
-				if (everyoneAtTruce)
-				{
-					MaybeLeaveGift(faction);
-					continue;
-				}
 				if (score > bestScore)
 				{
 					bestScore = score;
@@ -291,6 +304,104 @@ namespace Hysteria.Common.Ledger
 				}
 			}
 			return best;
+		}
+
+		// Launch-time revalidation of a telegraphed schedule (#47).
+		// Same gates as the decision, with attention hysteresis so a
+		// fractional decay dip between telegraph and nightfall does
+		// not silently eat a raid the player was warned about.
+		private bool ValidateScheduled(HysteriaServerConfig config,
+			ThreatLedger ledger, Faction faction)
+		{
+			return GlobalRaidGate(config, ledger, attentionScale: 0.85f)
+				&& FactionCanRaid(config, ledger, faction, out float score)
+				&& score > 0f;
+		}
+
+		private bool GlobalRaidGate(HysteriaServerConfig config,
+			ThreatLedger ledger, float attentionScale)
+		{
+			if (NightExcluded())
+				return false;
+
+			// No town, no raid (#48): probes already gate on a housed
+			// town, raids used to hit world spawn in the early game
+			// before anyone had moved in.
+			global::Hysteria.Common.Systems.TownAnchor.Refresh();
+			if (!global::Hysteria.Common.Systems.TownAnchor.HasTown)
+				return false;
+
+			// Rest nights are guaranteed. Frequency scales with level,
+			// never below one clear night between raids.
+			if (ledger.DayCount - lastRaidDay < MinGap(config))
+				return false;
+
+			// Shared night ownership (issue #35): no raid the night
+			// after a probe, and never pile onto a probe night.
+			// Probe night N is followed by DayCount N at dawn, so
+			// DayCount - LastProbeNight < 1 means last night.
+			if (DirectorSystem.ProbeTonight || DirectorSystem.ProbePlannedTonight
+				|| ledger.DayCount - DirectorSystem.LastProbeNight < 1)
+				return false;
+
+			// Attention gates raids on the simulated economy scale
+			// (DirectorSystem, issue #34): probe 10/7/5, raid
+			// 16/11/8, so scouts precede raids and a normal early
+			// day actually gets there.
+			float threshold = config.Level switch {
+				HysteriaLevel.Stirring => 16f,
+				HysteriaLevel.Frenzy => 11f,
+				_ => 8f
+			};
+			return ledger.Attention >= threshold * attentionScale;
+		}
+
+		private bool FactionCanRaid(HysteriaServerConfig config,
+			ThreatLedger ledger, Faction faction, out float score)
+		{
+			score = 0f;
+			if (!FactionAvailable(faction))
+				return false;
+			FactionMemory mem = ledger.Of(faction);
+			if (ledger.DayCount - mem.LastRaidDay < MinGap(config))
+				return false;
+			// Fear veto (#48): past this the faction is too scared to
+			// come, whatever the grudge or the roll. Fear still
+			// shrinks score and budget below the veto.
+			if (mem.Fear >= FearVeto)
+				return false;
+
+			// Deterministic per day+faction (#47): re-deciding after
+			// a null, or revalidating at nightfall, must reach the
+			// same answer unless the inputs actually changed. A
+			// fresh random roll per retry erodes every soft gate.
+			uint hash = (uint)(ledger.DayCount + 100) * 2654435761u
+				^ (uint)((int)faction + 1) * 40503u;
+			hash ^= hash >> 13;
+			float roll = (hash % 1500) / 100f; // 0..14.99
+			score = 10f + roll - mem.Fear * 0.3f;
+
+			bool everyoneAtTruce = true;
+			bool anyonePresent = false;
+			for (int i = 0; i < Main.maxPlayers; i++)
+			{
+				Player player = Main.player[i];
+				if (player == null || !player.active || player.dead)
+					continue;
+				anyonePresent = true;
+				var hp = player.GetModPlayer<HysteriaPlayer>();
+				score += mem.GrudgeFor(hp.PlayerKey) * hp.TargetWeight;
+				if (!mem.IsAtTruce(hp.PlayerKey))
+					everyoneAtTruce = false;
+			}
+			if (!anyonePresent)
+				return false;
+			if (everyoneAtTruce)
+			{
+				MaybeLeaveGift(faction);
+				return false;
+			}
+			return true;
 		}
 
 		private static bool FactionAvailable(Faction faction)
@@ -331,27 +442,15 @@ namespace Hysteria.Common.Ledger
 			return false;
 		}
 
-		// Town anchor from signals vanilla trusts: where town NPCs
-		// actually live. Nonsense layouts count. No town: world spawn.
+		// Town anchor: the largest housed cluster, via TownAnchor
+		// (#46). This used to average every home in the world, so a
+		// two-town world raided the empty midpoint. Home tiles, not
+		// current positions: sky-base NPCs fall, underground NPCs
+		// wander, the town is where they live. No town: world spawn.
 		public static Vector2 TownAnchor()
 		{
-			Vector2 sum = Vector2.Zero;
-			int count = 0;
-			for (int i = 0; i < Main.maxNPCs; i++)
-			{
-				NPC npc = Main.npc[i];
-				if (npc != null && npc.active && npc.townNPC && !npc.homeless)
-				{
-					// Home tile, not current position: sky-base NPCs
-					// fall, underground NPCs wander, the town is
-					// where they live, not where they ended up.
-					sum += new Vector2(npc.homeTileX * 16f, npc.homeTileY * 16f);
-					count++;
-				}
-			}
-			if (count > 0)
-				return sum / count;
-			return new Vector2(Main.spawnTileX * 16f, Main.spawnTileY * 16f);
+			global::Hysteria.Common.Systems.TownAnchor.Refresh();
+			return global::Hysteria.Common.Systems.TownAnchor.AnchorWorld;
 		}
 
 		// Era-capped budget in composition points. Capability and
@@ -406,6 +505,21 @@ namespace Hysteria.Common.Ledger
 
 			anchor = TownAnchor();
 			activeFaction = faction;
+			raidArc = arc;
+			raidBudgetRemaining = budget;
+			// Mark snapshot (#48): marked players near town at raid
+			// start only. Scanning anywhere at raid end let a mark
+			// toggled on across the map in the last seconds pay out.
+			markedAtStart = false;
+			for (int i = 0; i < Main.maxPlayers; i++)
+			{
+				Player player = Main.player[i];
+				if (player != null && player.active && !player.dead
+					&& Vector2.Distance(player.Center, anchor) <= 150f * 16f
+					&& player.GetModPlayer<HysteriaPlayer>().ChallengeMark)
+					markedAtStart = true;
+			}
+			RaidChallengeMarked = markedAtStart;
 			squad.Clear();
 			leaderNpc = null;
 			squadSpawned = 0;
@@ -416,15 +530,32 @@ namespace Hysteria.Common.Ledger
 			raidActive = true;
 			IsRaidActive = true;
 			RaidId++;
+			raidStartTick = (int)Main.GameUpdateCount;
+			forcedRetreat = false;
+			forceEndTick = 0;
 			lastRaidDay = ledger.DayCount;
+			LastRaidNight = ledger.DayCount + 1;
 			ledger.Of(faction).LastRaidDay = ledger.DayCount;
 
 			// Two or three waves, so the night has a shape instead of
-			// one blob. Leader arrives with the first wave.
+			// one blob. Leader arrives with the first wave. Waves
+			// spend from the snapshotted budget (#48): recomputing
+			// RaidBudget per wave let a mid-raid capability/mark/
+			// player change overshoot the raid that was telegraphed.
 			wavesLeft = budget > 26 ? 3 : 2;
 			waveTimer = 25; // ~12.5s before wave two, same as later waves
-			SpawnWave(ledger, faction, arc, budget / wavesLeft, withLeader: true);
+			SpawnWave(ledger, faction, raidArc, AllocateWave(), withLeader: true);
 			wavesLeft--;
+		}
+
+		// This wave's share of the remaining snapshotted budget.
+		// wavesLeft includes the wave being spawned.
+		private int AllocateWave()
+		{
+			int points = raidBudgetRemaining / Math.Max(1, wavesLeft);
+			points = Math.Clamp(points, 0, raidBudgetRemaining);
+			raidBudgetRemaining -= points;
+			return points;
 		}
 
 		private void SpawnWave(ThreatLedger ledger, Faction faction, EntryArc arc, int points, bool withLeader)
@@ -477,7 +608,9 @@ namespace Hysteria.Common.Ledger
 			};
 			pos.X += Main.rand.Next(-80, 80);
 			pos.Y += Main.rand.Next(-60, 60);
-			pos = FindOpenSpawn(pos);
+			// Edge-of-world towns must not spawn squads off-map (#46).
+			pos = FindOpenSpawn(
+				global::Hysteria.Common.Systems.TownAnchor.ClampToWorld(pos));
 
 			int index = NPC.NewNPC(new EntitySource_SpawnNPC(), (int)pos.X, (int)pos.Y, type);
 			if (index < 0 || index >= Main.maxNPCs)
@@ -508,6 +641,7 @@ namespace Hysteria.Common.Ledger
 		// upward, then in widening rings, for open space.
 		internal static Vector2 FindOpenSpawn(Vector2 pos)
 		{
+			pos = global::Hysteria.Common.Systems.TownAnchor.ClampToWorld(pos);
 			bool Solid(Vector2 p)
 			{
 				int x = (int)(p.X / 16f), y = (int)(p.Y / 16f);
@@ -551,13 +685,82 @@ namespace Hysteria.Common.Ledger
 			npc.lifeMax = (int)(npc.lifeMax * 1.5f);
 			npc.life = npc.lifeMax;
 			npc.knockBackResist = Math.Max(npc.knockBackResist, 0.5f);
+			// Marked leader for morale (#51): a mauled leader
+			// may break and run, which is how leaders survive
+			// to hold the grudge below. Guarded inside.
+			global::Hysteria.Common.NPCs.MoraleGlobalNPC.MarkLeader(npc);
 
 			if (!string.IsNullOrEmpty(leader.GrudgePlayerKey))
-				Announce($"{leader.Name} is back, and still remembers {leader.GrudgePlayerKey}.");
+			{
+				// GrudgePlayerKey is a stable GUID now (#43),
+				// never print it raw. Resolve to the display
+				// name of whoever is actually here; a legacy
+				// name-keyed grudge from an old save still
+				// reads as itself, and an absent player's
+				// grudge gets no name at all.
+				string display = DisplayNameForKey(leader.GrudgePlayerKey);
+				Announce(display != null
+					? $"{leader.Name} is back, and still remembers {display}."
+					: $"{leader.Name} is back, and has not forgotten.");
+			}
+		}
+
+		// PlayerKey -> current display name, or null when that
+		// player is not here and the key is not a legacy name.
+		internal static string DisplayNameForKey(string playerKey)
+		{
+			if (string.IsNullOrEmpty(playerKey))
+				return null;
+			for (int i = 0; i < Main.maxPlayers; i++)
+			{
+				Player player = Main.player[i];
+				if (player != null && player.active &&
+					player.GetModPlayer<HysteriaPlayer>().PlayerKey == playerKey)
+					return player.name;
+			}
+			// Pre-#43 saves keyed standing by display name; that
+			// string is a name, not an identity, and is safe to
+			// show. A GUID with nobody home is not.
+			return Guid.TryParseExact(playerKey, "N", out _)
+				? null : playerKey;
 		}
 
 		private void UpdateRaid(ThreatLedger ledger)
 		{
+			int now = (int)Main.GameUpdateCount;
+			// Hard deadline (issue #36): dawn or 4 minutes, whichever
+			// first, forces retreat; 20s later survivors despawn
+			// and the raid ends. A stuck small squad must never
+			// block raids, barricade restore, or the night forever.
+			if (!forcedRetreat && (Main.dayTime
+				|| now - raidStartTick > 60 * 60 * 4))
+			{
+				forcedRetreat = true;
+				retreating = true;
+				wavesLeft = 0;
+				forceEndTick = now + 60 * 20;
+				foreach (NPC npc in squad)
+				{
+					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
+						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
+				}
+				Announce("Dawn is coming, and the raid is pulling back.");
+			}
+			if (forcedRetreat && now >= forceEndTick)
+			{
+				foreach (NPC npc in squad)
+				{
+					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
+					{
+						if (npc == leaderNpc)
+							NoteLeaderEscaped();
+						npc.active = false;
+					}
+				}
+				EndRaid(ledger);
+				return;
+			}
+
 			int alive = 0;
 			bool leaderAlive = false;
 			foreach (NPC npc in squad)
@@ -574,9 +777,11 @@ namespace Hysteria.Common.Ledger
 			if (wavesLeft > 0 && --waveTimer <= 0)
 			{
 				waveTimer = 25; // UpdateRaid runs every 30 ticks: ~12.5s between waves
-				int budget = RaidBudget(ModContent.GetInstance<HysteriaServerConfig>(), ledger, activeFaction);
-				SpawnWave(ledger, activeFaction, ledger.PreferredArc(activeFaction),
-					Math.Max(6, budget / 3), withLeader: false);
+				// Snapshotted budget and arc (#48): the telegraph
+				// named a direction and a size; later waves honour
+				// both instead of re-rolling either.
+				SpawnWave(ledger, activeFaction, raidArc,
+					AllocateWave(), withLeader: false);
 				wavesLeft--;
 				return;
 			}
@@ -584,7 +789,9 @@ namespace Hysteria.Common.Ledger
 			// Morale: leader dead or squad mauled, the rest break and
 			// run. Fleeing is information: the fight is won, and what
 			// escapes carries the memory home.
-			if (!retreating && squadSpawned >= 4
+			// No minimum squad size: a 2-3 NPC squad whose leader
+			// dies must still break (issue #36).
+			if (!retreating && squadSpawned > 0
 				&& (!leaderAlive || alive <= squadSpawned * 0.35f))
 			{
 				retreating = true;
@@ -642,25 +849,26 @@ namespace Hysteria.Common.Ledger
 			}
 
 			// A defended town pays out. Raids are a loop, not a tax.
-			if (squadKilled >= Math.Max(2, squadSpawned / 2))
+			// Bought-off raids pay nothing here (#48): the tribute
+			// already bought the ending, and Fun/Defence already
+			// skip their parts. Exact copper in mixed denominations,
+			// not gold-floored: 2700 copper used to round up to a
+			// full gold coin. Mark is the StartRaid snapshot.
+			if (!boughtOff && squadKilled >= Math.Max(2, squadSpawned / 2))
 			{
 				int coins = 2000 + squadKilled * 350;
-				bool marked = false;
-				for (int i = 0; i < Main.maxPlayers; i++)
-				{
-					Player player = Main.player[i];
-					if (player != null && player.active
-						&& player.GetModPlayer<HysteriaPlayer>().ChallengeMark)
-						marked = true;
-				}
-				if (marked)
+				if (markedAtStart)
 					coins = (int)(coins * 1.5f);
-				Item.NewItem(new EntitySource_Misc("HysteriaRaidReward"),
-					anchor, ItemID.GoldCoin, Math.Max(1, coins / 10000));
+				DropCoinsExact(anchor, coins);
 				Announce("The town held, and the raiders left some coin behind.");
 			}
 
-			ledger.AddAttention(-6f);
+			// Raid spends attention proportionally (simulated
+			// economy, issue #34): a flat -6 left a hot world hot
+			// enough to re-fire at the next eligible night.
+			ledger.AddAttention(-DirectorSystem.Attention * 0.65f);
+			TownLifeSystem.ClearAlert();
+			ThreatCache.ClearExternalThreat();
 			squad.Clear();
 			leaderNpc = null;
 		}
@@ -702,6 +910,22 @@ namespace Hysteria.Common.Ledger
 
 		internal static void Announce(string line) =>
 			Announcer.Announce(line, new Color(255, 220, 160));
+
+		private static void DropCoinsExact(Vector2 pos, int copper)
+		{
+			int gold = copper / 10000;
+			int silver = copper % 10000 / 100;
+			int rest = copper % 100;
+			if (gold > 0)
+				Item.NewItem(new EntitySource_Misc("HysteriaRaidReward"),
+					pos, ItemID.GoldCoin, gold);
+			if (silver > 0)
+				Item.NewItem(new EntitySource_Misc("HysteriaRaidReward"),
+					pos, ItemID.SilverCoin, silver);
+			if (rest > 0)
+				Item.NewItem(new EntitySource_Misc("HysteriaRaidReward"),
+					pos, ItemID.CopperCoin, rest);
+		}
 
 		internal void NoteBuyOff()
 		{
@@ -754,7 +978,33 @@ namespace Hysteria.Common.Ledger
 		private string lastHitterKey;
 		private DamageClass lastDamageClass;
 		private int lastHitTick = -100000;
+		private int lastHitDamage;
+		private int lastEnvHitTick = -100000;
 		private int retargetTimer;
+
+		// Slot reuse must never inherit raid identity (issue #37).
+		// SetDefaults runs on spawn/transform, OnSpawn on spawn;
+		// marks are applied after NewNPC, so resetting here is safe.
+		private void ResetState()
+		{
+			IsRaid = false;
+			IsLeader = false;
+			Retreating = false;
+			Faction = Faction.Wilds;
+			Anchor = Vector2.Zero;
+			retreatTicks = 0;
+			stuckTicks = 0;
+			lastHitterKey = null;
+			lastDamageClass = null;
+			lastHitTick = -100000;
+			lastHitDamage = 0;
+			lastEnvHitTick = -100000;
+			retargetTimer = 0;
+		}
+
+		public override void SetDefaults(NPC npc) => ResetState();
+
+		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
 
 		public override bool CheckActive(NPC npc)
 		{
@@ -879,22 +1129,35 @@ namespace Hysteria.Common.Ledger
 
 		public override void OnHitByItem(NPC npc, Player player, Item item, NPC.HitInfo hit, int damageDone)
 		{
-			lastHitterKey = player.name;
+			// Stable PlayerKey, not display name (#43):
+			// RecordKill keys grudge/truce by this string.
+			lastHitterKey = player.GetModPlayer<HysteriaPlayer>().PlayerKey;
 			lastDamageClass = item.DamageType;
 			lastHitTick = (int)Main.GameUpdateCount;
+			lastHitDamage = damageDone;
 		}
 
 		public override void OnHitByProjectile(NPC npc, Projectile projectile, NPC.HitInfo hit, int damageDone)
 		{
-			if (projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+			// Traps record as environment (#47): dart/flame/spear
+			// traps and boulders carry projectile.trap and usually
+			// no player owner, so trap kills used to teach nothing
+			// and adaptation never learned to avoid the trap line.
+			// A player-built trap is still environment learning,
+			// not a damage class and not a grudge.
+			if (projectile.trap
+				|| projectile.owner < 0 || projectile.owner >= Main.maxPlayers)
 			{
-				Player owner = Main.player[projectile.owner];
-				if (owner != null && owner.active)
-				{
-					lastHitterKey = owner.name;
-					lastDamageClass = projectile.DamageType;
-					lastHitTick = (int)Main.GameUpdateCount;
-				}
+				lastEnvHitTick = (int)Main.GameUpdateCount;
+				return;
+			}
+			Player owner = Main.player[projectile.owner];
+			if (owner != null)
+			{
+				lastHitterKey = owner.GetModPlayer<HysteriaPlayer>().PlayerKey;
+				lastDamageClass = projectile.DamageType;
+				lastHitTick = (int)Main.GameUpdateCount;
+				lastHitDamage = damageDone;
 			}
 		}
 
@@ -915,18 +1178,36 @@ namespace Hysteria.Common.Ledger
 			Faction faction = IsRaid ? Faction : Features.ModCallApi.FactionFor(npc);
 			// Attribution expires: a tap minutes ago does not make a
 			// lava death your kill. Fresh hit (~10s) or environmental.
-			bool freshHit = lastHitterKey != null
-				&& (int)Main.GameUpdateCount - lastHitTick <= 600;
-			bool environmental = !freshHit && npc.lavaWet;
+			int now = (int)Main.GameUpdateCount;
+			int sinceHit = now - lastHitTick;
+			bool freshHit = lastHitterKey != null && sinceHit <= 600;
+			bool freshEnv = now - lastEnvHitTick <= 600;
+			// Tap + lava teaches environment, not melee (#47): a
+			// small or stale hit followed by a lava death is the
+			// moat doing the work. The tapper still earns grudge;
+			// composition learns to send flyers, not fewer melee.
+			bool tapThenLava = npc.lavaWet && freshHit
+				&& (sinceHit > 120 || lastHitDamage < npc.lifeMax * 0.1f);
 
-			if (freshHit)
+			if (freshEnv && (!freshHit || lastEnvHitTick >= lastHitTick))
+			{
+				// Trap/environment landed the last word.
+				ledger.RecordKill(faction, null, null, environmental: true);
+				ledger.AddAttention(0.15f);
+			}
+			else if (tapThenLava)
+			{
+				ledger.RecordKill(faction, lastHitterKey, lastDamageClass, environmental: true);
+				ledger.AddAttention(IsRaid ? 0.4f : 0.15f);
+			}
+			else if (freshHit)
 			{
 				ledger.RecordKill(faction, lastHitterKey, lastDamageClass, environmental: false);
 				ledger.AddAttention(IsRaid ? 0.4f : 0.15f);
 			}
-			else if (environmental)
+			else if (npc.lavaWet)
 			{
-				ledger.RecordKill(faction, null, lastDamageClass, environmental: true);
+				ledger.RecordKill(faction, null, null, environmental: true);
 				ledger.AddAttention(0.15f);
 			}
 

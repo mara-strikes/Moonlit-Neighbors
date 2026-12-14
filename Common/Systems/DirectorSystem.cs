@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using Terraria;
 using Terraria.ID;
@@ -26,6 +27,9 @@ namespace Hysteria.Common.Systems
 
 		private int tickTimer;
 		private bool wasDaytime = true;
+		private double lastTime;
+		private int broadcastTimer;
+		private static float lastBroadcastAttention;
 
 		public static HysteriaServerConfig ServerConfig =>
 			ModContent.GetInstance<HysteriaServerConfig>();
@@ -42,6 +46,8 @@ namespace Hysteria.Common.Systems
 			ProbePlannedTonight = false;
 			ProbeTonight = false;
 			tickTimer = 0;
+			broadcastTimer = 0;
+			TownAnchor.Reset();
 		}
 
 		public override void OnWorldLoad()
@@ -50,7 +56,9 @@ namespace Hysteria.Common.Systems
 			ProbePlannedTonight = false;
 			ProbeTonight = false;
 			tickTimer = 0;
+			broadcastTimer = 0;
 			wasDaytime = Main.dayTime;
+			lastTime = Main.time;
 			TownAnchor.Refresh();
 		}
 
@@ -59,6 +67,8 @@ namespace Hysteria.Common.Systems
 			ProbePlannedTonight = false;
 			ProbeTonight = false;
 			tickTimer = 0;
+			// No stale anchor leaks into the next world (#46).
+			TownAnchor.Reset();
 		}
 
 		public override void PostUpdateWorld()
@@ -69,16 +79,44 @@ namespace Hysteria.Common.Systems
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 			{
 				wasDaytime = Main.dayTime;
+				lastTime = Main.time;
 				return;
 			}
 
-			// Dusk transition: a new night begins, decide what kind it is.
+			// Dusk: a new night begins, decide what kind it is. Dawn
+			// clears tonight's flags so a stale ProbeTonight is never
+			// read as tomorrow's plan. Time jumps (sundial/moondial)
+			// can skip a whole phase with no transition observed:
+			// same phase, clock far behind where it was, means a
+			// cycle wrapped. Count the missed night instead of
+			// letting NightCount and every gap rule stall (#47).
+			bool wrapped = Main.dayTime == wasDaytime
+				&& Main.time < lastTime - 1000;
 			if (wasDaytime && !Main.dayTime)
 			{
 				NightCount++;
 				PlanNight();
 			}
+			else if (!wasDaytime && Main.dayTime)
+			{
+				ProbePlannedTonight = false;
+				ProbeTonight = false;
+				BroadcastState();
+			}
+			else if (wrapped)
+			{
+				NightCount++;
+				if (!Main.dayTime)
+					PlanNight(); // jumped into a new night: decide it
+				else
+				{
+					ProbePlannedTonight = false;
+					ProbeTonight = false;
+					BroadcastState();
+				}
+			}
 			wasDaytime = Main.dayTime;
+			lastTime = Main.time;
 
 			if (++tickTimer < TickInterval)
 				return;
@@ -86,22 +124,65 @@ namespace Hysteria.Common.Systems
 
 			TownAnchor.Refresh();
 
-			// Attention decays. Faster during the day, faster still when
-			// the town is small and nothing loud is happening. Peaceful
-			// building is supposed to calm the world down, not feed it.
-			float decay = Main.dayTime ? 0.03f : 0.01f; // per second; soft enough that town/loud inputs can reach threshold
+			// Attention economy (simulated, issue #34). Old shape was
+			// unreachable early and saturating late: flat 27/day decay
+			// against night-only town feed that landed after the dusk
+			// decisions it was supposed to feed, and linear housed
+			// feed that pinned the cap at 10 NPCs.
+			// New shape, per second:
+			//   decay = 0.002 flat + 0.045% of current (proportional
+			//     decay is what stops late-game saturation: the
+			//     louder it gets, the faster it cools)
+			//   town feed = 0.0016 * sqrt(min(housed,6)), full rate
+			//     by day (before dusk decisions), half at night.
+			//     Sqrt + cap: a 10-NPC town is not 5x a 2-NPC town.
+			// Simulated normal early day (3 housed, 40 kills, 4 min
+			// mining): probe night 2, raid night 4, then raid every
+			// 4 nights with a probe between. Passive 10-NPC town
+			// equilibrates ~2.9, under every threshold. Boss +12
+			// alone crosses probe and nearly raid. See thresholds.
+			float decay = 0.002f + Attention * 0.00045f;
 			Attention = Utils.Clamp(Attention - decay, 0f, AttentionCap());
-
-			// A lived-in town is mildly interesting to the wilds.
-			if (!Main.dayTime && TownAnchor.HasTown)
-				Attention = Utils.Clamp(Attention + TownAnchor.HousedNpcCount * 0.01f, 0f, AttentionCap());
+			if (TownAnchor.HasTown)
+			{
+				float feed = 0.0016f
+					* (float)Math.Sqrt(Math.Min(TownAnchor.HousedNpcCount, 6))
+					* (Main.dayTime ? 1f : 0.5f)
+					* Features.Presets.Current.AttentionGainMultiplier;
+				Attention = Utils.Clamp(Attention + feed, 0f, AttentionCap());
+			}
 
 			if (ProbePlannedTonight)
 			{
 				ProbePlannedTonight = false;
-				ProbeTonight = true;
-				ProbeSystem.SpawnProbe(ChooseArc());
+				// Revalidate at spawn, not just at plan (#47): an
+				// event may own the night now, the town may be
+				// gone, the level may have dropped to Calm, or
+				// dawn may have jumped past us. A cancelled plan
+				// clears ProbeTonight so forecast/scout logic
+				// never sees a phantom scout.
+				if (CanSpawnProbe())
+				{
+					ProbeTonight = true;
+					// Stamp the gap at spawn attempt, not outcome: a
+					// failed spawn or a reload mid-probe must still
+					// spend the rest gap (issue #35).
+					LastProbeNight = NightCount;
+					ProbeSystem.SpawnProbe(ChooseArc());
+				}
+				else
+					ProbeTonight = false;
 				BroadcastState();
+			}
+
+			// Attention moves every second but used to sync only at
+			// dusk/probe events, so clients read a stale meter all
+			// day (#47). Flush on a slow cadence when it moved.
+			if (++broadcastTimer >= 10)
+			{
+				broadcastTimer = 0;
+				if (Math.Abs(Attention - lastBroadcastAttention) >= 0.5f)
+					BroadcastState();
 			}
 		}
 
@@ -109,6 +190,7 @@ namespace Hysteria.Common.Systems
 		{
 			ProbePlannedTonight = false;
 			ProbeTonight = false;
+			TownAnchor.Refresh(); // decide on tonight's town, not a stale scan
 
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 			{
@@ -124,6 +206,19 @@ namespace Hysteria.Common.Systems
 			// One night, one owner. Blood moons, eclipses, and invasions
 			// already have the stage; we do not pile on.
 			if (Main.bloodMoon || Main.eclipse || Main.invasionType != InvasionID.None)
+			{
+				BroadcastState();
+				return;
+			}
+
+			// One night, one owner, shared with raids (issue #35):
+			// a scheduled/active raid owns tonight, and the night
+			// after a raid is a guaranteed rest night. RaidSystem
+			// mirrors this for probe nights.
+			if (Ledger.RaidSystem.IsRaidActive
+				|| Ledger.RaidSystem.ScheduledTonight
+				|| (Ledger.RaidSystem.LastRaidNight > 0
+					&& NightCount - Ledger.RaidSystem.LastRaidNight < 2))
 			{
 				BroadcastState();
 				return;
@@ -146,19 +241,29 @@ namespace Hysteria.Common.Systems
 				return;
 			}
 
+			// On the simulated economy scale: Stirring probe 10,
+			// raid 16 (RaidSystem). Scouts precede raids.
 			float threshold = ServerConfig.Level switch
 			{
-				HysteriaLevel.Frenzy => 8f,
+				HysteriaLevel.Frenzy => 7f,
 				HysteriaLevel.Hysteria => 5f,
-				_ => 14f // Stirring
+				_ => 10f // Stirring
 			};
 
 			if (Attention >= threshold)
-			{
-				ProbePlannedTonight = true;
-				ProbeTonight = true;
-			}
+				ProbePlannedTonight = true; // ProbeTonight sets at spawn
 			BroadcastState();
+		}
+
+		private static bool CanSpawnProbe()
+		{
+			return !Main.dayTime
+				&& ServerConfig.ProbesEnabled
+				&& ServerConfig.Level != HysteriaLevel.Calm
+				&& !Main.bloodMoon && !Main.eclipse
+				&& Main.invasionType == InvasionID.None
+				&& !Ledger.RaidSystem.IsRaidActive
+				&& TownAnchor.HasTown;
 		}
 
 		// Rotate arcs, and lean away from the arc the player just defended.
@@ -181,13 +286,23 @@ namespace Hysteria.Common.Systems
 		// mining). Amounts are small; attention is a slow signal.
 		public static void AddAttention(float amount)
 		{
+			// NaN/Infinity from a Mod.Call must never poison the
+			// meter: every threshold comparison goes false forever
+			// and the poison saves to the world file (issue #42).
+			if (float.IsNaN(amount) || float.IsInfinity(amount))
+				return;
+			if (float.IsNaN(Attention) || float.IsInfinity(Attention))
+				Attention = 0f;
 			float gain = amount > 0f ? Features.Presets.Current.AttentionGainMultiplier : 1f;
+			if (float.IsNaN(gain) || float.IsInfinity(gain))
+				gain = 1f;
 			Attention = Utils.Clamp(Attention + amount * gain, 0f, AttentionCap());
 		}
 
 		public static void RecordProbeOutcome(EntryArc arc, bool escaped)
 		{
-			LastProbeNight = NightCount;
+			// LastProbeNight was stamped at spawn; outcome only
+			// records arc/escape and settles attention.
 			LastProbeArc = arc;
 			ProbeEscapedLastTime = escaped;
 			// An escaped scout means they know the layout now. A dead one
@@ -204,8 +319,9 @@ namespace Hysteria.Common.Systems
 
 		private static void BroadcastState()
 		{
-			if (Main.netMode != NetmodeID.Server)
-				return;
+			lastBroadcastAttention = Attention;
+			if (Main.netMode != NetmodeID.Server || Main.gameMenu)
+				return; // load-time: packet not registered yet
 			ModPacket packet = ModContent.GetInstance<global::Hysteria.Hysteria>().GetPacket();
 			packet.Write(SyncPacketId);
 			WriteState(packet);
@@ -225,10 +341,14 @@ namespace Hysteria.Common.Systems
 
 		private static void ReadState(BinaryReader reader)
 		{
-			Attention = reader.ReadSingle();
-			NightCount = reader.ReadInt32();
+			float attention = reader.ReadSingle();
+			Attention = float.IsNaN(attention) || float.IsInfinity(attention)
+				? 0f : Utils.Clamp(attention, 0f, AttentionCap());
+			NightCount = Math.Max(0, reader.ReadInt32());
 			LastProbeNight = reader.ReadInt32();
-			LastProbeArc = (EntryArc)reader.ReadByte();
+			byte arc = reader.ReadByte();
+			LastProbeArc = Enum.IsDefined(typeof(EntryArc), (int)arc)
+				? (EntryArc)arc : EntryArc.West;
 			ProbeEscapedLastTime = reader.ReadBoolean();
 			ProbePlannedTonight = reader.ReadBoolean();
 			ProbeTonight = reader.ReadBoolean();
@@ -239,6 +359,8 @@ namespace Hysteria.Common.Systems
 			// Only the server originates director state.
 			if (Main.netMode != NetmodeID.MultiplayerClient)
 				return;
+			if (reader.BaseStream.Length - reader.BaseStream.Position < 16)
+				return; // truncated packet: never throw on read
 			ReadState(reader);
 		}
 
@@ -254,10 +376,14 @@ namespace Hysteria.Common.Systems
 
 		public override void LoadWorldData(TagCompound tag)
 		{
-			Attention = tag.GetFloat("attention");
-			NightCount = tag.GetInt("nightCount");
+			float saved = tag.GetFloat("attention");
+			Attention = float.IsNaN(saved) || float.IsInfinity(saved)
+				? 0f : Utils.Clamp(saved, 0f, AttentionCap());
+			NightCount = Math.Max(0, tag.GetInt("nightCount"));
 			LastProbeNight = tag.ContainsKey("lastProbeNight") ? tag.GetInt("lastProbeNight") : -10;
-			LastProbeArc = (EntryArc)tag.GetInt("lastProbeArc");
+			int savedArc = tag.GetInt("lastProbeArc");
+			LastProbeArc = Enum.IsDefined(typeof(EntryArc), savedArc)
+				? (EntryArc)savedArc : EntryArc.West;
 			ProbeEscapedLastTime = tag.GetBool("probeEscaped");
 		}
 

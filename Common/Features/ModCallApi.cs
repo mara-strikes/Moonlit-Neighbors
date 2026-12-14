@@ -162,6 +162,8 @@ namespace Hysteria.Common.Features
 			};
 		}
 
+		private static int lastAddAttentionTick = -100000;
+
 		private static bool AddAttention(object[] args)
 		{
 			if (Main.netMode == Terraria.ID.NetmodeID.MultiplayerClient)
@@ -173,6 +175,16 @@ namespace Hysteria.Common.Features
 			else if (args[1] is double d) amount = (float)d;
 			else if (args[1] is int i) amount = i;
 			else return false;
+			// NaN/Infinity rejected: Clamp(NaN) is NaN and would
+			// poison the meter and the save file (issue #42).
+			if (float.IsNaN(amount) || float.IsInfinity(amount))
+				return false;
+			// Rate limit: at most one call per second across all
+			// callers, so a per-tick caller cannot pin the meter.
+			int now = (int)Main.GameUpdateCount;
+			if (now - lastAddAttentionTick < 60)
+				return false;
+			lastAddAttentionTick = now;
 			// Clamped: another mod being loud is fine, another mod
 			// maxing the meter in one call is not.
 			ThreatLedger.Instance.AddAttention(Math.Clamp(amount, -5f, 5f));
@@ -213,6 +225,9 @@ namespace Hysteria.Common.Features
 			result = default;
 			if (value is T direct)
 			{
+				// A cast (HysteriaPreset)99 is still invalid.
+				if (!Enum.IsDefined(typeof(T), direct))
+					return false;
 				result = direct;
 				return true;
 			}

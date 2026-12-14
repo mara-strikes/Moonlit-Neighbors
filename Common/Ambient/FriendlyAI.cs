@@ -33,21 +33,28 @@ namespace Hysteria.Common.Ambient
 		private const float ShelterDeadzone = 3f * 16f; // close enough: stop pushing
 		private const float SpacingRadius = 28f;
 
+		// Config instance cached once (#50), same reasoning as
+		// CritterWarnings: fields read live, instance stable.
+		private static HysteriaServerConfig _cachedConfig;
+		private static HysteriaServerConfig Config =>
+			_cachedConfig ??= ModContent.GetInstance<HysteriaServerConfig>();
+
 		public override void PostAI(NPC npc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			if (!npc.townNPC || !npc.friendly)
 				return;
-			var config = ModContent.GetInstance<HysteriaServerConfig>();
+			// Stagger first (#50): off-tick NPCs should cost a
+			// modulo, not a config lookup. Town NPCs are few,
+			// but there is no reason to steer every one of them
+			// every tick either.
+			if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 10 != 0)
+				return;
+			var config = Config;
 			if (config != null && !config.FriendlyAIEnabled)
 				return; // kill switch
 			bool calm = config != null && config.Level == HysteriaLevel.Calm;
-
-			// Stagger: town NPCs are few, but there is no reason to steer
-			// every one of them every tick.
-			if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 10 != 0)
-				return;
 
 			bool hurt = npc.life < npc.lifeMax * 0.35f;
 			// Calm: no ambient steering; only hurt NPCs head home.
@@ -78,17 +85,12 @@ namespace Hysteria.Common.Ambient
 			if (Math.Abs(shelter.Y - npc.Center.Y) > 20f * 16f)
 				return;
 			float dx = shelter.X - npc.Center.X;
-			// Hazard ahead (lava / solid wall at body height): stop.
-			int aheadX = (int)((npc.Center.X + Math.Sign(dx) * 20f) / 16f);
-			int feetY = (int)((npc.Center.Y + npc.height / 2f - 4f) / 16f);
-			if (aheadX >= 0 && aheadX < Main.maxTilesX &&
-				feetY >= 0 && feetY < Main.maxTilesY)
-			{
-				Tile ahead = Main.tile[aheadX, feetY];
-				if (ahead != null && ahead.LiquidAmount > 0 &&
-					ahead.LiquidType == LiquidID.Lava)
-					return;
-			}
+			// Never bias an NPC off a skybase edge, into lava, into a
+			// closed door, or against a wall. Vanilla AI owns doors,
+			// jumping, and platform drops; our nudge stopping is what
+			// lets it do that job instead of fighting it.
+			if (dx != 0f && BlockedAhead(npc, Math.Sign(dx)))
+				return;
 			if (Math.Abs(dx) < ShelterDeadzone && TownLifeSystem.IsIndoors(npc))
 				return;
 
@@ -117,10 +119,16 @@ namespace Hysteria.Common.Ambient
 			float bestDistSq = SpacingRadius * SpacingRadius;
 			float pushX = 0f;
 
+			bool indoors = TownLifeSystem.IsIndoors(npc);
 			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC other = Main.npc[i];
 				if (other.whoAmI == npc.whoAmI || !other.active || !other.townNPC)
+					continue;
+				// No spacing through a wall: an indoor NPC crowded by
+				// someone outdoors (or the reverse) must not be pushed
+				// out of shelter to make room.
+				if (TownLifeSystem.IsIndoors(other) != indoors)
 					continue;
 				float dx = npc.Center.X - other.Center.X;
 				float dy = npc.Center.Y - other.Center.Y;
@@ -134,18 +142,91 @@ namespace Hysteria.Common.Ambient
 
 			if (pushX != 0f)
 			{
-				int aheadX = (int)((npc.Center.X + Math.Sign(pushX) * 24f) / 16f);
-				int belowY = (int)((npc.Center.Y + npc.height / 2f + 8f) / 16f);
-				if (aheadX < 0 || aheadX >= Main.maxTilesX ||
-					belowY < 0 || belowY >= Main.maxTilesY)
+				// Same edge/hazard/door rules as shelter steering:
+				// spacing never pushes anyone off a platform, into
+				// lava, or through a doorway.
+				if (BlockedAhead(npc, Math.Sign(pushX)))
 					return;
-				Tile below = Main.tile[aheadX, belowY];
-				if (below == null || !below.HasTile ||
-					(!Main.tileSolid[below.TileType] &&
-					 !Main.tileSolidTop[below.TileType]))
-					return; // edge: no push
 				npc.velocity.X = MathHelper.Clamp(npc.velocity.X + pushX, -2.6f, 2.6f);
 			}
+		}
+
+		// Is a horizontal nudge in this direction unsafe or futile?
+		// Checks the tile column just ahead of the NPC's body:
+		// lava at/below feet, a closed door or 2-high wall at body
+		// height, and (when grounded) no floor ahead within a
+		// 1-tile step down. The floor check is the skybase rule:
+		// shelter across a gap is vanilla's problem, not a shove.
+		private static bool BlockedAhead(NPC npc, int dir)
+		{
+			int aheadX = (int)((npc.Center.X + dir * (npc.width / 2f + 8f)) / 16f);
+			int feetY = (int)((npc.Center.Y + npc.height / 2f - 4f) / 16f);
+			int bodyY = (int)(npc.Center.Y / 16f);
+			if (aheadX < 0 || aheadX >= Main.maxTilesX)
+				return true;
+
+			if (IsLava(aheadX, feetY) || IsLava(aheadX, bodyY)
+				|| IsLava(aheadX, feetY + 1))
+				return true;
+
+			// Doors: vanilla town AI opens them; pushing into one
+			// pins the NPC in the doorway. Open doors count too:
+			// the swing column is not a corridor we shove people
+			// through during an alert.
+			if (IsDoor(aheadX, feetY) || IsDoor(aheadX, bodyY))
+				return true;
+
+			// 2-high wall ahead: futile push. A 1-high step is
+			// vanilla's hop, allowed.
+			if (IsSolid(aheadX, feetY) && IsSolid(aheadX, bodyY))
+				return true;
+
+			if (npc.collideY)
+			{
+				// Floor ahead at feet level (step up/level) or one
+				// tile below (step down). Anything deeper is an
+				// edge, and we never nudge anyone off it.
+				bool floor = IsSolid(aheadX, feetY) || IsSolidTop(aheadX, feetY)
+					|| IsSolid(aheadX, feetY + 1) || IsSolidTop(aheadX, feetY + 1)
+					|| IsSolid(aheadX, feetY + 2) || IsSolidTop(aheadX, feetY + 2);
+				if (!floor)
+					return true;
+			}
+			return false;
+		}
+
+		private static Tile? TileAt(int x, int y)
+		{
+			if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
+				return null;
+			return Main.tile[x, y];
+		}
+
+		private static bool IsLava(int x, int y)
+		{
+			Tile? tile = TileAt(x, y);
+			return tile.HasValue && tile.Value.LiquidAmount > 0
+				&& tile.Value.LiquidType == LiquidID.Lava;
+		}
+
+		private static bool IsDoor(int x, int y)
+		{
+			Tile? tile = TileAt(x, y);
+			return tile.HasValue && tile.Value.HasTile
+				&& (tile.Value.TileType == TileID.ClosedDoor
+					|| tile.Value.TileType == TileID.OpenDoor);
+		}
+
+		private static bool IsSolid(int x, int y)
+		{
+			Tile? tile = TileAt(x, y);
+			return tile.HasValue && tile.Value.HasTile && Main.tileSolid[tile.Value.TileType];
+		}
+
+		private static bool IsSolidTop(int x, int y)
+		{
+			Tile? tile = TileAt(x, y);
+			return tile.HasValue && tile.Value.HasTile && Main.tileSolidTop[tile.Value.TileType];
 		}
 	}
 }

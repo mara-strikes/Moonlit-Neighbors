@@ -5,6 +5,8 @@ Mods: {
 				DisplayName: World Settings
 				Headers: {
 					Director: Director
+					PresetKnobs: Preset knobs
+					Preset: Preset
 				}
 				Level: {
 					Label: Hysteria level
@@ -21,6 +23,42 @@ Mods: {
 				ForecastEnabled: {
 					Label: Dusk forecast
 					Tooltip: A short message at dusk when the night ahead needs attention.
+				}
+				FriendlyAIEnabled: {
+					Label: Friendly AI
+					Tooltip: Town NPCs shelter and cluster during alerts.
+				}
+				RaidBudgetMultiplier: {
+					Label: Raid budget
+					Tooltip: How large raid squads are. Behaviour, not stats.
+				}
+				AdaptationSpeed: {
+					Label: Adaptation speed
+					Tooltip: How fast factions learn from what kills them.
+				}
+				AttentionGainMultiplier: {
+					Label: Attention gain
+					Tooltip: How fast loud play draws probes and raids.
+				}
+				FleeChanceMultiplier: {
+					Label: Flee chance
+					Tooltip: How readily smart enemies break and run.
+				}
+				HollowHoursEnabled: {
+					Label: Hollow hours
+					Tooltip: Rare wrong-feeling nights with out-of-place enemies.
+				}
+				TributeEnabled: {
+					Label: Tribute
+					Tooltip: Dropped coins can buy standing and buy off raids.
+				}
+				TowerDefenceEnabled: {
+					Label: Tower defence
+					Tooltip: Beacons, barricaded doors, and active defence play.
+				}
+				Preset: {
+					Label: Preset
+					Tooltip: A named bundle of the settings above. Tweaking any setting makes it Custom.
 				}
 			}
 			HysteriaClientConfig: {

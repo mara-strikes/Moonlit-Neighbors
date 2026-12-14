@@ -4,6 +4,7 @@ using Hysteria.Common.Config;
 using Hysteria.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
@@ -32,6 +33,17 @@ namespace Hysteria.Common.Ambient
 
 		private int _freezeTicks;
 		private int _freezeCooldownUntilTick;
+
+		// Slot reuse must never inherit freeze state (#37).
+		private void ResetState()
+		{
+			_freezeTicks = 0;
+			_freezeCooldownUntilTick = 0;
+		}
+
+		public override void SetDefaults(NPC npc) => ResetState();
+
+		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
 
 		private enum CritterClass
 		{
@@ -80,6 +92,16 @@ namespace Hysteria.Common.Ambient
 		private static uint _budgetTick;
 		private static int _touchedThisTick;
 
+		// Config instance cached once (#50): GetInstance per
+		// critter per tick, before the stagger gate, was pure
+		// overhead. The instance is stable for the mod's
+		// lifetime and its fields are read live, so toggles
+		// still apply the tick they change. Null (too early)
+		// is never cached.
+		private static HysteriaServerConfig _cachedConfig;
+		private static HysteriaServerConfig Config =>
+			_cachedConfig ??= ModContent.GetInstance<HysteriaServerConfig>();
+
 		private static bool TrySpendBudget()
 		{
 			if (_budgetTick != Main.GameUpdateCount)
@@ -96,8 +118,18 @@ namespace Hysteria.Common.Ambient
 				return;
 			if (!Allowlist.TryGetValue(npc.type, out CritterClass cls))
 				return;
-			if (!ModContent.GetInstance<HysteriaServerConfig>().CritterWarningsEnabled)
+			var config = Config;
+			if (config == null || !config.CritterWarningsEnabled)
 				return;
+			// Calm means calm: no freeze, no panic scatter, and an
+			// in-flight freeze stops instead of playing out. The
+			// threat may be real (boss, blood moon); on Calm the
+			// critters just do not perform it.
+			if (config.Level == HysteriaLevel.Calm)
+			{
+				_freezeTicks = 0;
+				return;
+			}
 
 			// Stagger: each critter is considered every 15 ticks, spread
 			// across frames by whoAmI. Freeze countdown runs every tick so
@@ -150,6 +182,15 @@ namespace Hysteria.Common.Ambient
 				_ => 0f
 			};
 			float targetX = MathHelper.Clamp(awayFromThreat.X * cap * strength, -cap, cap);
+			// Panic must not flee a critter into lava, a wall, or off a
+			// cliff: a warning language that kills the messenger (or
+			// empties the pen) teaches players to ignore it. Blocked
+			// flee direction reads as a freeze instead.
+			if (targetX != 0f && HazardAhead(npc, Math.Sign(targetX), cls))
+			{
+				npc.velocity.X *= 0.6f;
+				return;
+			}
 			npc.velocity.X = MathHelper.Lerp(npc.velocity.X, targetX, 0.35f);
 			if (targetX != 0f)
 			{
@@ -164,8 +205,10 @@ namespace Hysteria.Common.Ambient
 					npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y, -2.2f * strength, 0.3f);
 					break;
 				case CritterClass.Firefly:
-					// Drop toward the ground and go quiet.
-					npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y, 1.2f, 0.2f);
+					// Drop toward the ground and go quiet, unless the
+					// ground below is lava.
+					if (!LavaBelow(npc))
+						npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y, 1.2f, 0.2f);
 					break;
 				case CritterClass.Swimmer when npc.wet:
 					npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y, 0.8f, 0.2f);
@@ -173,23 +216,172 @@ namespace Hysteria.Common.Ambient
 			}
 		}
 
+		// A pen is an enclosure, not a 1-tile hole: scan outward in the
+		// four cardinal directions for a barrier within pen range.
+		// Fences are walls in Terraria, not tiles, so a fence pen has no
+		// solid tile and no wall behind the critter standing in the
+		// middle of it; the old adjacent-solid test missed it entirely
+		// and panicked penned critters against (and out of) the fence.
+		// Ground critters only need left/right barriers plus a floor;
+		// flyers need a roof as well or the pen is open sky.
 		private static bool IsPenned(NPC npc)
 		{
 			int x = (int)(npc.Center.X / 16f);
-			int y = (int)(npc.Center.Y / 16f);
-			if (x <= 0 || y <= 0 || x >= Main.maxTilesX - 1 ||
-				y >= Main.maxTilesY - 1)
+			int feetY = (int)((npc.Center.Y + npc.height / 2f - 4f) / 16f);
+			const int range = 12; // tiles; bigger than this is a field
+
+			bool left = BarrierWithin(x, feetY, -1, 0, range);
+			bool right = BarrierWithin(x, feetY, 1, 0, range);
+			if (!left || !right)
 				return false;
-			// Walled background plus solid on at least three sides
-			// reads as a pen/house, not open ground.
-			if (Main.tile[x, y].WallType == WallID.None)
+			// Floor within a short drop, or it is a pit/shaft, and
+			// falling critters are not penned decor.
+			if (!BarrierWithin(x, feetY, 0, 1, 4))
 				return false;
-			int solid = 0;
-			if (Main.tile[x - 1, y].HasTile && Main.tileSolid[Main.tile[x - 1, y].TileType]) solid++;
-			if (Main.tile[x + 1, y].HasTile && Main.tileSolid[Main.tile[x + 1, y].TileType]) solid++;
-			if (Main.tile[x, y - 1].HasTile && Main.tileSolid[Main.tile[x, y - 1].TileType]) solid++;
-			if (Main.tile[x, y + 1].HasTile && Main.tileSolid[Main.tile[x, y + 1].TileType]) solid++;
-			return solid >= 3;
+			// Flyers/fireflies escape upward: require a ceiling too.
+			if (npc.noGravity && !BarrierWithin(x, feetY, 0, -1, range))
+				return false;
+			return true;
+		}
+
+		private static bool BarrierWithin(int x, int y, int dx, int dy, int range)
+		{
+			for (int step = 1; step <= range; step++)
+			{
+				int tx = x + dx * step;
+				int ty = y + dy * step;
+				if (tx < 0 || ty < 0 || tx >= Main.maxTilesX || ty >= Main.maxTilesY)
+					return true; // world edge is a barrier
+				if (dx != 0)
+				{
+					// Horizontal barrier: a fence at feet height, or
+					// a wall/door spanning feet and body rows. A lone
+					// 1-high step or hillside at feet height is
+					// hop-over terrain, not a pen wall.
+					Tile feet = Main.tile[tx, ty];
+					if (feet != null && IsFenceWall(feet.WallType))
+						return true;
+					if (IsBarrier(tx, ty) && IsBarrier(tx, ty - 1))
+						return true;
+				}
+				else if (IsBarrier(tx, ty))
+					return true;
+			}
+			return false;
+		}
+
+		private static bool IsBarrier(int x, int y)
+		{
+			if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
+				return true;
+			Tile tile = Main.tile[x, y];
+			if (tile == null)
+				return false;
+			if (tile.HasTile && (Main.tileSolid[tile.TileType]
+				|| Main.tileSolidTop[tile.TileType]
+				|| tile.TileType == TileID.ClosedDoor))
+				return true;
+			return IsFenceWall(tile.WallType);
+		}
+
+		private static bool IsFenceWall(int wallType)
+		{
+			switch (wallType)
+			{
+				case WallID.WoodenFence:
+				case WallID.MetalFence:
+				case WallID.EbonwoodFence:
+				case WallID.RichMahoganyFence:
+				case WallID.PearlwoodFence:
+				case WallID.ShadewoodFence:
+				case WallID.IronFence:
+				case WallID.BorealWoodFence:
+				case WallID.PalmWoodFence:
+					return true;
+				default:
+					return false;
+			}
+		}
+
+		// Lava, a 2-high wall, or (for ground types) a cliff with no
+		// floor within a short drop ahead. Flyers only fear lava/walls
+		// at their own height; swimmers fear fleeing into lava.
+		private static bool HazardAhead(NPC npc, int dir, CritterClass cls)
+		{
+			int aheadX = (int)((npc.Center.X + dir * (npc.width / 2f + 10f)) / 16f);
+			int feetY = (int)((npc.Center.Y + npc.height / 2f - 4f) / 16f);
+			int bodyY = (int)(npc.Center.Y / 16f);
+			if (aheadX < 0 || aheadX >= Main.maxTilesX)
+				return true;
+
+			if (IsLava(aheadX, feetY) || IsLava(aheadX, bodyY)
+				|| IsLava(aheadX, feetY + 1))
+				return true;
+
+			bool ground = cls == CritterClass.Ground || cls == CritterClass.Crawler;
+			if (ground)
+			{
+				// Wall at feet and body height: fleeing just pins the
+				// critter against it. A 1-high step it can hop.
+				if (IsSolid(aheadX, feetY) && IsSolid(aheadX, bodyY))
+					return true;
+				// Cliff: no floor within 4 tiles below the tile ahead.
+				// Only when grounded; a hopping bunny is already
+				// committed to its arc.
+				if (npc.collideY)
+				{
+					bool floor = false;
+					for (int dy = 1; dy <= 4; dy++)
+					{
+						if (IsSolid(aheadX, feetY + dy)
+							|| IsSolidTop(aheadX, feetY + dy))
+						{
+							floor = true;
+							break;
+						}
+						if (IsLava(aheadX, feetY + dy))
+							return true;
+					}
+					if (!floor)
+						return true;
+				}
+			}
+			return false;
+		}
+
+		private static bool LavaBelow(NPC npc)
+		{
+			int x = (int)(npc.Center.X / 16f);
+			int y = (int)((npc.Center.Y + npc.height / 2f) / 16f);
+			for (int dy = 0; dy <= 3; dy++)
+				if (IsLava(x, y + dy))
+					return true;
+			return false;
+		}
+
+		private static bool IsLava(int x, int y)
+		{
+			if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
+				return false;
+			Tile tile = Main.tile[x, y];
+			return tile != null && tile.LiquidAmount > 0
+				&& tile.LiquidType == LiquidID.Lava;
+		}
+
+		private static bool IsSolid(int x, int y)
+		{
+			if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
+				return true;
+			Tile tile = Main.tile[x, y];
+			return tile != null && tile.HasTile && Main.tileSolid[tile.TileType];
+		}
+
+		private static bool IsSolidTop(int x, int y)
+		{
+			if (x < 0 || y < 0 || x >= Main.maxTilesX || y >= Main.maxTilesY)
+				return false;
+			Tile tile = Main.tile[x, y];
+			return tile != null && tile.HasTile && Main.tileSolidTop[tile.TileType];
 		}
 	}
 
@@ -220,7 +412,14 @@ namespace Hysteria.Common.Ambient
 		{
 			_externalCenter = center;
 			_externalStrength = MathHelper.Clamp(strength, 0f, 1f);
-			_externalTicks = Math.Max(_externalTicks, ticks);
+			// Capped + refresh-based, same as town alert (#39).
+			_externalTicks = Math.Min(Math.Max(_externalTicks, ticks), 900);
+		}
+
+		public static void ClearExternalThreat()
+		{
+			_externalTicks = 0;
+			_externalStrength = 0f;
 		}
 
 		public override void PostUpdateNPCs()
@@ -229,7 +428,7 @@ namespace Hysteria.Common.Ambient
 				return;
 			if (_externalTicks > 0)
 				_externalTicks--;
-			if (!PerfSystem.AmbientDue(RefreshInterval))
+			if (!PerfSystem.AmbientDue(RefreshInterval, phase: 15))
 				return;
 
 			_threatCenters.Clear();

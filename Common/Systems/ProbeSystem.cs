@@ -27,6 +27,24 @@ namespace Hysteria.Common.Systems
 		private const int ObserveTicks = 4 * 60;
 		private const int MaxFleeTicks = 15 * 60; // chase cap, then it is gone
 
+		// Slot reuse must never inherit probe identity (#37).
+		// Marks are applied after NewNPC in SpawnProbe.
+		private void ResetState()
+		{
+			isProbe = false;
+			arc = EntryArc.West;
+			faction = global::Hysteria.Common.Ledger.Faction.Wilds;
+			observeTimer = 0;
+			probeTicks = 0;
+			fleeTimer = 0;
+			fleeing = false;
+			outcomeRecorded = false;
+		}
+
+		public override void SetDefaults(NPC npc) => ResetState();
+
+		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
+
 		public static void SpawnProbe(EntryArc arc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -45,6 +63,10 @@ namespace Hysteria.Common.Systems
 			NPC npc = Main.npc[index];
 			var probe = npc.GetGlobalNPC<ProbeSystem>();
 			probe.isProbe = true;
+			// A probe is a marked scout for morale purposes (#51):
+			// that is what licenses it to flee when mauled, where
+			// an unmarked ambient enemy never would.
+			global::Hysteria.Common.NPCs.MoraleGlobalNPC.MarkScout(npc);
 			probe.arc = arc;
 			probe.faction = global::Hysteria.Common.Features.ModCallApi.FactionFor(npc);
 			// Vanilla Goblin Scout despawns eagerly; a probe that
@@ -91,7 +113,7 @@ namespace Hysteria.Common.Systems
 			// Hurt scouts run. That is the memory mechanic, and it only
 			// applies to probes; ambient grind targets never flee.
 			if (!fleeing && npc.life < npc.lifeMax * 0.6f)
-				fleeing = true;
+				StartFleeing(npc);
 
 			if (fleeing)
 			{
@@ -126,8 +148,22 @@ namespace Hysteria.Common.Systems
 				// does not wander it into someone's house.
 				npc.velocity *= 0.9f;
 				if (++observeTimer >= ObserveTicks)
-					fleeing = true;
+					StartFleeing(npc);
 			}
+		}
+
+		// One transition into fleeing, whether hurt or done
+		// watching. Morale gets the retreat order too (#51) so
+		// the marked-scout flee path is live code with its own
+		// caps, not a dead API; the probe's own steering below
+		// still bounds the escape either way.
+		private void StartFleeing(NPC npc)
+		{
+			if (fleeing)
+				return;
+			fleeing = true;
+			global::Hysteria.Common.NPCs.MoraleGlobalNPC.OrderRetreat(
+				npc, TownAnchor.AnchorWorld);
 		}
 
 		// Capped velocity bias. We nudge, vanilla drives. Speed stays near
@@ -167,7 +203,11 @@ namespace Hysteria.Common.Systems
 						Player player = Main.player[i];
 						if (player != null && player.active && !player.dead
 							&& Vector2.DistanceSquared(player.Center, anchor) < 1600f * 1600f)
-							ledger.RecordSparedScout(faction, player.name);
+							// Stable PlayerKey, not display name (#43):
+							// same-named players are different people
+							// and a rename must not reset standing.
+							ledger.RecordSparedScout(faction,
+								player.GetModPlayer<global::Hysteria.Common.Ledger.HysteriaPlayer>().PlayerKey);
 					}
 				}
 			}
