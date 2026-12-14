@@ -126,7 +126,7 @@ please report nights that felt unfair, boring, or confusing, with
 your preset and level.
 
 Built with AI assistance, human-directed. Open source, MIT.
-Source: https://github.com/mara-strikes/Moonlit-Hysteria
+Source: https://github.com/mara-strikes/Moonlit-Neighbors
 
 ### Compatibility notes
 

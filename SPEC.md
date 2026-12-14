@@ -6,7 +6,7 @@ themselves. Difficulty comes from behaviour, not stat padding.
 
 Display name: **Moonlit Neighbors** (MLH; the ML is also a machine-learning
 pun, since the world literally learns). Internal mod name: **Hysteria**.
-Variants considered: Moonlit.Hysteria, Moonlit-Hysteria, MLHysteria.
+Variants considered: Moonlit.Hysteria, Moonlit-Neighbors, MLHysteria.
 Scope: a big mod, full-scope planning underway with the free seats
 (see planning/). Must be fun for vanilla players and for ultra-modded
 100+ mod stacks alike. No referencing other games' mods in the product.
