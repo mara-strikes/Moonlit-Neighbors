@@ -1,0 +1,125 @@
+# Workshop page draft: Moonlit Hysteria
+
+Draft only. Not published, and not to publish until a human has
+playtested (see SHIPPING.md). Copy below is written to promise
+exactly what the mod does today, nothing it might do later.
+
+## Title
+
+Moonlit Hysteria
+
+## Short description
+
+The enemies remember. Scouts probe your town, raids learn your
+habits, factions hold grudges or accept truces. No new enemies,
+no stat padding. Vanilla or a hundred mods deep.
+
+## Description
+
+Moonlit Hysteria is a systems mod. It adds no new enemies, bosses,
+biomes, or items to grind. Instead it gives the enemies you already
+have a memory, a director, and a reason to care where you live.
+
+Scouts watch your town and run home with what they saw. Kill the
+scout and tonight stays quieter. Let it escape and the raid knows
+the way in. Raids come from the side you forgot to wall, in a mix
+that adapts to how you actually fight: snipe from the roof every
+night and they stop lining up under the roof. That adaptation is
+telegraphed a night ahead, so you can counter it.
+
+Factions remember you, per player. Farm one hard enough and it
+learns your name. Spare its scouts, leave tribute, stop farming it,
+and it may reach a truce and start leaving gifts at the edge of
+town. A raid leader who survives a retreat can come back named,
+scarred, and holding a grudge against whoever mauled them. Squads
+keep discipline near their leader and panic, flee, or frenzy when
+it dies.
+
+Smart where it fits, dumb where it does not. Slimes stay suicidal.
+Casters stalk your flank, hold distance, and press after you drink
+a potion, because you cannot heal again yet. Ranged enemies keep
+their distance from a melee player. Summoners get hunted at the
+source, not through their minions.
+
+The world reacts in small readable ways. Birds scatter and
+fireflies drop before trouble arrives. One plain line at dusk when
+the night needs a decision, silence when it does not. Town NPCs
+shelter during alerts. Rare hollow hours bring out-of-place
+enemies and flickering lamps.
+
+### Built for your stack, whatever it is
+
+Enemies from other mods are classified by what they do, not by a
+hardcoded list, and anything the mod does not understand is left
+alone. Bosses are untouched. Event enemies are left to their
+events. Your AFK farm keeps working. A shoebox NPC tower counts as
+a town. A skybase does not exempt you, it changes the shape of the
+trouble: flyers and drop-ins instead of a ground assault.
+
+Difficulty here is behaviour, not numbers. Calm, Stirring, Frenzy,
+and Hysteria scale how the world pushes back, independent of
+Classic, Expert, and Master. Recommended: Classic or Expert, plus
+Hysteria. Presets cover cozy builders, vanilla, hyper-modded runs
+that got overpowered too fast, boring playthroughs that need
+spice, hardcore, and Hold the Town for active tower defence:
+beacons that slow raiders, doors that barricade during a raid and
+reopen after, walls and traps that count, and a gold coin dropped
+mid-raid to buy the whole thing off.
+
+In multiplayer, each player sets their own pressure. A new player
+and a veteran can share a world without one of them having a
+miserable time, and nobody sees anyone else's setting. Players far
+from town still get local pressure instead of a free pass.
+
+Every system has a kill switch. Rest nights are guaranteed.
+Raids target you and your town, never your storage, wiring, or
+builds. Nothing here griefs.
+
+### Honest status
+
+In development. Full planned scope is built and verified on a
+dedicated-server test rig across town layouts, including a
+protocol bot joining as a real player. It has not yet had its
+human playtest pass, so tuning will move. Expect behaviour
+changes between versions, and please report nights that felt
+unfair, boring, or confusing, with your preset and level.
+
+Built with AI assistance, human-directed. Open source, MIT.
+Source: https://github.com/mara-strikes/Moonlit-Hysteria
+
+### Compatibility notes
+
+- tModLoader v2026.10.3.1, Terraria 1.4.4.9.
+- No new content, so nothing to conflict over items or world gen.
+- Other mods can register enemy traits and factions through
+  Mod.Call; observed behaviour always wins over registration.
+- Performance measured on the test rig at roughly 0.9 ms per tick
+  with 150 steered enemies. A frame-budget guard sheds ambient
+  scans first if your stack is already heavy.
+- English text is fully localized through the standard hjson
+  system, ready for translation. Server announcements currently
+  render in the server's language in multiplayer.
+
+## Tags (proposed)
+
+Gameplay Tweaks, Quality of Life, Multiplayer, AI, Difficulty
+
+## Screenshots owed before publish
+
+Real gameplay only, no staged renders: a scout at the town edge at
+dusk, a raid arriving from the un-walled side, critters scattering,
+a named leader returning, barricaded doors under Hold the Town,
+the config screen showing presets. None exist yet; do not publish
+with placeholders.
+
+## Name check (2026-12-14)
+
+Web search found no tModLoader mod named Hysteria and no Terraria
+mod named Moonlit Hysteria. Nearest neighbours: Wysteria Mod, a
+large content mod (different name, different thing), and a
+Primordial Hysteria event inside another mod. Internal name
+Hysteria appears free, but search cannot prove a negative:
+re-check in the in-game Workshop browser immediately before any
+publish, and keep MoonlitHysteria as the fallback internal name
+if Hysteria is taken. Author name in build.txt is currently mara,
+unconfirmed for Workshop.

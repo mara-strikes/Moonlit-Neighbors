@@ -126,7 +126,7 @@ namespace Hysteria.Common.Features
 			ForecastTonight = false;
 			Broadcast();
 			lastHollowDay = ThreatLedger.Instance.DayCount;
-			Announce("The air feels wrong tonight. Staying inside would not be a bad idea.");
+			Announce(Loc.T("HollowForecast"));
 			TownLifeSystem.SetAlert(900); // capped, refreshed while live
 			ThreatCache.SetExternalThreat(RaidSystem.TownAnchor(), 1f, 900);
 		}
@@ -174,7 +174,7 @@ namespace Hysteria.Common.Features
 			if (announcedForecast || Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			announcedForecast = true;
-			Announce("The lamps keep flickering. Something is off about tonight.");
+			Announce(Loc.T("HollowStart"));
 		}
 
 		private void EndHollowHour(bool reward = true)

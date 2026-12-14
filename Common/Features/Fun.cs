@@ -116,7 +116,7 @@ namespace Hysteria.Common.Features
 				if (!taughtFirstProbe)
 				{
 					taughtFirstProbe = true;
-					Announce("That one is a scout. Kill it and tonight stays quieter; let it run home and they will know the way in.");
+					Announce(Loc.T("ScoutTeaching"));
 				}
 			}
 			probeWasTonight = probeTonight;
@@ -152,14 +152,14 @@ namespace Hysteria.Common.Features
 			if (!taughtFirstOutcome)
 			{
 				taughtFirstOutcome = true;
-				Announce("Scout down. Whatever was planning to follow it will have to guess now.");
+				Announce(Loc.T("ScoutDownFirst"));
 			}
 			else
 			{
 				Announce(Pick(new[] {
-					"Scout down. That buys the town a quieter night.",
-					"That scout will not be reporting back.",
-					"Good catch. They will be guessing at the way in now."
+					Loc.T("ScoutDown1"),
+					Loc.T("ScoutDown2"),
+					Loc.T("ScoutDown3")
 				}), chattyOnly: true);
 			}
 		}
@@ -208,7 +208,7 @@ namespace Hysteria.Common.Features
 				{
 					announcedLeader = npc;
 					leaderName = string.IsNullOrEmpty(npc.GivenName)
-						? "Their leader" : npc.GivenName;
+						? Loc.T("TheirLeader") : npc.GivenName;
 					AnnounceLeaderIntro(raid.Faction);
 				}
 			}
@@ -255,9 +255,9 @@ namespace Hysteria.Common.Features
 				return;
 			string name = leaderName;
 			Announce(Pick(new[] {
-				$"{name} is leading this one. The others will follow {name}'s lead.",
-				$"That is {name} out front. Drop {name} and the rest will lose their nerve.",
-				$"{name} brought them here. {name} is the one to watch."
+				Loc.T("LeaderIntro1", name),
+				Loc.T("LeaderIntro2", name),
+				Loc.T("LeaderIntro3", name)
 			}), chattyOnly: true);
 		}
 
@@ -398,17 +398,17 @@ namespace Hysteria.Common.Features
 			{
 				string name = deadLeaderName;
 				Announce(Pick(new[] {
-					$"Morning. {name} will not be leading anyone back here.",
-					$"The town is still standing, and {name} is not. Fair trade.",
-					$"Quiet out there now. Losing {name} took the fight out of them."
+					Loc.T("DawnLeaderDead1", name),
+					Loc.T("DawnLeaderDead2", name),
+					Loc.T("DawnLeaderDead3", name)
 				}), chattyOnly: true);
 			}
 			else
 			{
 				Announce(Pick(new[] {
-					"Morning. The town held, and everyone is pretending they slept fine.",
-					"Daylight, and the critters are back. That is usually a good sign.",
-					"Morning. Whatever came in the night has gone home to think it over."
+					Loc.T("DawnHeld1"),
+					Loc.T("DawnHeld2"),
+					Loc.T("DawnHeld3")
 				}), chattyOnly: true);
 			}
 			leaderDiedLastNight = false;

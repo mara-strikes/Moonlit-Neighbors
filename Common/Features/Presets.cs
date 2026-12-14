@@ -6,6 +6,8 @@ using Terraria.ID;
 using Terraria.ModLoader;
 using Terraria.ModLoader.IO;
 
+using Hysteria.Common.Systems;
+
 namespace Hysteria.Common.Features
 {
 	// Presets: five named bundles over the server config, plus the
@@ -49,30 +51,30 @@ namespace Hysteria.Common.Features
 		public static PresetKnobs Current { get; private set; } = KnobsFor(HysteriaPreset.Vanilla);
 
 		public static string DisplayName(HysteriaPreset preset) => preset switch {
-			HysteriaPreset.CozyBuilder => "Cozy builder",
-			HysteriaPreset.Vanilla => "Vanilla",
-			HysteriaPreset.HyperModded => "Hyper-modded",
-			HysteriaPreset.Spice => "Spice my run",
-			HysteriaPreset.Hardcore => "Hardcore",
-			HysteriaPreset.HoldTheTown => "Hold the town",
-			_ => "Custom"
+			HysteriaPreset.CozyBuilder => Loc.T("PresetCozyBuilder"),
+			HysteriaPreset.Vanilla => Loc.T("PresetVanilla"),
+			HysteriaPreset.HyperModded => Loc.T("PresetHyperModded"),
+			HysteriaPreset.Spice => Loc.T("PresetSpice"),
+			HysteriaPreset.Hardcore => Loc.T("PresetHardcore"),
+			HysteriaPreset.HoldTheTown => Loc.T("PresetHoldTheTown"),
+			_ => Loc.T("PresetCustom")
 		};
 
 		// Plain descriptions, house voice, no sales pitch.
 		public static string Description(HysteriaPreset preset) => preset switch {
 			HysteriaPreset.CozyBuilder =>
-				"Ambient life and critter warnings, no raids. Build in peace.",
+				Loc.T("PresetCozyBuilderDesc"),
 			HysteriaPreset.Vanilla =>
-				"The intended experience. Probes, raids, adaptation, rest nights.",
+				Loc.T("PresetVanillaDesc"),
 			HysteriaPreset.HyperModded =>
-				"For stacks that made you OP by Tuesday. Bigger budgets, faster learning.",
+				Loc.T("PresetHyperModdedDesc"),
 			HysteriaPreset.Spice =>
-				"Your playthrough got boring. This fixes that, a bit rudely.",
+				Loc.T("PresetSpiceDesc"),
 			HysteriaPreset.Hardcore =>
-				"Everything on, minimal mercy. You knew what you clicked.",
+				Loc.T("PresetHardcoreDesc"),
 			HysteriaPreset.HoldTheTown =>
-				"Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.",
-			_ => "Your own mix."
+				Loc.T("PresetHoldTheTownDesc"),
+			_ => Loc.T("PresetCustomDesc")
 		};
 
 		public static PresetKnobs KnobsFor(HysteriaPreset preset) => preset switch {

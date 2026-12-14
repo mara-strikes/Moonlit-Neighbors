@@ -679,7 +679,7 @@ namespace Hysteria.Common.Ledger
 				leader.Alive = true;
 			}
 			npc.GivenName = leader.Scars > 0
-				? $"{leader.Name} the Scarred"
+				? Loc.T("LeaderScarred", leader.Name)
 				: leader.Name;
 			npc.scale *= 1.15f;
 			npc.lifeMax = (int)(npc.lifeMax * 1.5f);
@@ -700,8 +700,8 @@ namespace Hysteria.Common.Ledger
 				// grudge gets no name at all.
 				string display = DisplayNameForKey(leader.GrudgePlayerKey);
 				Announce(display != null
-					? $"{leader.Name} is back, and still remembers {display}."
-					: $"{leader.Name} is back, and has not forgotten.");
+					? Loc.T("LeaderBackRemembers", leader.Name, display)
+					: Loc.T("LeaderBack", leader.Name));
 			}
 		}
 
@@ -744,7 +744,7 @@ namespace Hysteria.Common.Ledger
 					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
 						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
 				}
-				Announce("Dawn is coming, and the raid is pulling back.");
+				Announce(Loc.T("RaidDawnRetreat"));
 			}
 			if (forcedRetreat && now >= forceEndTick)
 			{
@@ -801,7 +801,7 @@ namespace Hysteria.Common.Ledger
 					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
 						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
 				}
-				Announce("The raid is breaking off, and the survivors will remember this.");
+				Announce(Loc.T("RaidBreakingOff"));
 			}
 
 			if (alive == 0 && wavesLeft <= 0)
@@ -860,7 +860,7 @@ namespace Hysteria.Common.Ledger
 				if (markedAtStart)
 					coins = (int)(coins * 1.5f);
 				DropCoinsExact(anchor, coins);
-				Announce("The town held, and the raiders left some coin behind.");
+				Announce(Loc.T("RaidTownHeld"));
 			}
 
 			// Raid spends attention proportionally (simulated
@@ -883,25 +883,27 @@ namespace Hysteria.Common.Ledger
 		private string TelegraphLine(Faction faction, EntryArc arc, ThreatLedger ledger)
 		{
 			string who = faction switch {
-				Faction.Wilds => "Something out in the wilds",
-				Faction.Corruption => "The corruption",
-				Faction.Crimson => "The crimson",
-				Faction.Jungle => "The jungle",
-				Faction.Snow => "Things from the snow",
-				Faction.Desert => "Things from the desert",
-				Faction.Ocean => "Things from the ocean",
-				Faction.Underworld => "Things from below",
-				Faction.Hallow => "The hallow",
-				_ => "The dungeon"
+				Faction.Wilds => Loc.T("FactionWilds"),
+				Faction.Corruption => Loc.T("FactionCorruption"),
+				Faction.Crimson => Loc.T("FactionCrimson"),
+				Faction.Jungle => Loc.T("FactionJungle"),
+				Faction.Snow => Loc.T("FactionSnow"),
+				Faction.Desert => Loc.T("FactionDesert"),
+				Faction.Ocean => Loc.T("FactionOcean"),
+				Faction.Underworld => Loc.T("FactionUnderworld"),
+				Faction.Hallow => Loc.T("FactionHallow"),
+				_ => Loc.T("FactionDungeon")
 			};
 			string where = arc switch {
-				EntryArc.West => "from the west",
-				EntryArc.East => "from the east",
-				EntryArc.Above => "from above",
-				_ => "from below"
+				EntryArc.West => Loc.T("ArcWest"),
+				EntryArc.East => Loc.T("ArcEast"),
+				EntryArc.Above => Loc.T("ArcAbove"),
+				_ => Loc.T("ArcBelow")
 			};
-			string verb = who.StartsWith("Things") ? "are" : "is";
-			string line = $"{who} {verb} coming {where} tonight.";
+			bool plural = faction is Faction.Snow or Faction.Desert
+				or Faction.Ocean or Faction.Underworld;
+			string verb = Loc.T(plural ? "VerbAre" : "VerbIs");
+			string line = Loc.T("Telegraph", who, verb, where);
 			string hint = ledger.AdaptationHint(faction);
 			if (hint != null)
 				line += " " + hint;
@@ -1219,8 +1221,8 @@ namespace Hysteria.Common.Ledger
 					FactionMemory mem = ledger.Of(faction);
 					mem.Leader.Alive = false;
 					mem.Fear = Math.Min(100f, mem.Fear + 25f);
-					string name = string.IsNullOrEmpty(mem.Leader.Name) ? "Their leader" : mem.Leader.Name;
-					RaidSystem.Announce($"{name} is dead, and the rest are retreating.");
+					string name = string.IsNullOrEmpty(mem.Leader.Name) ? Loc.T("TheirLeader") : mem.Leader.Name;
+					RaidSystem.Announce(Loc.T("LeaderDead", name));
 					mem.Leader.Name = "";
 					mem.Leader.GrudgePlayerKey = "";
 					mem.Leader.Scars = 0;

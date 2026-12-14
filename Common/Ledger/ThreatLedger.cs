@@ -395,9 +395,9 @@ namespace Hysteria.Common.Ledger
 		public string AdaptationHint(Faction faction)
 		{
 			var (melee, ranged, flyer) = CompositionKnobs(faction);
-			if (flyer > 1.2f) return "They have stopped walking into the traps, so expect more flying enemies this time.";
-			if (ranged > 1.2f) return "They are keeping their distance now, so watch the sides.";
-			if (melee > 1.2f) return "They are bringing more close-range enemies this time.";
+			if (flyer > 1.2f) return Loc.T("AdaptFlyers");
+			if (ranged > 1.2f) return Loc.T("AdaptRanged");
+			if (melee > 1.2f) return Loc.T("AdaptMelee");
 			return null;
 		}
 

@@ -1,78 +1,149 @@
 Mods: {
 	Hysteria: {
+		Messages: {
+			ForecastScout: A scout was seen near town today, so keep an eye out tonight.
+			ForecastFullMoonBusy: The moon is full tonight and the town has drawn a lot of attention, so expect company.
+			ForecastFullMoonQuiet: The moon is full tonight, but nothing unusual is expected.
+			ForecastRain: Rain is coming tonight, and enemies are harder to hear in the rain.
+			ForecastAttention: The Guide thinks the wilds are paying attention to this place, and he may be right.
+			RaidDawnRetreat: Dawn is coming, and the raid is pulling back.
+			RaidBreakingOff: The raid is breaking off, and the survivors will remember this.
+			RaidTownHeld: The town held, and the raiders left some coin behind.
+			LeaderBackRemembers: "{0} is back, and still remembers {1}."
+			LeaderBack: "{0} is back, and has not forgotten."
+			LeaderDead: "{0} is dead, and the rest are retreating."
+			TheirLeader: Their leader
+			LeaderScarred: "{0} the Scarred"
+			Telegraph: "{0} {1} coming {2} tonight."
+			FactionWilds: Something out in the wilds
+			FactionCorruption: The corruption
+			FactionCrimson: The crimson
+			FactionJungle: The jungle
+			FactionSnow: Things from the snow
+			FactionDesert: Things from the desert
+			FactionOcean: Things from the ocean
+			FactionUnderworld: Things from below
+			FactionHallow: The hallow
+			FactionDungeon: The dungeon
+			ArcWest: from the west
+			ArcEast: from the east
+			ArcAbove: from above
+			ArcBelow: from below
+			VerbAre: are
+			VerbIs: is
+			AdaptFlyers: They have stopped walking into the traps, so expect more flying enemies this time.
+			AdaptRanged: They are keeping their distance now, so watch the sides.
+			AdaptMelee: They are bringing more close-range enemies this time.
+			DefencesHeld: The defences held, and it shows in what the raiders left behind.
+			DoorsBarricaded: Doors are barricaded. Whatever wants in has to work for it.
+			TributeTaken: They took the coin and left. Cheaper than a funeral, probably.
+			ScoutTeaching: That one is a scout. Kill it and tonight stays quieter; let it run home and they will know the way in.
+			ScoutDownFirst: Scout down. Whatever was planning to follow it will have to guess now.
+			ScoutDown1: Scout down. That buys the town a quieter night.
+			ScoutDown2: That scout will not be reporting back.
+			ScoutDown3: Good catch. They will be guessing at the way in now.
+			LeaderIntro1: "{0} is leading this one. The others will follow {0}'s lead."
+			LeaderIntro2: "That is {0} out front. Drop {0} and the rest will lose their nerve."
+			LeaderIntro3: "{0} brought them here. {0} is the one to watch."
+			DawnLeaderDead1: "Morning. {0} will not be leading anyone back here."
+			DawnLeaderDead2: "The town is still standing, and {0} is not. Fair trade."
+			DawnLeaderDead3: "Quiet out there now. Losing {0} took the fight out of them."
+			DawnHeld1: Morning. The town held, and everyone is pretending they slept fine.
+			DawnHeld2: Daylight, and the critters are back. That is usually a good sign.
+			DawnHeld3: Morning. Whatever came in the night has gone home to think it over.
+			HollowForecast: The air feels wrong tonight. Staying inside would not be a bad idea.
+			HollowStart: The lamps keep flickering. Something is off about tonight.
+			TributeGone1: The tribute is gone by morning. Whatever took it seems satisfied, for now.
+			TributeGone2: The coins left by the town are gone. Someone collected.
+			TruceGift: Something was left at the edge of town. A gift, apparently.
+			PresetCozyBuilder: Cozy builder
+			PresetVanilla: Vanilla
+			PresetHyperModded: Hyper-modded
+			PresetSpice: Spice my run
+			PresetHardcore: Hardcore
+			PresetHoldTheTown: Hold the town
+			PresetCustom: Custom
+			PresetCozyBuilderDesc: Ambient life and critter warnings, no raids. Build in peace.
+			PresetVanillaDesc: The intended experience. Probes, raids, adaptation, rest nights.
+			PresetHyperModdedDesc: For stacks that made you OP by Tuesday. Bigger budgets, faster learning.
+			PresetSpiceDesc: Your playthrough got boring. This fixes that, a bit rudely.
+			PresetHardcoreDesc: Everything on, minimal mercy. You knew what you clicked.
+			PresetHoldTheTownDesc: Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.
+			PresetCustomDesc: Your own mix.
+		}
 		Configs: {
 			HysteriaServerConfig: {
 				DisplayName: World Settings
 				Headers: {
 					Director: Director
-					PresetKnobs: Preset knobs
+					PresetKnobs: Fine tuning
 					Preset: Preset
 				}
 				Level: {
 					Label: Hysteria level
-					Tooltip: How hard the world pushes back. This changes enemy behaviour, not their health or damage.
+					Tooltip: Calm is ambient life only, no probes or raids. Stirring is the intended game. Frenzy and Hysteria push harder and more often. This changes enemy behaviour, not their health or damage.
 				}
 				ProbesEnabled: {
 					Label: Probes
-					Tooltip: Scouts watch the town before raids. Turn this off for quieter nights.
+					Tooltip: A scout watches the town before a raid. Kill it and the raid comes in blind. Let it escape and the raid knows the way in. Off means raids arrive unannounced by scouts.
 				}
 				CritterWarningsEnabled: {
 					Label: Critter warnings
-					Tooltip: Birds scatter and fireflies drop before trouble arrives.
+					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read.
 				}
 				ForecastEnabled: {
 					Label: Dusk forecast
-					Tooltip: A short message at dusk when the night ahead needs attention.
+					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing.
 				}
 				FriendlyAIEnabled: {
 					Label: Friendly AI
-					Tooltip: Town NPCs shelter and cluster during alerts.
+					Tooltip: Town NPCs shelter and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla.
 				}
 				RaidBudgetMultiplier: {
 					Label: Raid budget
-					Tooltip: How large raid squads are. Behaviour, not stats.
+					Tooltip: Size of raid squads. 1 is normal, 0.5 is half, 2 is double. Behaviour, not enemy health or damage.
 				}
 				AdaptationSpeed: {
 					Label: Adaptation speed
-					Tooltip: How fast factions learn from what kills them.
+					Tooltip: How fast factions change their mix and entry point based on how you fight. 1 is normal, 0 turns learning off.
 				}
 				AttentionGainMultiplier: {
 					Label: Attention gain
-					Tooltip: How fast loud play draws probes and raids.
+					Tooltip: How fast kills, mining, and boss fights draw scouts and raids. 1 is normal. Lower it for a quieter world, raise it if nights feel empty.
 				}
 				FleeChanceMultiplier: {
 					Label: Flee chance
-					Tooltip: How readily smart enemies break and run.
+					Tooltip: How readily smart enemies break and run when mauled or leaderless. Dumb enemies never flee either way. 1 is normal.
 				}
 				HollowHoursEnabled: {
 					Label: Hollow hours
-					Tooltip: Rare wrong-feeling nights with out-of-place enemies.
+					Tooltip: Rare nights where out-of-place enemies turn up and the lamps flicker. Off means never.
 				}
 				TributeEnabled: {
 					Label: Tribute
-					Tooltip: Dropped coins can buy standing and buy off raids.
+					Tooltip: Coins you deliberately drop near town can buy standing with a faction, or buy off a raid in progress. Coins you drop by dying are never taken.
 				}
 				TowerDefenceEnabled: {
 					Label: Tower defence
-					Tooltip: Beacons, barricaded doors, and active defence play.
+					Tooltip: Active defence play. Lit campfires and lanterns slow raiders, doors barricade during raids and reopen after. Off keeps defence ambient: walls and traps still count, nothing changes your doors.
 				}
 				Preset: {
 					Label: Preset
-					Tooltip: A named bundle of the settings above. Tweaking any setting makes it Custom.
+					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom.
 				}
 			}
 			HysteriaClientConfig: {
 				DisplayName: Personal Settings
 				Headers: {
-					PersonalPressure: Personal Pressure
+					PersonalPressure: Just you
 				}
 				PersonalPressure: {
-					Label: How much the horde cares about you
-					Tooltip: Lower this if raids are ruining your night. Raise it if you want to be hunted. Other players do not see this setting.
+					Label: Personal pressure
+					Tooltip: 100 is normal. Lower it toward 0 and raids mostly leave you alone. Raise it toward 200 and scouts and leaders focus on you, with better payout. Other players do not see this setting.
 				}
 				ChattinessLevel: {
 					Label: Chattiness
-					Tooltip: How much the town talks about what is coming.
+					Tooltip: Silent means no messages from this mod. Vanilla means warnings and outcomes only. Chatty adds dawn aftermath and leader callouts.
 				}
 			}
 		}

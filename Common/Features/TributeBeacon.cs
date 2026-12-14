@@ -315,9 +315,9 @@ namespace Hysteria.Common.Features
 			ledger.OfferTribute(collector, donorKey, taken);
 			bool nowTruce = ledger.Of(collector).IsAtTruce(donorKey);
 			if (nowTruce && !wasTruce)
-				Announce("The tribute is gone by morning. Whatever took it seems satisfied, for now.");
+				Announce(Loc.T("TributeGone1"));
 			else
-				Announce("The coins left by the town are gone. Someone collected.");
+				Announce(Loc.T("TributeGone2"));
 			return true;
 		}
 
@@ -372,7 +372,7 @@ namespace Hysteria.Common.Features
 				+ new Vector2(Main.rand.Next(-240, 241), -48f);
 			(int type, int stack) = GiftFor(giver);
 			Item.NewItem(new EntitySource_Misc("HysteriaTruceGift"), pos, type, stack);
-			Announce("Something was left at the edge of town. A gift, apparently.");
+			Announce(Loc.T("TruceGift"));
 		}
 
 		// Faction-flavoured, modest, era-safe. Weird beats valuable:

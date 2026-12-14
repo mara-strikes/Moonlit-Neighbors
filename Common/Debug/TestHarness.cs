@@ -26,6 +26,8 @@ namespace Hysteria.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_TD") == "1";
 		private static bool EconMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_ECON") == "1";
+		private static bool ClassifyMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
 
 		private static void Log(string msg) =>
@@ -299,8 +301,86 @@ namespace Hysteria.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// Compat enumeration: spawn every ModNPC type from every loaded
+		// mod, classify it, assert no unregistered modded enemy is ever
+		// MayFlee/Steerable (unknown modded = AmbientOnly/Exempt only).
+		private static void RunClassify()
+		{
+			int sx = Main.spawnTileX, sy = Main.spawnTileY;
+			Main.player[0].active = true;
+			Main.player[0].name = "hystest-dummy";
+			Main.player[0].position = new Vector2(sx * 16f, sy * 16f);
+			Main.player[0].statLife = Main.player[0].statLifeMax = 1000;
+			Main.player[0].immune = true;
+			Main.player[0].immuneTime = 100000;
+
+			var byMod = new System.Collections.Generic.Dictionary<string, int>();
+			var byHandling = new System.Collections.Generic.Dictionary<string, int>();
+			var violations = new System.Collections.Generic.List<string>();
+			var failures = new System.Collections.Generic.List<string>();
+			int total = 0, spawned = 0, classified = 0, registered = 0;
+			int spawnFailed = 0, exceptions = 0;
+
+			foreach (ModNPC modNpc in ModContent.GetContent<ModNPC>())
+			{
+				total++;
+				string modName = modNpc.Mod?.Name ?? "?";
+				byMod[modName] = byMod.TryGetValue(modName, out int mc) ? mc + 1 : 1;
+				int idx = -1;
+				try
+				{
+					idx = NPC.NewNPC(new EntitySource_Misc("hystest-classify"),
+						sx * 16, (sy - 4) * 16, modNpc.Type);
+					if (idx < 0 || idx >= Main.maxNPCs || !Main.npc[idx].active)
+					{
+						spawnFailed++;
+						if (failures.Count < 40)
+							failures.Add($"{modName}/{modNpc.Name} type={modNpc.Type} spawnIdx={idx}");
+						continue;
+					}
+					spawned++;
+					NPC npc = Main.npc[idx];
+					EnemyTraits t = TraitClassifier.Classify(npc);
+					classified++;
+					if (t.IsRegistered) registered++;
+					string h = t.Handling.ToString();
+					byHandling[h] = byHandling.TryGetValue(h, out int hc) ? hc + 1 : 1;
+					if (t.IsModded && !t.IsRegistered &&
+						(t.Handling == Handling.MayFlee || t.Handling == Handling.Steerable))
+						violations.Add($"{modName}/{modNpc.Name} type={modNpc.Type} handling={h} humanoid={t.Humanoid} boss={t.IsBoss} friendly={t.IsFriendly} town={t.IsTown} critter={t.IsCritter} segment={t.IsSegment} event={t.IsEventEnemy}");
+				}
+				catch (Exception e)
+				{
+					exceptions++;
+					if (failures.Count < 40)
+						failures.Add($"{modName}/{modNpc.Name} type={modNpc.Type} EXCEPTION {e.GetType().Name}: {e.Message}");
+				}
+				finally
+				{
+					// Clear the spawned NPC plus anything it brought
+					// with it (segments, minions, town slots).
+					for (int i = 0; i < Main.maxNPCs; i++)
+						if (Main.npc[i].active)
+							Main.npc[i].active = false;
+				}
+			}
+
+			string mods = "";
+			foreach (var kv in byMod) mods += $"{kv.Key}={kv.Value} ";
+			string handlings = "";
+			foreach (var kv in byHandling) handlings += $"{kv.Key}={kv.Value} ";
+			Log($"classify mods=[{mods.Trim()}]");
+			Log($"classify total={total} spawned={spawned} classified={classified} registered={registered} spawnFailed={spawnFailed} exceptions={exceptions} violations={violations.Count}");
+			Log($"classify handling=[{handlings.Trim()}]");
+			foreach (string v in violations) Log("classify VIOLATION " + v);
+			foreach (string f in failures) Log("classify FAILURE " + f);
+			Log($"classify RESULT pass={violations.Count == 0 && exceptions == 0} violations={violations.Count} exceptions={exceptions}");
+			Log("HARNESS DONE");
+		}
+
 		private static void Run()
 		{
+			if (ClassifyMode) { RunClassify(); return; }
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.
 			for (int i = 0; i < Main.maxNPCs; i++)

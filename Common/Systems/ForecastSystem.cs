@@ -92,15 +92,15 @@ namespace Hysteria.Common.Systems
 			bool highAttention = DirectorSystem.Attention >= probeThreshold;
 
 			if (probeComing)
-				return "A scout was seen near town today, so keep an eye out tonight.";
+				return Loc.T("ForecastScout");
 			if (fullMoon && highAttention)
-				return "The moon is full tonight and the town has drawn a lot of attention, so expect company.";
+				return Loc.T("ForecastFullMoonBusy");
 			if (fullMoon)
-				return "The moon is full tonight, but nothing unusual is expected.";
+				return Loc.T("ForecastFullMoonQuiet");
 			if (Main.raining && highAttention)
-				return "Rain is coming tonight, and enemies are harder to hear in the rain.";
+				return Loc.T("ForecastRain");
 			if (highAttention)
-				return "The Guide thinks the wilds are paying attention to this place, and he may be right.";
+				return Loc.T("ForecastAttention");
 
 			return null; // quiet night, say nothing
 		}

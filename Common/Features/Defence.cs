@@ -477,7 +477,7 @@ namespace Hysteria.Common.Features
 				LastBonusPaidCopper = gold * 10000;
 				Item.NewItem(new EntitySource_Misc("HysteriaDefenceBonus"),
 					anchor, ItemID.GoldCoin, gold);
-				Announce("The defences held, and it shows in what the raiders left behind.");
+				Announce(Loc.T("DefencesHeld"));
 			}
 			boughtOff = false;
 		}
@@ -589,7 +589,7 @@ namespace Hysteria.Common.Features
 				}
 			}
 			if (barricadedDoors.Count > 0)
-				Announce("Doors are barricaded. Whatever wants in has to work for it.");
+				Announce(Loc.T("DoorsBarricaded"));
 		}
 
 		private static void ApplyCellFinish(ref Tile tile,
@@ -767,7 +767,7 @@ namespace Hysteria.Common.Features
 			boughtOff = true;
 			ModContent.GetInstance<RaidSystem>()?.NoteBuyOff();
 			KeepRetreating();
-			Announce("They took the coin and left. Cheaper than a funeral, probably.");
+			Announce(Loc.T("TributeTaken"));
 		}
 
 		private void KeepRetreating()
