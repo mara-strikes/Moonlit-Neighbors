@@ -107,7 +107,14 @@ Your shoebox NPC tower counts as a town, because of course it does.
   ambient for builders; Hold the Town is the opt-in.
 - **Settings that fix stacks.** Presets for cozy builders, vanilla,
   hyper-modded runs that got OP too fast, and boring playthroughs
-  that need spice. Every system has a kill switch.
+  that need spice. Every system has a kill switch. The config is
+  scoped for testers: Director and Fine tuning are the core enemy
+  AI game, and everything that is not enemy AI (affinities, scent
+  trails, mutual darkness, summon sense, town and critter life,
+  hollow hours, tribute, tower defence, dusk forecast) sits under
+  one **Optional experimental** header. Those default on, except
+  tower defence, which defaults off because it touches doors.
+  Switch the whole section off and the core game is untouched.
 
 ## What it does not do
 
@@ -166,7 +173,7 @@ cost cache hits, not fresh samples per enemy.
 ## Building
 
 Open the mod folder in tModLoader (Workshop > Develop Mods) and build
-from there. Internal mod name: `Hysteria`.
+from there. Internal mod name: `MoonlitNeighbors`.
 
 ## License
 
