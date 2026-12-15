@@ -144,8 +144,9 @@ whether the player had seen the mod before.
 - [ ] Tags, dependencies (none), version compatibility stated.
 
 ### 8. Versioning and release hygiene
-- [ ] Version bump policy: 0.1.0 now; playtest builds 0.2.x;
-      Workshop launch 1.0.0 only after gates 1-4 pass.
+- [ ] Version bump policy: CalVer (YY.M.D) from the first staged build
+      (26.12.15, working name "0.1"); Workshop launch only after
+      gates 1-4 pass.
 - [ ] Changelog per release, save-compatibility note per version
       (ledger/leader records persist; breaking changes called out).
 - [ ] Release build from clean checkout on rig, hash recorded.
