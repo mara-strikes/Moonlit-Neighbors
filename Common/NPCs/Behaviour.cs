@@ -708,6 +708,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastAttackerTick = (int)Main.GameUpdateCount;
 			lastAttackerKey = p.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			EnsureTier(npc);
+			if (released)
+				return; // policy release (#75): no damage reaction
 			int now = (int)Main.GameUpdateCount;
 			if (now < repositionCooldownUntilTick || Panic != PanicMode.None)
 				return;

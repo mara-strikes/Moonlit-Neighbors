@@ -356,5 +356,35 @@ namespace MoonlitNeighbors.Common.NPCs
 		// same policy, no leader context, no player cap.
 		public static EffectivePolicy Resolve(NPC npc, EnemyTraits traits) =>
 			Resolve(npc, traits, false, HostileSetting.Inherit);
+
+		// Type-level Vanilla check for recruitment pools (#75),
+		// where no NPC instance exists yet to classify: true
+		// when the winning type rule, or the winning All rule in
+		// the highest layer that sets either, is Vanilla. Group
+		// rules need traits and are deliberately not guessed
+		// here; a group-Vanilla type is still released the
+		// moment it spawns, it is just not pre-filtered.
+		public static bool TypeSetToVanilla(int npcType)
+		{
+			if (LayerDecides(Session, npcType))
+				return LayerVanillaValue(Session, npcType);
+			if (LayerDecides(World, npcType))
+				return LayerVanillaValue(World, npcType);
+			if (LayerDecides(Server, npcType))
+				return LayerVanillaValue(Server, npcType);
+			return false;
+		}
+
+		private static bool LayerDecides(PolicyLayerRules rules, int npcType) =>
+			rules.ForType(npcType) != HostileSetting.Inherit ||
+			rules.All != HostileSetting.Inherit;
+
+		private static bool LayerVanillaValue(PolicyLayerRules rules, int npcType)
+		{
+			HostileSetting byType = rules.ForType(npcType);
+			if (byType != HostileSetting.Inherit)
+				return byType == HostileSetting.Vanilla;
+			return rules.All == HostileSetting.Vanilla;
+		}
 	}
 }

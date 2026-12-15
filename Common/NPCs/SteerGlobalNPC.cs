@@ -71,6 +71,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		// was the hot path. Rechecked on a stagger, 30 ticks.
 		private bool idleCached;
 		private int idleRecheckTick;
+		private bool policyReleased;
+		private int releaseCheckTick = -1000;
+		private int releaseRevision = -1;
 
 		// Slot reuse must never inherit steer/cruise state (#37).
 		private void ResetState()
@@ -85,6 +88,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			cruiseSpeed = 0f;
 			idleCached = false;
 			idleRecheckTick = 0;
+			policyReleased = false;
+			releaseCheckTick = -1000;
+			releaseRevision = -1;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -128,6 +134,14 @@ namespace MoonlitNeighbors.Common.NPCs
 			EnemyTraits traits = TraitClassifier.Classify(npc);
 			if (traits.Handling == Handling.Exempt || traits.IsSegment ||
 				traits.IsEventEnemy)
+				return false;
+			// Policy release (#75): a type set to Vanilla (or
+			// otherwise released by the resolver) accepts no
+			// steer from any system: behaviour, morale, scent,
+			// affinities, sauce, skirmishes and far pressure all
+			// issue through here, so this one gate releases them
+			// all at the next order after an accepted revision.
+			if (AiPolicy.Resolve(npc, traits).Released)
 				return false;
 			// Central perception gate (defence in depth): an
 			// order anchored on a player this enemy cannot
@@ -201,11 +215,45 @@ namespace MoonlitNeighbors.Common.NPCs
 		public static void ClearSteer(NPC npc) =>
 			ClearSteer(npc, SteerOwner.None);
 
+		// Release sweep (#75): policy release overrides ownership.
+		// A Vanilla type must stop being steered at its next AI
+		// update even if the live order belongs to another
+		// system; ownership arbitration exists to stop rival
+		// systems fighting, not to keep a released NPC steered.
+		public static void ClearAllSteers(NPC npc)
+		{
+			if (npc == null)
+				return;
+			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
+			steer.mode = SteerMode.None;
+			steer.priority = SteerPriority.Ambient;
+			steer.owner = SteerOwner.None;
+		}
+
 		public override void PostAI(NPC npc)
 		{
 			// Steering is authoritative. Clients see synced velocity.
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// Policy release (#75): a released NPC is entirely
+			// vanilla, including its homing. The verdict is
+			// cached and rechecked on a 20-tick stagger (and on
+			// any policy revision), so the per-tick cost for a
+			// normal NPC stays a field read.
+			if ((int)Main.GameUpdateCount - releaseCheckTick >= 20 ||
+				releaseRevision != AiPolicy.Revision)
+			{
+				releaseCheckTick = (int)Main.GameUpdateCount;
+				releaseRevision = AiPolicy.Revision;
+				policyReleased = AiPolicy.Resolve(npc,
+					TraitClassifier.Classify(npc)).Released;
+			}
+			if (policyReleased)
+			{
+				if (mode != SteerMode.None)
+					ClearAllSteers(npc);
+				return;
+			}
 			if (mode == SteerMode.None)
 			{
 				// No steer order: vanilla homing still gets
