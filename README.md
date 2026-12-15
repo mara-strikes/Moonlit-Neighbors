@@ -6,11 +6,11 @@
 
 **The birds scatter. Someone’s watching from the edge of your light.**
 
+[![Static checks](https://img.shields.io/github/actions/workflow/status/mara-strikes/Moonlit-Neighbors/static-checks.yml?branch=main&style=flat-square)](https://github.com/mara-strikes/Moonlit-Neighbors/actions/workflows/static-checks.yml)
+[![License](https://img.shields.io/github/license/mara-strikes/Moonlit-Neighbors?style=flat-square)](LICENSE)
 [![tModLoader](https://img.shields.io/badge/tModLoader-v2026.10.3.1-blue?style=flat-square)](https://store.steampowered.com/app/1281930/tModLoader/)
 [![Terraria](https://img.shields.io/badge/Terraria-1.4.4.9-green?style=flat-square)](https://terraria.org/)
-[![Status](https://img.shields.io/badge/status-in%20development-orange?style=flat-square)](#status)
-[![License](https://img.shields.io/badge/license-MIT-lightgrey?style=flat-square)](LICENSE)
-[![Workshop](https://img.shields.io/badge/Steam%20Workshop-not%20yet-black?style=flat-square)](#status)
+[![Stars](https://img.shields.io/github/stars/mara-strikes/Moonlit-Neighbors?style=flat-square)](https://github.com/mara-strikes/Moonlit-Neighbors/stargazers)
 
 </div>
 
