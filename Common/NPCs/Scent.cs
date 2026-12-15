@@ -406,10 +406,20 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			int now = (int)Main.GameUpdateCount;
-			// 30-tick think, phase offset from affinities (15-tick,
-			// *7) so the two ambient layers do not stack frames.
+			// Probe scope is inside the think gate (#69): timing
+			// every PostAI call would bury the think cost in the
+			// 29 gated-out calls per cycle, same trap as timing
+			// RaidSystem's gated-out ticks.
 			if ((now + npc.whoAmI * 11) % 30 != 0)
 				return;
+			using (PerfProbe.Start(PerfProbe.Path.ScentThink))
+				Think(npc, now);
+		}
+
+		private void Think(NPC npc, int now)
+		{
+			// 30-tick think, phase offset from affinities (15-tick,
+			// *7) so the two ambient layers do not stack frames.
 			if (!Enabled || !npc.active || npc.life <= 0)
 				return;
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
@@ -515,6 +525,12 @@ namespace MoonlitNeighbors.Common.NPCs
 		public override void OnWorldUnload() => Scent.Clear();
 
 		public override void PostUpdateWorld()
+		{
+			using (PerfProbe.Start(PerfProbe.Path.ScentSystem))
+				PostUpdateWorldInner();
+		}
+
+		private void PostUpdateWorldInner()
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;

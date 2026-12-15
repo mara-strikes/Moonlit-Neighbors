@@ -196,7 +196,16 @@ namespace MoonlitNeighbors.Common.Ledger
 			if (++tickTimer < 30)
 				return;
 			tickTimer = 0;
+			// Probe samples are per poll (one per 30 ticks), not
+			// per tick: the gate above is the system's real
+			// cadence, and timing the 29 gated-out calls would
+			// bury the poll cost in gate checks (#69).
+			using (PerfProbe.Start(PerfProbe.Path.RaidSystem))
+				PostUpdateWorldPolled();
+		}
 
+		private void PostUpdateWorldPolled()
+		{
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			ThreatLedger ledger = ThreatLedger.Instance;
 			if (config == null || config.Level == MoonlitNeighborsLevel.Calm)
