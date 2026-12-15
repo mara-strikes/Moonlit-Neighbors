@@ -335,6 +335,64 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("RELEASEFIXTURE EXCEPTION: " + e);
 			}
 			Log($"RELEASEFIXTURE DONE pass={pass} fail={fail}");
+			RunMutationFixtures();
+		}
+
+		// #77 fixtures: the rig is a dedicated server, so the
+		// public Apply must deny (no connected player is host);
+		// the validated core is exercised directly for apply,
+		// stale revision, undo and stale undo.
+		private static void RunMutationFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"MUTATIONFIXTURE PASS {name}"); }
+				else { fail++; Log($"MUTATIONFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				int slime = Terraria.ID.NPCID.GreenSlime;
+				var request = new AiChangeRequest
+				{
+					Type = slime,
+					Kind = AiRuleKind.Hostile,
+					Scope = AiScope.Session,
+					Setting = (int)HostileSetting.Vanilla,
+					ExpectedRevision = AiPolicy.Revision
+				};
+				Check("dedicated-denies",
+					AiMutation.Apply(request, 3) == MutationResult.Denied);
+				Check("apply-validated",
+					AiMutation.ApplyValidated(request, 3) == MutationResult.Applied &&
+					AiPolicy.Session.ForType(slime) == HostileSetting.Vanilla);
+				Check("stale-rejected",
+					AiMutation.ApplyValidated(request, 3) ==
+					MutationResult.StaleRevision);
+				request.ExpectedRevision = AiPolicy.Revision;
+				request.Setting = 99;
+				Check("invalid-setting",
+					AiMutation.ApplyValidated(request, 3) == MutationResult.Invalid);
+				request.Setting = (int)HostileSetting.Cunning;
+				Check("second-apply",
+					AiMutation.ApplyValidated(request, 4) == MutationResult.Applied);
+				// Sender 3's undo is now stale: sender 4 changed
+				// state after it.
+				Check("stale-undo",
+					AiMutation.UndoValidated(3) == MutationResult.StaleRevision);
+				Check("undo-current",
+					AiMutation.UndoValidated(4) == MutationResult.Applied &&
+					AiPolicy.Session.ForType(slime) == HostileSetting.Vanilla);
+				AiSettingsSystem.ClearSession();
+				Check("cleared",
+					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("MUTATIONFIXTURE EXCEPTION: " + e);
+			}
+			Log($"MUTATIONFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
