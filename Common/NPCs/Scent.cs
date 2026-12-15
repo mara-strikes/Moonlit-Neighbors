@@ -82,6 +82,15 @@ namespace MoonlitNeighbors.Common.NPCs
 		// 16 tiles per cell. Coarse on purpose: smell does not
 		// have pixel precision and neither do we.
 		public const float CellPixels = 256f;
+		// Hard cap on live cells. Saturation behaviour (#83): at
+		// the cap, a deposit still refreshes every cell of its
+		// splat that already exists; cells that would be new are
+		// dropped, that deposit only. The grid is never cleared
+		// wholesale, and no maintenance runs in the deposit path:
+		// the periodic Prune (ScentSystem, every 600 ticks) is
+		// the one bounded pass that frees decayed cells, after
+		// which new cells are accepted again. Worst case at
+		// saturation is a dropped trail segment, never lost towns.
 		private const int CellCap = 8192;
 		private const float CellValueCap = 8f;
 
@@ -157,10 +166,13 @@ namespace MoonlitNeighbors.Common.NPCs
 				long key = Key(cx + dx, cy + dy);
 				if (!Grid.TryGetValue(key, out Cell cell))
 				{
+					// Saturated: drop this new cell only and
+					// keep going. Returning here would skip
+					// refreshing the splat's later cells, and
+					// which cells lost their update would
+					// depend on splat order (#83).
 					if (Grid.Count >= CellCap)
-						Prune(now, aggressive: true);
-					if (Grid.Count >= CellCap)
-						return; // grid full of fresh scent; drop it
+						continue;
 					cell = new Cell { Tick = now };
 				}
 				Decay(ref cell, now);
@@ -308,11 +320,12 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 			for (int i = 0; i < PruneScratch.Count; i++)
 				Grid.Remove(PruneScratch[i]);
-			// Still full of fresh scent after an aggressive
-			// prune: the world is saturated, start clean rather
-			// than grow without bound. Rare and harmless.
-			if (aggressive && Grid.Count >= CellCap)
-				Grid.Clear();
+			// Still at the cap after pruning: the world is
+			// saturated with fresh scent. Stay full (#83): new
+			// cells are dropped by Deposit until a later prune
+			// frees decayed ones. Never clear the whole grid;
+			// that erased every trail in the world, towns
+			// included, for one deposit.
 		}
 	}
 
@@ -406,10 +419,20 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			int now = (int)Main.GameUpdateCount;
-			// 30-tick think, phase offset from affinities (15-tick,
-			// *7) so the two ambient layers do not stack frames.
+			// Probe scope is inside the think gate (#69): timing
+			// every PostAI call would bury the think cost in the
+			// 29 gated-out calls per cycle, same trap as timing
+			// RaidSystem's gated-out ticks.
 			if ((now + npc.whoAmI * 11) % 30 != 0)
 				return;
+			using (PerfProbe.Start(PerfProbe.Path.ScentThink))
+				Think(npc, now);
+		}
+
+		private void Think(NPC npc, int now)
+		{
+			// 30-tick think, phase offset from affinities (15-tick,
+			// *7) so the two ambient layers do not stack frames.
 			if (!Enabled || !npc.active || npc.life <= 0)
 				return;
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
@@ -510,11 +533,29 @@ namespace MoonlitNeighbors.Common.NPCs
 		private int timer;
 		private readonly bool[] playerWasDead = new bool[Main.maxPlayers];
 
-		public override void ClearWorld() => Scent.Clear();
-		public override void OnWorldLoad() => Scent.Clear();
-		public override void OnWorldUnload() => Scent.Clear();
+		// World change resets all of this system's state, not
+		// just the grid (#83): a stale timer shifts every
+		// deposit phase in the new world, and a stale
+		// playerWasDead suppresses (or fakes) the death deposit
+		// for a player who died in the previous world.
+		private void ResetWorldState()
+		{
+			Scent.Clear();
+			timer = 0;
+			Array.Clear(playerWasDead, 0, playerWasDead.Length);
+		}
+
+		public override void ClearWorld() => ResetWorldState();
+		public override void OnWorldLoad() => ResetWorldState();
+		public override void OnWorldUnload() => ResetWorldState();
 
 		public override void PostUpdateWorld()
+		{
+			using (PerfProbe.Start(PerfProbe.Path.ScentSystem))
+				PostUpdateWorldInner();
+		}
+
+		private void PostUpdateWorldInner()
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
