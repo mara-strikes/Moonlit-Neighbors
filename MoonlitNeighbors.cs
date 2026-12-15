@@ -12,6 +12,8 @@ namespace MoonlitNeighbors
 
 		public override void HandlePacket(BinaryReader reader, int whoAmI)
 		{
+			if (reader == null)
+				return;
 			byte packetId = reader.ReadByte();
 			switch (packetId)
 			{
@@ -26,6 +28,14 @@ namespace MoonlitNeighbors
 					break;
 				case HollowHoursSystem.SyncPacketId:
 					HollowHoursSystem.HandleSyncPacket(reader, whoAmI);
+					break;
+				default:
+					// Unknown id: a mismatched or foreign packet.
+					// Log it instead of silently swallowing it, so
+					// version skew between clients shows up in logs.
+					Logger.Warn("Unknown packet id " + packetId
+						+ " received from player " + whoAmI
+						+ "; packet ignored.");
 					break;
 			}
 		}
