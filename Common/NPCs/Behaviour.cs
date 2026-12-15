@@ -111,6 +111,42 @@ namespace MoonlitNeighbors.Common.NPCs
 		private static readonly HashSet<int> SkirmishBooked =
 			new HashSet<int>();
 		private static readonly List<int> LeaderTypes = new List<int>();
+		// Far-pressure scratch (#71), reused like the skirmish
+		// scratch above: candidate storage is cleared between
+		// players and rounds, claim flags are a world-scoped
+		// bool array cleared per round, and active boss indices
+		// are precollected once per round instead of a full NPC
+		// scan per player. References drop in OnWorldUnload.
+		private static readonly List<NPC> FarCandidates =
+			new List<NPC>(MaxCandidates);
+		private static readonly List<int> FarBossIndices =
+			new List<int>(16);
+		private static bool[] FarClaimed = new bool[0];
+		// First player slot scanned next round. Advances only
+		// when a round saturates the shared cap, to the slot
+		// after the player who filled it: under contention the
+		// cap rotates instead of repeatedly excluding the
+		// highest slots (#71).
+		private static int farStartSlot;
+		// Own-cost counters for FarApartPressure (#71; the #69
+		// baseline instrumentation has not landed, so these are
+		// the measured-thread counters the rig exercise reads).
+		// Plain longs, incremented only inside the far scan:
+		// no allocation, and nothing reads them per tick.
+		public static long FarRounds { get; private set; }
+		public static long FarNpcSlotsScanned { get; private set; }
+		public static long FarBossSlotsScanned { get; private set; }
+		public static long FarSteersAccepted { get; private set; }
+		public static long FarSteersDenied { get; private set; }
+
+		public static void ResetFarCounters()
+		{
+			FarRounds = 0;
+			FarNpcSlotsScanned = 0;
+			FarBossSlotsScanned = 0;
+			FarSteersAccepted = 0;
+			FarSteersDenied = 0;
+		}
 		// Phase-offset starts (#50): zero-initialised timers
 		// with intervals 15/30/60/90 all fired on the same
 		// tick every 90, stacking every scan into one frame.
@@ -159,6 +195,11 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			Leaders.Clear();
 			LeaderTypes.Clear();
+			FarCandidates.Clear();
+			FarBossIndices.Clear();
+			if (FarClaimed.Length > 0)
+				Array.Clear(FarClaimed, 0, FarClaimed.Length);
+			farStartSlot = 0;
 		}
 
 		private static void RefreshLeaders()
@@ -303,15 +344,51 @@ namespace MoonlitNeighbors.Common.NPCs
 
 			Vector2 anchor = RaidSystem.TownAnchor();
 			ThreatLedger ledger = ThreatLedger.Instance;
+			FarRounds++;
 			// One enemy, one far-pressure assignment per round, and
 			// a total cap across players so a full server does not
-			// turn this into a second raid.
-			var claimed = new HashSet<int>();
-			int totalSteered = 0;
-
-			for (int i = 0; i < Main.maxPlayers &&
-				totalSteered < MaxFarPressureTotal; i++)
+			// turn this into a second raid. Scratch is reused
+			// (#71): claim flags instead of a per-round HashSet,
+			// candidate storage cleared between players instead
+			// of a per-player List.
+			if (FarClaimed.Length < Main.maxNPCs)
+				FarClaimed = new bool[Main.maxNPCs];
+			Array.Clear(FarClaimed, 0, Main.maxNPCs);
+			var claimed = FarClaimed;
+			// Boss indices precollected once per round (#71):
+			// BossThreatens used to rescan every NPC slot for
+			// every eligible player, so the boss question cost
+			// players x NPCs slot checks per round. The threat
+			// test itself (targeting this player, or within
+			// 2000px) is unchanged, it just reads the short list.
+			FarBossIndices.Clear();
+			for (int n = 0; n < Main.maxNPCs; n++)
 			{
+				FarBossSlotsScanned++;
+				NPC npc = Main.npc[n];
+				if (npc == null || !npc.active || !npc.boss || npc.friendly)
+					continue;
+				FarBossIndices.Add(n);
+			}
+			int totalSteered = 0;
+			// Rotated scan order (#71): start at farStartSlot and
+			// wrap. When the shared cap fills, the next round
+			// starts at the slot after the player who filled it,
+			// so contention rotates the cap across the server
+			// instead of the lowest slots winning every round.
+			int startSlot = farStartSlot;
+			bool saturated = false;
+			int nextStartSlot = startSlot;
+
+			for (int offset = 0; offset < Main.maxPlayers; offset++)
+			{
+				if (totalSteered >= MaxFarPressureTotal)
+				{
+					saturated = true;
+					nextStartSlot = (startSlot + offset) % Main.maxPlayers;
+					break;
+				}
+				int i = (startSlot + offset) % Main.maxPlayers;
 				Player p = Main.player[i];
 				if (p == null || !p.active || p.dead)
 					continue;
@@ -332,21 +409,26 @@ namespace MoonlitNeighbors.Common.NPCs
 				// old behaviour) stacked steered enemies on top of
 				// an already-busy fight.
 				int nearbyClose = 0;
-				var candidates = new List<NPC>();
+				FarCandidates.Clear();
+				var candidates = FarCandidates;
 				for (int n = 0; n < Main.maxNPCs; n++)
 				{
+					FarNpcSlotsScanned++;
 					NPC npc = Main.npc[n];
 					if (!Usable(npc))
 						continue;
-					float dist = Vector2.Distance(npc.Center, p.Center);
-					if (dist > 1700f)
+					// Squared, as in NearestPlayerDistanceSquared:
+					// both gates are radii, the sqrt per slot was
+					// never needed. Thresholds unchanged.
+					float distSq = Vector2.DistanceSquared(npc.Center, p.Center);
+					if (distSq > 1700f * 1700f)
 						continue;
-					if (dist < 500f)
+					if (distSq < 500f * 500f)
 					{
 						nearbyClose++; // already on them, vanilla handles it
 						continue;
 					}
-					if (claimed.Contains(npc.whoAmI) ||
+					if (claimed[npc.whoAmI] ||
 						npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
 						continue; // already assigned/steered this round
 					EnemyTraits traits = TraitClassifier.Classify(npc);
@@ -405,21 +487,39 @@ namespace MoonlitNeighbors.Common.NPCs
 					if (!SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
 						p.Center, w, 55, 0f, SteerPriority.Ambient,
 						SteerOwner.FarPressure))
+					{
+						FarSteersDenied++;
 						continue;
-					claimed.Add(npc.whoAmI);
+					}
+					FarSteersAccepted++;
+					claimed[npc.whoAmI] = true;
 					budget--;
 					totalSteered++;
 				}
+				// Drop this player's candidate references before
+				// the next player's scan reuses the storage.
+				FarCandidates.Clear();
+				if (totalSteered >= MaxFarPressureTotal)
+				{
+					saturated = true;
+					nextStartSlot = (i + 1) % Main.maxPlayers;
+					break;
+				}
 			}
+			if (saturated)
+				farStartSlot = nextStartSlot;
+			FarBossIndices.Clear();
 		}
 
 		// A boss exempts only the player it threatens: targeting
-		// them, or close enough that it is their fight.
+		// them, or close enough that it is their fight. Reads the
+		// per-round precollected boss indices (#71); slots are
+		// revalidated because a boss can die mid-round.
 		private static bool BossThreatens(int playerIndex, Vector2 center)
 		{
-			for (int i = 0; i < Main.maxNPCs; i++)
+			for (int k = 0; k < FarBossIndices.Count; k++)
 			{
-				NPC npc = Main.npc[i];
+				NPC npc = Main.npc[FarBossIndices[k]];
 				if (npc == null || !npc.active || !npc.boss || npc.friendly)
 					continue;
 				if (npc.target == playerIndex ||
