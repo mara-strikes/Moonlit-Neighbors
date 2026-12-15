@@ -23,6 +23,8 @@ namespace MoonlitNeighbors.Common.Debug
 		private static string Layout =>
 			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "shoebox";
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
+		private static bool ScentMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_SCENT") == "1";
 		private static bool TdMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_TD") == "1";
 		private static bool EconMode =>
@@ -37,6 +39,10 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
+		private static bool FarMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
+		private static bool RetreatMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -512,6 +518,158 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 		}
 
+		// Perf step (#69): Step() plus the two ambient systems the
+		// old perf workload never drove (ScentSystem and
+		// BehaviourSystem.PostUpdateWorld), so the baseline covers
+		// the hot paths it claims to cover. Other harness modes
+		// keep the original Step() untouched.
+		private static void PerfStep(int ticks)
+		{
+			var director = ModContent.GetInstance<DirectorSystem>();
+			var raid = ModContent.GetInstance<RaidSystem>();
+			var forecast = ModContent.GetInstance<ForecastSystem>();
+			var threat = ModContent.GetInstance<ThreatCache>();
+			var scent = ModContent.GetInstance<ScentSystem>();
+			var behaviour = ModContent.GetInstance<BehaviourSystem>();
+			for (int t = 0; t < ticks; t++)
+			{
+				Main.time += 1;
+				if (Main.dayTime && Main.time >= 54000) { Main.dayTime = false; Main.time = 0; }
+				else if (!Main.dayTime && Main.time >= 32400) { Main.dayTime = true; Main.time = 0; }
+				director.PostUpdateWorld();
+				ThreatLedger.Instance.PostUpdateWorld();
+				forecast.PostUpdateWorld();
+				raid.PostUpdateWorld();
+				scent.PostUpdateWorld();
+				behaviour.PostUpdateWorld();
+				ModContent.GetInstance<DefenceSystem>().PostUpdateWorld();
+				threat.PostUpdateNPCs();
+				for (int i = 0; i < Main.maxNPCs; i++)
+				{
+					NPC n = Main.npc[i];
+					if (n.active)
+					{
+						try { n.UpdateNPC(i); } catch (Exception e) { Log($"npc update exception type={n.type}: {e.Message}"); n.active = false; }
+					}
+				}
+			}
+		}
+
+		private static void ClearHostiles()
+		{
+			for (int i = 0; i < Main.maxNPCs; i++)
+				if (Main.npc[i].active && !Main.npc[i].townNPC)
+					Main.npc[i].active = false;
+		}
+
+		private static void SpawnPerfZombies(Vector2 anchor, int count)
+		{
+			int ax = (int)(anchor.X / 16f), ay = (int)(anchor.Y / 16f);
+			for (int k = 0; k < count; k++)
+			{
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest"), ax * 16 + (k % 30 - 15) * 32, ay * 16 - 64, NPCID.Zombie);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].despawnEncouraged = false;
+					Main.npc[i].timeLeft = 60 * 60 * 10;
+					SteerGlobalNPC.SetSteer(Main.npc[i], SteerMode.BiasToward, anchor, 0.3f, 100000);
+				}
+			}
+		}
+
+		// Drive the scent grid to just under its 8,192-cell cap
+		// (#69/#83): one deposit per cell over a wide field around
+		// the anchor, stopping at 8,050 cells. The grid is
+		// coordinate-only, so the field does not need to be inside
+		// the world. Stopping short matters: a deposit that finds
+		// the grid still full after an aggressive prune clears
+		// the whole grid (the #83 behaviour), so an overshooting
+		// fill would measure an empty grid, not a saturated one.
+		private static void FillScentGrid(Vector2 anchor)
+		{
+			for (int dx = -70; dx < 70 && Scent.CellCount < 8050; dx++)
+				for (int dy = -30; dy < 30 && Scent.CellCount < 8050; dy++)
+					Scent.Deposit(
+						anchor + new Vector2(
+							dx * Scent.CellPixels + 128f,
+							dy * Scent.CellPixels + 128f),
+						ScentKind.Death, 4f);
+			Log($"perfbase scentfill cells={Scent.CellCount}");
+		}
+
+		// Far-pressure setup (#69): the dummy player moved 4,200px
+		// east of town (past the 2,500px town radius), ringed by
+		// non-dumb steerable hostiles 700-1,500px out, inside
+		// BehaviourSystem.FarApartPressure's candidate band. The
+		// dummy is player[0] on purpose: slots 1+ are bare Player
+		// objects whose mod-player arrays were never built, and
+		// FarApartPressure's GetModPlayer call throws on them.
+		private static void SetupFarPressure(Vector2 anchor)
+		{
+			Main.dayTime = true;
+			Main.time = 20000;
+			Vector2 far = anchor + new Vector2(4200f, 0f);
+			Main.player[0].position = far;
+			for (int k = 0; k < 80; k++)
+			{
+				double ang = k * (Math.PI * 2.0 / 80.0);
+				float r = 700f + (k % 5) * 200f;
+				Vector2 pos = far + new Vector2(
+					(float)Math.Cos(ang) * r, (float)Math.Sin(ang) * r * 0.5f);
+				int type = k % 2 == 0 ? NPCID.DemonEye : NPCID.SkeletonArcher;
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest"),
+					(int)pos.X, (int)pos.Y, type);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].despawnEncouraged = false;
+					Main.npc[i].timeLeft = 60 * 60 * 10;
+					Main.npc[i].target = 0;
+				}
+			}
+		}
+
+		private static void RunPerfVariant(string name, Vector2 anchor,
+			Action setup, Action beforeRun = null)
+		{
+			ClearHostiles();
+			Main.player[0].position = anchor;
+			Scent.Clear();
+			setup();
+			PerfProbe.Enabled = false;
+			PerfStep(120); // warmup, unmeasured
+			for (int run = 1; run <= 2; run++)
+			{
+				beforeRun?.Invoke();
+				PerfProbe.Reset();
+				PerfProbe.Enabled = true;
+				var sw = System.Diagnostics.Stopwatch.StartNew();
+				PerfStep(600);
+				sw.Stop();
+				PerfProbe.Enabled = false;
+				Log($"perfbase variant={name} run={run} ticks=600 totalMs={sw.ElapsedMilliseconds} msPerTick={sw.ElapsedMilliseconds / 600.0:F3} scentCells={Scent.CellCount} frameEma={PerfSystem.FrameMsEma:F2} degraded={PerfSystem.Degraded}");
+				foreach (string line in PerfProbe.Report().Split('\n'))
+					if (line.Length > 0)
+						Log($"{line} variant={name} run={run}");
+			}
+		}
+
+		// Baseline measurement (#69): per-path p50/p95/p99 +
+		// allocation deltas for the named hot paths, per workload
+		// variant. Variants: the pre-existing 150-zombie workload
+		// (now driving scent + behaviour too), a saturated scent
+		// grid at the 8,192 cap, and far-apart-player pressure.
+		private static void RunPerf(Vector2 anchor)
+		{
+			RunPerfVariant("existing", anchor,
+				() => SpawnPerfZombies(anchor, 150));
+			RunPerfVariant("saturated-scent", anchor,
+				() => { SpawnPerfZombies(anchor, 150); FillScentGrid(anchor); },
+				() => FillScentGrid(anchor));
+			RunPerfVariant("far-pressure", anchor,
+				() => SetupFarPressure(anchor));
+			Log("HARNESS DONE");
+		}
+
 		private static int RaidCount(out int leaders, out string sample, Vector2 anchor)
 		{
 			leaders = 0; sample = "";
@@ -710,6 +868,89 @@ namespace MoonlitNeighbors.Common.Debug
 					}
 				}
 			}
+		}
+
+		// Scent saturation scenario (#83). Own counters: the #69
+		// instrumentation has not landed, so per-deposit timing is
+		// measured here with a Stopwatch and preallocated arrays.
+		// Fill the grid to just under the 8,192 cap with fresh
+		// cells (910 non-overlapping splats = 8,190 cells), mark a
+		// town cell, then burst 100 distant deposits at saturation
+		// and check: town survives, existing cells still refresh
+		// (including a centre whose earlier splat cells are new),
+		// deposit cost stays bounded, decay returns capacity, and
+		// a world load resets ScentSystem timer + playerWasDead.
+		private static void RunScent()
+		{
+			static Vector2 CellPos(int cx, int cy) =>
+				new Vector2(cx * 256f + 128f, cy * 256f + 128f);
+
+			// Normal (non-saturated) behaviour sanity.
+			Scent.Clear();
+			Scent.Deposit(CellPos(0, 0), ScentKind.Death, 1f);
+			float sanityCentre = Scent.Sample(CellPos(0, 0)).Death;
+			float sanityOrtho = Scent.Sample(CellPos(1, 0)).Death;
+			Log($"scent sanity centre={sanityCentre:F3} ortho={sanityOrtho:F3} cells={Scent.CellCount}");
+
+			// Fill: centres 3 cells apart, splats tile contiguously
+			// without overlapping, 9 new cells per deposit.
+			Scent.Clear();
+			for (int k = 0; k < 910; k++)
+				Scent.Deposit(CellPos(1 + 3 * (k % 46), 1 + 3 * (k / 46)),
+					ScentKind.Death, 1f);
+			int fillCount = Scent.CellCount;
+			Log($"scent fill cells={fillCount}");
+
+			// Marked town cell on an existing centre.
+			Vector2 townPos = CellPos(1, 1);
+			Scent.Deposit(townPos, ScentKind.Town, 2f);
+			float townBefore = Scent.Sample(townPos).Town;
+			Log($"scent town marked town={townBefore:F3} cells={Scent.CellCount}");
+
+			// Burst 100 distant deposits, timing each one.
+			long[] burstNs = new long[100];
+			var sw = new System.Diagnostics.Stopwatch();
+			for (int b = 0; b < 100; b++)
+			{
+				sw.Restart();
+				Scent.Deposit(CellPos(2000 + 3 * b, 2000),
+					ScentKind.Danger, 1f);
+				sw.Stop();
+				burstNs[b] = sw.ElapsedTicks;
+			}
+			Array.Sort(burstNs);
+			double tickUs = 1_000_000.0 / System.Diagnostics.Stopwatch.Frequency;
+			Log($"scent burst cells={Scent.CellCount} townAfter={Scent.Sample(townPos).Town:F3} " +
+				$"depositUs p50={burstNs[50] * tickUs:F1} p99={burstNs[98] * tickUs:F1} max={burstNs[99] * tickUs:F1}");
+
+			// Refresh at saturation: centre on the filled block's
+			// -x edge, so new splat cells (dx=-1) are visited
+			// before the existing centre.
+			Vector2 edgePos = CellPos(0, 30);
+			float edgeBefore = Scent.Sample(edgePos).Death;
+			Scent.Deposit(edgePos, ScentKind.Death, 1f);
+			float edgeAfter = Scent.Sample(edgePos).Death;
+			Log($"scent refresh edgeBefore={edgeBefore:F3} edgeAfter={edgeAfter:F3} cells={Scent.CellCount}");
+
+			// Expired capacity returns via the periodic prune.
+			Scent.Prune(1_000_000_000);
+			Log($"scent pruneFuture cells={Scent.CellCount}");
+
+			// World-load reset of ScentSystem state (reflection:
+			// timer and playerWasDead are private by design).
+			var sys = ModContent.GetInstance<ScentSystem>();
+			const System.Reflection.BindingFlags priv =
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Instance;
+			var timerField = typeof(ScentSystem).GetField("timer", priv);
+			var deadField = typeof(ScentSystem).GetField("playerWasDead", priv);
+			timerField.SetValue(sys, 777);
+			((bool[])deadField.GetValue(sys))[0] = true;
+			Scent.Deposit(CellPos(5, 5), ScentKind.Death, 1f);
+			sys.OnWorldLoad();
+			bool wasDeadAfter = ((bool[])deadField.GetValue(sys))[0];
+			Log($"scent worldReset timer={(int)timerField.GetValue(sys)} wasDead={wasDeadAfter} cells={Scent.CellCount}");
+			Log("HARNESS DONE");
 		}
 
 		private static void RunEcon(Vector2 anchor)
@@ -1183,9 +1424,469 @@ namespace MoonlitNeighbors.Common.Debug
 				Log($"earned DONE era={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} boss1={NPC.downedBoss1} plantera={NPC.downedPlantBoss} exceptions={earnedExceptions}\nHARNESS DONE");
 		}
 
+		// #71 far-pressure exercise helpers. FarApartPressure is
+		// invoked via reflection so this same harness runs against
+		// the pre-fix build for the before numbers: the fix must
+		// not be load-bearing for its own baseline.
+		private static System.Reflection.MethodInfo FarMethod()
+		{
+			return typeof(BehaviourSystem).GetMethod("FarApartPressure",
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Static);
+		}
+
+		private static long FarCounter(string name)
+		{
+			var prop = typeof(BehaviourSystem).GetProperty(name,
+				System.Reflection.BindingFlags.Public |
+				System.Reflection.BindingFlags.Static);
+			return prop == null ? -1 : (long)prop.GetValue(null);
+		}
+
+		private static void FarClearSteers(int[,] cand)
+		{
+			for (int pi = 0; pi < cand.GetLength(0); pi++)
+				for (int k = 0; k < cand.GetLength(1); k++)
+				{
+					int idx = cand[pi, k];
+					if (idx < 0 || idx >= Main.maxNPCs)
+						continue;
+					NPC n = Main.npc[idx];
+					if (n != null && n.active)
+					{
+						SteerGlobalNPC.ClearSteer(n, SteerOwner.FarPressure);
+						SteerGlobalNPC.ClearSteer(n, SteerOwner.Behaviour);
+					}
+				}
+		}
+
+		// Alternate a small offset on players and candidates each
+		// round so idle/farm detection (which the natural server
+		// tick may or may not be advancing while this thread runs)
+		// never trips mid-exercise. Relative geometry is unchanged.
+		private static void FarJiggle(int[,] cand, int round)
+		{
+			float dx = round % 2 == 0 ? 8f : -8f;
+			for (int pi = 0; pi < cand.GetLength(0); pi++)
+			{
+				Player p = Main.player[pi];
+				if (p != null && p.active)
+					p.position.X += dx;
+				for (int k = 0; k < cand.GetLength(1); k++)
+				{
+					int idx = cand[pi, k];
+					if (idx >= 0 && idx < Main.maxNPCs &&
+						Main.npc[idx] != null && Main.npc[idx].active)
+						Main.npc[idx].position.X += dx;
+				}
+			}
+		}
+
+		// One far-pressure round. Returns per-player accepted
+		// FarPressure steers; distinctSteered counts distinct NPC
+		// indices steered, so a double claim shows up as
+		// total > distinct. Steers are cleared afterwards, standing
+		// in for the 55-tick expiry between real 60-tick rounds.
+		private static int[] FarRound(System.Reflection.MethodInfo far,
+			int[,] cand, int round, out int total, out int distinct)
+		{
+			FarJiggle(cand, round);
+			try { far.Invoke(null, null); }
+			catch (System.Reflection.TargetInvocationException e)
+			{
+				Log($"far invoke EXCEPTION round={round}: {e.InnerException}");
+			}
+			int players = cand.GetLength(0);
+			var counts = new int[players];
+			var seen = new System.Collections.Generic.HashSet<int>();
+			total = 0;
+			for (int pi = 0; pi < players; pi++)
+				for (int k = 0; k < cand.GetLength(1); k++)
+				{
+					int idx = cand[pi, k];
+					if (idx < 0 || idx >= Main.maxNPCs)
+						continue;
+					NPC n = Main.npc[idx];
+					if (n == null || !n.active)
+						continue;
+					var steer = n.GetGlobalNPC<SteerGlobalNPC>();
+					if (steer.IsSteering && steer.Owner == SteerOwner.FarPressure)
+					{
+						counts[pi]++;
+						total++;
+						seen.Add(idx);
+					}
+				}
+			distinct = seen.Count;
+			FarClearSteers(cand);
+			return counts;
+		}
+
+		// Dummy slots never joined, so tModLoader never ran its
+		// per-slot ModPlayer setup for them and GetModPlayer
+		// throws IndexOutOfRange (Player.TML.cs). Real joined
+		// players always have this done; do it for the dummies
+		// via the same internal entry the join path uses.
+		private static void FarEnsureModPlayer(Player p)
+		{
+			try { p.GetModPlayer<MoonlitNeighborsPlayer>(); return; }
+			catch { }
+			var setup = typeof(PlayerLoader).GetMethod("SetupPlayer",
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Static);
+			if (setup != null)
+				setup.Invoke(null, new object[] { p });
+		}
+
+		private static string FarCounts(int[] counts)
+		{
+			string s = "";
+			for (int i = 0; i < counts.Length; i++)
+				s += (i > 0 ? "," : "") + counts[i];
+			return s;
+		}
+
+		// #71: 8 distant eligible players, disjoint candidate
+		// groups of 4, shared cap 8 and per-player cap 2, so every
+		// round is saturated and rotation decides who is served.
+		// Then: denied steers, a disconnect, and a boss on one
+		// player. Ends with an allocation / per-round cost loop
+		// over the same workload (own counters, #69 not landed).
+		private static void RunFar()
+		{
+			for (int i = 0; i < Main.maxNPCs; i++)
+				if (Main.npc[i].active && Main.npc[i].townNPC)
+					Main.npc[i].active = false;
+			var (ax, ay) = BuildLayout();
+			Main.hardMode = true;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			config.Level = MoonlitNeighborsLevel.FullMoon;
+			config.ProbesEnabled = true;
+			config.ForecastEnabled = true;
+			config.MutualDarknessEnabled = false;
+			Main.dayTime = false;
+			Main.time = 1000;
+			Main.bloodMoon = false;
+			Main.eclipse = false;
+			Main.invasionType = 0;
+			Main.pumpkinMoon = false;
+			Main.snowMoon = false;
+
+			int[] townTypes = { NPCID.Guide, NPCID.Merchant, NPCID.Nurse };
+			for (int k = 0; k < townTypes.Length; k++)
+			{
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest-far"),
+					ax * 16 + (k - 1) * 32, ay * 16, townTypes[k]);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].homeless = false;
+					Main.npc[i].homeTileX = ax + (k - 1) * 2;
+					Main.npc[i].homeTileY = ay;
+					Main.npc[i].position = new Vector2(
+						(ax + (k - 1) * 2) * 16f, ay * 16f);
+				}
+			}
+			TownAnchor.Refresh();
+			Vector2 town = RaidSystem.TownAnchor();
+			Log($"far setup townAnchor={town} housed={TownAnchor.HousedNpcCount}");
+
+			const int Players = 8;
+			const int PerGroup = 4;
+			var cand = new int[Players, PerGroup];
+			int spawned = 0;
+			for (int pi = 0; pi < Players; pi++)
+			{
+				Player p = Main.player[pi];
+				p.active = true;
+				FarEnsureModPlayer(p);
+				p.name = "far" + pi;
+				p.position = town + new Vector2(3000f + pi * 3520f, 0f);
+				p.statLife = p.statLifeMax = 1000;
+				p.immune = true;
+				p.immuneTime = 100000;
+				for (int k = 0; k < PerGroup; k++)
+				{
+					int idx = NPC.NewNPC(new EntitySource_Misc("hystest-far"),
+						(int)(p.Center.X + 800f + k * 80f), (int)p.Center.Y,
+						NPCID.Zombie);
+					cand[pi, k] = idx;
+					if (idx >= 0 && idx < Main.maxNPCs)
+					{
+						spawned++;
+						NPC n = Main.npc[idx];
+						n.target = pi;
+						n.despawnEncouraged = false;
+						n.timeLeft = 60 * 60 * 10;
+					}
+				}
+			}
+			int sample = cand[0, 0];
+			EnemyTraits st = sample >= 0
+				? TraitClassifier.Classify(Main.npc[sample])
+				: default;
+			Log($"far setup players={Players} candidates={spawned} sampleHandling={st.Handling} sampleTier={(sample >= 0 ? Behaviour.TierFor(Main.npc[sample], st).ToString() : "?")}");
+
+			var far = FarMethod();
+			if (far == null)
+			{
+				Log("far RESULT pass=False reason=FarApartPressure-not-found");
+				Log("HARNESS DONE");
+				return;
+			}
+
+			bool ok = true;
+			// Fairness: 4 saturated rounds. Everyone must be served
+			// within any 2 consecutive rounds, nobody over the
+			// per-player cap, total never over the shared cap, and
+			// no NPC claimed twice in a round.
+			var servedTotal = new int[Players];
+			for (int r = 0; r < 4; r++)
+			{
+				int[] counts = FarRound(far, cand, r, out int total, out int distinct);
+				for (int pi = 0; pi < Players; pi++)
+					servedTotal[pi] += counts[pi];
+				bool roundOk = total == 8 && distinct == total;
+				for (int pi = 0; pi < Players; pi++)
+					if (counts[pi] > 2)
+						roundOk = false;
+				if (r % 2 == 1)
+					for (int pi = 0; pi < Players; pi++)
+						if (servedTotal[pi] == 0)
+							roundOk = false;
+				ok &= roundOk;
+				Log($"far round={r} counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+			}
+			Log($"far fairness servedTotal=[{FarCounts(servedTotal)}]");
+
+			// Denied steers: player 0's first two candidates are
+			// already under a Critical Behaviour steer. A rival
+			// Ambient FarPressure order on one of them must be
+			// refused outright, and the round must neither claim
+			// nor count them: player 0 is served by its remaining
+			// candidates only.
+			for (int k = 0; k < 2; k++)
+			{
+				NPC n = Main.npc[cand[0, k]];
+				bool pre = SteerGlobalNPC.SetSteer(n, SteerMode.BiasAway,
+					n.Center + new Vector2(100f, 0f), 0.3f, 100000, 0f,
+					SteerPriority.Critical, SteerOwner.Behaviour);
+				Log($"far denied preSteer k={k} accepted={pre}");
+			}
+			NPC deniedNpc = Main.npc[cand[0, 0]];
+			bool denied = !SteerGlobalNPC.SetSteer(deniedNpc,
+				SteerMode.BiasToward, Main.player[0].Center, 0.22f, 55, 0f,
+				SteerPriority.Ambient, SteerOwner.FarPressure);
+			Log($"far denied rivalOrderRefused={denied}");
+			ok &= denied;
+			{
+				int[] counts = FarRound(far, cand, 4, out int total, out int distinct);
+				// counts only ever count FarPressure-owned steers,
+				// so counts[0] == 2 with two of player 0's four
+				// candidates pre-steered proves the pair was
+				// neither claimed nor counted: the only candidates
+				// left to serve player 0 are the other two.
+				bool roundOk = counts[0] == 2 && total <= 8 && distinct == total;
+				ok &= roundOk;
+				Log($"far denied round counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+				FarClearSteers(cand);
+			}
+
+			// Disconnect: player 2 leaves. No steers for them, the
+			// round still saturates from the remaining players.
+			Main.player[2].active = false;
+			{
+				int[] counts = FarRound(far, cand, 5, out int total, out int distinct);
+				bool roundOk = counts[2] == 0 && total == 8 && distinct == total;
+				ok &= roundOk;
+				Log($"far disconnect round counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+			}
+			Main.player[2].active = true;
+
+			// Boss: an Eye targeting player 5 exempts only player 5.
+			int bossIdx = NPC.NewNPC(new EntitySource_Misc("hystest-far"),
+				(int)(Main.player[5].Center.X + 100f),
+				(int)Main.player[5].Center.Y, NPCID.EyeofCthulhu);
+			if (bossIdx >= 0 && bossIdx < Main.maxNPCs)
+			{
+				Main.npc[bossIdx].target = 5;
+				Main.npc[bossIdx].despawnEncouraged = false;
+				Main.npc[bossIdx].timeLeft = 60 * 60 * 10;
+			}
+			Log($"far boss spawned idx={bossIdx} bossFlag={(bossIdx >= 0 ? Main.npc[bossIdx].boss.ToString() : "?")}");
+			for (int br = 0; br < 2; br++)
+			{
+				int[] counts = FarRound(far, cand, 6 + br, out int total, out int distinct);
+				// Second round must wrap past the exempt player 5
+				// and still serve player 0: the boss exempts one
+				// player, it does not stall the scan.
+				bool roundOk = counts[5] == 0 && total == 8 && distinct == total &&
+					(br == 0 || counts[0] == 2);
+				ok &= roundOk;
+				Log($"far boss round={br} counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+			}
+			if (bossIdx >= 0 && bossIdx < Main.maxNPCs)
+				Main.npc[bossIdx].active = false;
+
+			// Cost loop over the same saturated workload: per-round
+			// wall time and managed allocations on this thread,
+			// invoke only (counting and clearing stay outside).
+			const int PerfRounds = 200;
+			var perRoundTicks = new long[PerfRounds];
+			long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+			long roundsBefore = FarCounter("FarRounds");
+			long npcScansBefore = FarCounter("FarNpcSlotsScanned");
+			long bossScansBefore = FarCounter("FarBossSlotsScanned");
+			var sw = new System.Diagnostics.Stopwatch();
+			for (int r = 0; r < PerfRounds; r++)
+			{
+				FarJiggle(cand, r);
+				sw.Restart();
+				far.Invoke(null, null);
+				sw.Stop();
+				perRoundTicks[r] = sw.ElapsedTicks;
+				FarClearSteers(cand);
+			}
+			long allocBytes = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+			Array.Sort(perRoundTicks);
+			double TickToUs = 1000000.0 / System.Diagnostics.Stopwatch.Frequency;
+			long p50 = perRoundTicks[PerfRounds / 2];
+			long p99 = perRoundTicks[(int)(PerfRounds * 0.99)];
+			long max = perRoundTicks[PerfRounds - 1];
+			Log($"farperf rounds={PerfRounds} allocBytes={allocBytes} allocPerRound={allocBytes / (double)PerfRounds:F1} p50us={p50 * TickToUs:F1} p99us={p99 * TickToUs:F1} maxus={max * TickToUs:F1} farRoundsDelta={(roundsBefore < 0 ? -1 : FarCounter("FarRounds") - roundsBefore)} npcScansDelta={(npcScansBefore < 0 ? -1 : FarCounter("FarNpcSlotsScanned") - npcScansBefore)} bossScansDelta={(bossScansBefore < 0 ? -1 : FarCounter("FarBossSlotsScanned") - bossScansBefore)} maxNPCs={Main.maxNPCs} maxPlayers={Main.maxPlayers}");
+			Log($"far RESULT pass={ok}");
+			Log("HARNESS DONE");
+		}
+
+		// Retreat-rescue check (#72): drives RaidNPC.PostAI directly
+		// (no physics step, so any position change is the rescue
+		// itself) for trapped retreaters, a trapped attacker and an
+		// open-sky retreater, and logs distances to the anchor.
+		private static NPC MakeRaidNpc(Vector2 center, Vector2 anchor,
+			bool retreating, bool leader)
+		{
+			int i = NPC.NewNPC(new EntitySource_Misc("hystest-retreat"),
+				(int)center.X, (int)center.Y, NPCID.Zombie);
+			if (i < 0 || i >= Main.maxNPCs) return null;
+			NPC npc = Main.npc[i];
+			var r = npc.GetGlobalNPC<RaidNPC>();
+			r.IsRaid = true;
+			r.IsLeader = leader;
+			r.Retreating = retreating;
+			r.Anchor = anchor;
+			npc.Center = center;
+			npc.velocity = Vector2.Zero;
+			npc.despawnEncouraged = false;
+			npc.timeLeft = 60 * 60 * 10;
+			return npc;
+		}
+
+		private static void FillSolid(int cx, int cy, int halfW, int halfH)
+		{
+			for (int x = cx - halfW; x <= cx + halfW; x++)
+				for (int y = cy - halfH; y <= cy + halfH; y++)
+					Place(x, y, TileID.StoneSlab);
+		}
+
+		private static void ClearRect(int cx, int cy, int halfW, int halfH)
+		{
+			for (int x = cx - halfW; x <= cx + halfW; x++)
+				for (int y = cy - halfH; y <= cy + halfH; y++)
+					Clear(x, y);
+		}
+
+		private static void RunRetreat()
+		{
+			var (ax, ay) = BuildLayout();
+			Vector2 anchor = new Vector2(ax * 16f, ay * 16f);
+			Log($"retreat72 layout={Layout} anchorTile={ax},{ay}");
+
+			// A: leader + follower encased in a large solid block
+			// east of town (away = east), no outward opening within
+			// the bounded rescue search. Expect: no inward move at
+			// the 181-tick rescue, no move at all, and the retreat
+			// timeout cleanup deactivates each exactly once.
+			int txA = ax + 60, tyA = ay;
+			FillSolid(txA, tyA, 10, 6);
+			NPC leader = MakeRaidNpc(new Vector2(txA * 16f, tyA * 16f), anchor, true, true);
+			NPC follower = MakeRaidNpc(new Vector2((txA + 2) * 16f, tyA * 16f), anchor, true, false);
+			float distA0 = Vector2.Distance(leader.Center, anchor);
+			float distF0 = Vector2.Distance(follower.Center, anchor);
+			float minDistA = distA0, minDistF = distF0;
+			int leaderOffAt = -1, followerOffAt = -1, leaderOffCount = 0, followerOffCount = 0;
+			bool leaderWasActive = true, followerWasActive = true;
+			for (int t = 1; t <= 1250; t++)
+			{
+				if (leader.active) leader.GetGlobalNPC<RaidNPC>().PostAI(leader);
+				if (follower.active) follower.GetGlobalNPC<RaidNPC>().PostAI(follower);
+				if (leader.active) minDistA = Math.Min(minDistA, Vector2.Distance(leader.Center, anchor));
+				if (follower.active) minDistF = Math.Min(minDistF, Vector2.Distance(follower.Center, anchor));
+				if (leaderWasActive && !leader.active) { leaderOffAt = t; leaderOffCount++; }
+				if (followerWasActive && !follower.active) { followerOffAt = t; followerOffCount++; }
+				leaderWasActive = leader.active; followerWasActive = follower.active;
+				if (t == 250)
+					Log($"retreat72 A t=250 leaderActive={leader.active} leaderDist={Vector2.Distance(leader.Center, anchor):F0} followerActive={follower.active} followerDist={Vector2.Distance(follower.Center, anchor):F0} startLeader={distA0:F0} startFollower={distF0:F0}");
+			}
+			bool passA = minDistA >= distA0 - 0.01f && minDistF >= distF0 - 0.01f
+				&& leaderOffAt > 250 && followerOffAt > 250
+				&& leaderOffCount == 1 && followerOffCount == 1;
+			Log($"retreat72 A RESULT pass={passA} minLeaderDist={minDistA:F0} minFollowerDist={minDistF:F0} leaderOffAt={leaderOffAt} followerOffAt={followerOffAt} leaderOffCount={leaderOffCount} followerOffCount={followerOffCount}");
+
+			// B: retreater in a small solid pocket west of town with
+			// open ground further west. Expect the rescue at tick
+			// 181 to move it outward (distance grows), landing on a
+			// non-solid centre tile.
+			int txB = ax - 60, tyB = ay;
+			ClearRect(txB - 8, tyB, 5, 3);
+			FillSolid(txB, tyB, 3, 3);
+			NPC esc = MakeRaidNpc(new Vector2(txB * 16f, tyB * 16f), anchor, true, false);
+			float distB0 = Vector2.Distance(esc.Center, anchor);
+			float distB181 = -1f; bool solidB181 = true;
+			for (int t = 1; t <= 250; t++)
+			{
+				if (esc.active) esc.GetGlobalNPC<RaidNPC>().PostAI(esc);
+				if (t == 181) { distB181 = Vector2.Distance(esc.Center, anchor); solidB181 = SolidAt(esc.Center); }
+			}
+			bool passB = distB181 > distB0 && !solidB181 && esc.active;
+			Log($"retreat72 B RESULT pass={passB} startDist={distB0:F0} distAt181={distB181:F0} solidAt181={solidB181} activeAt250={esc.active} endDist={Vector2.Distance(esc.Center, anchor):F0}");
+			esc.active = false;
+
+			// C: still-attacking NPC encased east/above town.
+			// Vanilla-compatible behaviour is unchanged: at tick 181
+			// it is rescued halfway toward the anchor.
+			int txC = ax + 40, tyC = ay - 20;
+			FillSolid(txC, tyC, 6, 6);
+			NPC atk = MakeRaidNpc(new Vector2(txC * 16f, tyC * 16f), anchor, false, false);
+			float distC0 = Vector2.Distance(atk.Center, anchor);
+			float distC181 = -1f; bool solidC181 = true;
+			for (int t = 1; t <= 200; t++)
+			{
+				if (atk.active) atk.GetGlobalNPC<RaidNPC>().PostAI(atk);
+				if (t == 181) { distC181 = Vector2.Distance(atk.Center, anchor); solidC181 = SolidAt(atk.Center); }
+			}
+			bool passC = distC181 > 0f && distC181 < distC0 * 0.75f && !solidC181;
+			Log($"retreat72 C RESULT pass={passC} startDist={distC0:F0} distAt181={distC181:F0} solidAt181={solidC181}");
+			atk.active = false;
+
+			// D: sky comparison. Retreater in open air, never solid:
+			// no rescue, no teleport, position untouched.
+			Vector2 skyPos = new Vector2((ax + 60) * 16f, (ay - 40) * 16f);
+			ClearRect(ax + 60, ay - 40, 4, 4);
+			NPC sky = MakeRaidNpc(skyPos, anchor, true, false);
+			for (int t = 1; t <= 250; t++)
+				if (sky.active) sky.GetGlobalNPC<RaidNPC>().PostAI(sky);
+			bool passD = sky.active && Vector2.Distance(sky.Center, skyPos) < 0.01f;
+			Log($"retreat72 D RESULT pass={passD} active={sky.active} moved={Vector2.Distance(sky.Center, skyPos):F1} solidAtStart={SolidAt(skyPos)}");
+			sky.active = false;
+
+			Log($"retreat72 OVERALL pass={passA && passB && passC && passD} A={passA} B={passB} C={passC} D={passD}");
+			Log("HARNESS DONE");
+		}
+
 		private static void Run()
 		{
 			if (PolicyMode) { RunPolicyFixtures(); return; }
+			if (FarMode) { RunFar(); return; }
+			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
@@ -1237,24 +1938,11 @@ namespace MoonlitNeighbors.Common.Debug
 
 			if (PerfMode)
 			{
-				for (int k = 0; k < 150; k++)
-				{
-					int i = NPC.NewNPC(new EntitySource_Misc("hystest"), ax * 16 + (k % 30 - 15) * 32, ay * 16 - 64, NPCID.Zombie);
-					if (i >= 0 && i < Main.maxNPCs)
-					{
-						Main.npc[i].despawnEncouraged = false;
-						SteerGlobalNPC.SetSteer(Main.npc[i], SteerMode.BiasToward, anchor, 0.3f, 100000);
-					}
-				}
-				var sw = System.Diagnostics.Stopwatch.StartNew();
-				Step(600);
-				sw.Stop();
-				Log($"perf npcs=150 ticks=600 totalMs={sw.ElapsedMilliseconds} msPerTick={sw.ElapsedMilliseconds / 600.0:F3}");
-				sw.Restart(); Step(600); sw.Stop();
-				Log($"perf2 totalMs={sw.ElapsedMilliseconds} msPerTick={sw.ElapsedMilliseconds / 600.0:F3} frameEma={PerfSystem.FrameMsEma:F2} degraded={PerfSystem.Degraded}");
+				RunPerf(anchor);
 				return;
 			}
 
+			if (ScentMode) { RunScent(); return; }
 			if (EconMode) { RunEcon(anchor); return; }
 			DirectorSystem.AddAttention(40f);
 			ThreatLedger.Instance.AddAttention(200f);
