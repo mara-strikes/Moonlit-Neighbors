@@ -29,6 +29,9 @@ namespace MoonlitNeighbors
 				case HollowHoursSystem.SyncPacketId:
 					HollowHoursSystem.HandleSyncPacket(reader, whoAmI);
 					break;
+				case AiMutationSystem.SyncPacketId:
+					AiMutationSystem.HandlePacket(reader, whoAmI);
+					break;
 				default:
 					// Unknown id: a mismatched or foreign packet.
 					// Log it instead of silently swallowing it, so
