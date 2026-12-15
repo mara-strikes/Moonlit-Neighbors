@@ -35,7 +35,11 @@ namespace MoonlitNeighbors.Common.NPCs
 
 	public static class Behaviour
 	{
-		public static Intelligence TierFor(NPC npc, EnemyTraits traits)
+		// The native, trait-derived tier: what this creature
+		// gets when every policy layer inherits (#73). Kept as
+		// the resolver's fallback so empty rules reproduce the
+		// pre-#73 behaviour exactly.
+		public static Intelligence NativeTierFor(NPC npc, EnemyTraits traits)
 		{
 			if (traits.Handling == Handling.Exempt ||
 				traits.Attack == AttackStyle.Passive)
@@ -87,6 +91,20 @@ namespace MoonlitNeighbors.Common.NPCs
 			Faction.Ocean => PanicMode.Flee,
 			_ => PanicMode.Flee
 		};
+
+		// Every tier read in the mod routes through the one
+		// resolver (#73): direct callers here get the effective
+		// policy tier, so a Vanilla rule or a player setting
+		// applies to skirmishes, far pressure, affinities and
+		// scent exactly as it does to the behaviour think.
+		public static Intelligence TierFor(NPC npc, EnemyTraits traits) =>
+			AiPolicy.Resolve(npc, traits).Tier;
+
+		// True when policy releases this NPC entirely (explicit
+		// Vanilla rule or a final safety exclusion): no Moonlit
+		// steering, panic, morale or perception may touch it.
+		public static bool IsReleased(NPC npc, EnemyTraits traits) =>
+			AiPolicy.Resolve(npc, traits).Released;
 	}
 
 	// Shared, throttled director-side scans: the leader list, ambient
@@ -572,6 +590,8 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		private Intelligence tier = Intelligence.Dumb;
 		private bool tierKnown;
+		private int tierRevision = -1;
+		private bool released;
 		private int repositionUntilTick;
 		private int repositionCooldownUntilTick;
 		private int panicUntilTick;
@@ -602,6 +622,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			tier = Intelligence.Dumb;
 			tierKnown = false;
+			tierRevision = -1;
+			released = false;
 			repositionUntilTick = 0;
 			repositionCooldownUntilTick = 0;
 			panicUntilTick = 0;
@@ -626,6 +648,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
 
 		public Intelligence Tier => tier;
+		public bool Released => released;
 		public PanicMode Panic =>
 			(int)Main.GameUpdateCount < panicUntilTick ? panic : PanicMode.None;
 
@@ -922,6 +945,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (serverConfig != null && serverConfig.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			EnsureTier(npc);
+			if (released)
+				return; // policy release (#73): vanilla drives, untouched
 			if (tier == Intelligence.Dumb && Panic == PanicMode.None)
 				return; // dumb stays dumb, vanilla drives
 
@@ -1221,23 +1246,28 @@ namespace MoonlitNeighbors.Common.NPCs
 			int now = (int)Main.GameUpdateCount;
 			// Re-evaluate periodically: promotion, registration, and
 			// instance flag flips must not freeze at first sight.
-			if (tierKnown && now - tierTick < 300)
+			// A policy revision (an accepted live rule change)
+			// invalidates immediately instead of waiting out the
+			// window, so the new tier applies at the next update.
+			if (tierKnown && now - tierTick < 300 &&
+				tierRevision == AiPolicy.Revision)
 				return;
 			tierKnown = true;
 			tierTick = now;
+			tierRevision = AiPolicy.Revision;
 			EnemyTraits traits = TraitClassifier.Classify(npc);
-			tier = Behaviour.TierFor(npc, traits);
 			flankSign = (npc.whoAmI % 2 == 0) ? 1f : -1f;
-			// Leader floor, capped by appropriateness: a slime or
-			// unknown promoted to leader does not gain tactics.
+			// Leader floor lives in the resolver now (#73): it is
+			// resolved before any player cap and clamped by the
+			// same capability rules as a deliberate promotion, so
+			// a slime or unknown promoted to leader gains no
+			// tactics here either.
 			bool leader = npc.GetGlobalNPC<MoraleGlobalNPC>().IsLeader ||
 				npc.GetGlobalNPC<RaidNPC>().IsLeader;
-			if (leader && tier < Intelligence.Cunning &&
-				(traits.Handling == Handling.MayFlee ||
-				 traits.Handling == Handling.Steerable) &&
-				!traits.IsSegment && !traits.IsEventEnemy &&
-				npc.aiStyle != 1 && traits.LifeMax >= 40)
-				tier = Intelligence.Cunning;
+			EffectivePolicy policy = AiPolicy.Resolve(npc, traits, leader,
+				HostileSetting.Inherit);
+			tier = policy.Tier;
+			released = policy.Released;
 		}
 
 		private NPC NearestLeader(NPC npc)
