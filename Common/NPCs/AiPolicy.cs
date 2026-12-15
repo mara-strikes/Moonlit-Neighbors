@@ -84,41 +84,54 @@ namespace MoonlitNeighbors.Common.NPCs
 	// no heap churn on the per-tick path.
 	public sealed class PolicyLayerRules
 	{
+		// Vanilla NPC types can be negative in tModLoader
+		// (NPCID.GreenSlime is -3): the table is indexed by
+		// type - MinType so negative vanilla ids and positive
+		// modded ids share one flat array, and no caller ever
+		// indexes with a raw type.
+		public const int MinType = -1024;
+
 		public HostileSetting All = HostileSetting.Inherit;
 		public readonly HostileSetting[] Groups =
 			new HostileSetting[Enum.GetValues(typeof(AiGroup)).Length];
 		private HostileSetting[] types = new HostileSetting[0];
 
 		public int TypeCount => types.Length;
+		// Exclusive upper bound of real type ids in the table.
+		public int MaxTypeExclusive => types.Length + MinType;
 
 		// Rebuild the type table. typeIds/settings are parallel
-		// sparse lists from config or world data (#74); invalid
-		// ids (negative, or beyond the loaded content count) are
-		// skipped, never indexed blindly, so an orphaned rule for
-		// unloaded content is simply inactive until it returns.
+		// sparse lists from config or world data (#74); ids
+		// outside the loaded content range are skipped, never
+		// indexed blindly, so an orphaned rule for unloaded
+		// content is simply inactive until it returns.
 		public void Compile(int typeCapacity, int[] typeIds,
 			HostileSetting[] settings)
 		{
-			var next = new HostileSetting[Math.Max(typeCapacity, 0)];
+			var next = new HostileSetting[
+				Math.Max(typeCapacity - MinType, 0)];
 			if (typeIds != null && settings != null)
 			{
 				int n = Math.Min(typeIds.Length, settings.Length);
 				for (int i = 0; i < n; i++)
 				{
-					int id = typeIds[i];
-					if (id < 0 || id >= next.Length)
+					int idx = typeIds[i] - MinType;
+					if (idx < 0 || idx >= next.Length)
 						continue;
 					if (!Enum.IsDefined(typeof(HostileSetting), settings[i]))
 						continue;
-					next[id] = settings[i];
+					next[idx] = settings[i];
 				}
 			}
 			types = next;
 		}
 
-		public HostileSetting ForType(int type) =>
-			type >= 0 && type < types.Length
-				? types[type] : HostileSetting.Inherit;
+		public HostileSetting ForType(int type)
+		{
+			int idx = type - MinType;
+			return idx >= 0 && idx < types.Length
+				? types[idx] : HostileSetting.Inherit;
+		}
 
 		public void Clear()
 		{

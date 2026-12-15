@@ -1,12 +1,27 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using Terraria.ModLoader.Config;
+using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.NPCs;
+using MoonlitNeighbors.Common.Systems;
 using Terraria;
 using Terraria.ID;
 
 namespace MoonlitNeighbors.Common.Config
 {
+	// One sparse per-type AI rule for the native settings path
+	// (#74). Resetting the setting to Inherit removes the type
+	// from the effective policy without deleting the row.
+	public class AiTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting Setting;
+	}
+
 	// World rules. The host sets these; clients inherit them.
 	// Scope, tightened for testers: the core mod is enemy AI --
 	// director, probes, raids, adaptation, faction memory -- and
@@ -137,6 +152,26 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float PresenceFrequency;
 
+		// ---- Creature AI defaults (#74) ----
+		// Installation defaults for the #73 policy layers. World
+		// rules and session rules layer over these; presets never
+		// touch this section and this section never rewrites a
+		// preset. Summon sense stays its own switch above:
+		// minions are projectiles, not NPCs, and are never mapped
+		// through NPCDefinition.
+
+		[Header("AiDefaults")]
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileAll;
+
+		[DefaultValue(TownSetting.Inherit)]
+		public TownSetting TownAll;
+
+		[DefaultValue(CritterSetting.Inherit)]
+		public CritterSetting CritterAll;
+
+		public List<AiTypeRule> TypeRules = new List<AiTypeRule>();
+
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]
 		[DefaultValue(MoonlitNeighborsPreset.Vanilla)]
@@ -150,6 +185,19 @@ namespace MoonlitNeighbors.Common.Config
 				Level = MoonlitNeighborsLevel.Stirring;
 			if (!Enum.IsDefined(typeof(MoonlitNeighborsPreset), Preset))
 				Preset = MoonlitNeighborsPreset.Vanilla;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileAll))
+				HostileAll = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(TownSetting), TownAll))
+				TownAll = TownSetting.Inherit;
+			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))
+				CritterAll = CritterSetting.Inherit;
+
+			// AI defaults refresh after validation (#74): every
+			// early return below (client sync mirror, preset
+			// apply) must still leave the resolver compiled from
+			// the values that just landed, or clients and preset
+			// swaps would run on a stale revision.
+			AiSettingsSystem.RefreshServer();
 
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 			{

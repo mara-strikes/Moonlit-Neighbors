@@ -206,6 +206,69 @@ namespace MoonlitNeighbors.Common.Debug
 				AiPolicy.BumpRevision();
 			}
 			Log($"POLICYFIXTURE DONE pass={pass} fail={fail}");
+			RunSettingsFixtures();
+		}
+
+		// #74 fixtures: stable identity round-trip, world rule
+		// storage, two-world isolation, orphaned rules staying
+		// inactive, and session rules dying with the world.
+		private static void RunSettingsFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"SETTINGSFIXTURE PASS {name}"); }
+				else { fail++; Log($"SETTINGSFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				int slime = Terraria.ID.NPCID.GreenSlime;
+				Check("identity-roundtrip",
+					AiSettingsSystem.TryIdentity(slime, out string mod, out string name) &&
+					mod == "" && AiSettingsSystem.ResolveType(mod, name) == slime);
+				Check("identity-negative",
+					!AiSettingsSystem.TryIdentity(-2000, out _, out _) &&
+					AiSettingsSystem.TryIdentity(-1, out _, out _));
+
+				Check("world-rule-set",
+					AiSettingsSystem.SetWorldTypeRule(slime, HostileSetting.Vanilla) &&
+					AiSettingsSystem.WorldTypeRule(slime) == HostileSetting.Vanilla);
+				Check("world-rule-count", AiSettingsSystem.WorldRuleCount == 1);
+
+				// Simulated world switch: ClearWorld wipes the
+				// delta, so world B never sees world A's rule.
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				Check("world-isolation",
+					AiSettingsSystem.WorldRuleCount == 0 &&
+					AiSettingsSystem.WorldTypeRule(slime) == HostileSetting.Inherit);
+
+				// A stored rule for missing content compiles to
+				// nothing and stays stored.
+				var tag = new Terraria.ModLoader.IO.TagCompound();
+				ModContent.GetInstance<AiSettingsSystem>().SaveWorldData(tag);
+				Check("save-version", tag.GetInt("aiVersion") ==
+					AiSettingsSystem.WorldDataVersion);
+
+				// Session rule applies, then dies on unload.
+				AiSettingsSystem.SetSessionTypeRule(slime, HostileSetting.Tactician);
+				Check("session-applies",
+					AiPolicy.Session.ForType(slime) == HostileSetting.Tactician);
+				AiSettingsSystem.ClearSession();
+				Check("session-clears",
+					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);
+
+				// Server refresh from the live config compiles
+				// without throwing and bumps the revision.
+				int before = AiPolicy.Revision;
+				AiSettingsSystem.RefreshServer();
+				Check("server-refresh-revision", AiPolicy.Revision > before);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("SETTINGSFIXTURE EXCEPTION: " + e);
+			}
+			Log($"SETTINGSFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
