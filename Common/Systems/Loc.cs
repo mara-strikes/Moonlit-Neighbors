@@ -97,7 +97,7 @@ namespace MoonlitNeighbors.Common.Systems
 			["PresetHardcore"] = "Hardcore",
 			["PresetHoldTheTown"] = "Hold the town",
 			["PresetCustom"] = "Custom",
-			["PresetCozyBuilderDesc"] = "Ambient life and critter warnings, no raids. Build in peace.",
+			["PresetCozyBuilderDesc"] = "Ambient life, critters quietly face trouble, no raids or panic. Build in peace.",
 			["PresetVanillaDesc"] = "The intended experience. Probes, raids, adaptation, rest nights.",
 			["PresetHyperModdedDesc"] = "For stacks that made you OP by Tuesday. Bigger budgets, faster learning.",
 			["PresetSpiceDesc"] = "Your playthrough got boring. This fixes that, a bit rudely.",
