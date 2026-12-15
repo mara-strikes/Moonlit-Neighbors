@@ -22,6 +22,8 @@ namespace MoonlitNeighbors.Common.Debug
 		private static string Layout =>
 			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "shoebox";
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
+		private static bool ScentMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_SCENT") == "1";
 		private static bool TdMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_TD") == "1";
 		private static bool EconMode =>
@@ -298,6 +300,89 @@ namespace MoonlitNeighbors.Common.Debug
 					}
 				}
 			}
+		}
+
+		// Scent saturation scenario (#83). Own counters: the #69
+		// instrumentation has not landed, so per-deposit timing is
+		// measured here with a Stopwatch and preallocated arrays.
+		// Fill the grid to just under the 8,192 cap with fresh
+		// cells (910 non-overlapping splats = 8,190 cells), mark a
+		// town cell, then burst 100 distant deposits at saturation
+		// and check: town survives, existing cells still refresh
+		// (including a centre whose earlier splat cells are new),
+		// deposit cost stays bounded, decay returns capacity, and
+		// a world load resets ScentSystem timer + playerWasDead.
+		private static void RunScent()
+		{
+			static Vector2 CellPos(int cx, int cy) =>
+				new Vector2(cx * 256f + 128f, cy * 256f + 128f);
+
+			// Normal (non-saturated) behaviour sanity.
+			Scent.Clear();
+			Scent.Deposit(CellPos(0, 0), ScentKind.Death, 1f);
+			float sanityCentre = Scent.Sample(CellPos(0, 0)).Death;
+			float sanityOrtho = Scent.Sample(CellPos(1, 0)).Death;
+			Log($"scent sanity centre={sanityCentre:F3} ortho={sanityOrtho:F3} cells={Scent.CellCount}");
+
+			// Fill: centres 3 cells apart, splats tile contiguously
+			// without overlapping, 9 new cells per deposit.
+			Scent.Clear();
+			for (int k = 0; k < 910; k++)
+				Scent.Deposit(CellPos(1 + 3 * (k % 46), 1 + 3 * (k / 46)),
+					ScentKind.Death, 1f);
+			int fillCount = Scent.CellCount;
+			Log($"scent fill cells={fillCount}");
+
+			// Marked town cell on an existing centre.
+			Vector2 townPos = CellPos(1, 1);
+			Scent.Deposit(townPos, ScentKind.Town, 2f);
+			float townBefore = Scent.Sample(townPos).Town;
+			Log($"scent town marked town={townBefore:F3} cells={Scent.CellCount}");
+
+			// Burst 100 distant deposits, timing each one.
+			long[] burstNs = new long[100];
+			var sw = new System.Diagnostics.Stopwatch();
+			for (int b = 0; b < 100; b++)
+			{
+				sw.Restart();
+				Scent.Deposit(CellPos(2000 + 3 * b, 2000),
+					ScentKind.Danger, 1f);
+				sw.Stop();
+				burstNs[b] = sw.ElapsedTicks;
+			}
+			Array.Sort(burstNs);
+			double tickUs = 1_000_000.0 / System.Diagnostics.Stopwatch.Frequency;
+			Log($"scent burst cells={Scent.CellCount} townAfter={Scent.Sample(townPos).Town:F3} " +
+				$"depositUs p50={burstNs[50] * tickUs:F1} p99={burstNs[98] * tickUs:F1} max={burstNs[99] * tickUs:F1}");
+
+			// Refresh at saturation: centre on the filled block's
+			// -x edge, so new splat cells (dx=-1) are visited
+			// before the existing centre.
+			Vector2 edgePos = CellPos(0, 30);
+			float edgeBefore = Scent.Sample(edgePos).Death;
+			Scent.Deposit(edgePos, ScentKind.Death, 1f);
+			float edgeAfter = Scent.Sample(edgePos).Death;
+			Log($"scent refresh edgeBefore={edgeBefore:F3} edgeAfter={edgeAfter:F3} cells={Scent.CellCount}");
+
+			// Expired capacity returns via the periodic prune.
+			Scent.Prune(1_000_000_000);
+			Log($"scent pruneFuture cells={Scent.CellCount}");
+
+			// World-load reset of ScentSystem state (reflection:
+			// timer and playerWasDead are private by design).
+			var sys = ModContent.GetInstance<ScentSystem>();
+			const System.Reflection.BindingFlags priv =
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Instance;
+			var timerField = typeof(ScentSystem).GetField("timer", priv);
+			var deadField = typeof(ScentSystem).GetField("playerWasDead", priv);
+			timerField.SetValue(sys, 777);
+			((bool[])deadField.GetValue(sys))[0] = true;
+			Scent.Deposit(CellPos(5, 5), ScentKind.Death, 1f);
+			sys.OnWorldLoad();
+			bool wasDeadAfter = ((bool[])deadField.GetValue(sys))[0];
+			Log($"scent worldReset timer={(int)timerField.GetValue(sys)} wasDead={wasDeadAfter} cells={Scent.CellCount}");
+			Log("HARNESS DONE");
 		}
 
 		private static void RunEcon(Vector2 anchor)
@@ -842,6 +927,7 @@ namespace MoonlitNeighbors.Common.Debug
 				return;
 			}
 
+			if (ScentMode) { RunScent(); return; }
 			if (EconMode) { RunEcon(anchor); return; }
 			DirectorSystem.AddAttention(40f);
 			ThreatLedger.Instance.AddAttention(200f);
