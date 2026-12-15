@@ -1038,13 +1038,29 @@ namespace MoonlitNeighbors.Common.Ledger
 			if (!IsRaid || npc.boss)
 				return;
 			// Stuck in solid ground (underground arcs): rescue to
-			// open space toward town instead of sitting in rock.
+			// open space instead of sitting in rock. A retreating
+			// NPC must never be rescued toward town (#72): the
+			// inward teleport below would move it halfway to its
+			// Anchor, the exact direction it is fleeing from. While
+			// retreating, skip the inward rescue; prefer ordinary
+			// outward movement, then a bounded outward-only rescue,
+			// then the existing retreat-timeout cleanup below.
 			{
 				int tx = (int)(npc.Center.X / 16f), ty = (int)(npc.Center.Y / 16f);
 				bool solid = tx > 0 && ty > 0 && tx < Main.maxTilesX && ty < Main.maxTilesY
 					&& Main.tile[tx, ty] != null && Main.tile[tx, ty].HasTile
 					&& Main.tileSolid[Main.tile[tx, ty].TileType];
-				if (solid && ++stuckTicks > 180)
+				if (Retreating)
+				{
+					if (solid && ++stuckTicks > 180)
+					{
+						stuckTicks = 0;
+						TryOutwardRescue(npc);
+					}
+					else if (!solid)
+						stuckTicks = 0;
+				}
+				else if (solid && ++stuckTicks > 180)
 				{
 					stuckTicks = 0;
 					npc.Center = RaidSystem.FindOpenSpawn(
@@ -1107,6 +1123,66 @@ namespace MoonlitNeighbors.Common.Ledger
 				if (pick >= 0)
 					npc.target = pick;
 			}
+		}
+
+		// Outward-only stuck rescue for a retreating NPC (#72).
+		// Searches a bounded set of points further from the Anchor
+		// than the NPC already is, nearest first, and moves only to
+		// a point whose whole hitbox is clear of solid tiles. Never
+		// moves toward the Anchor, never changes terrain, and if no
+		// outward point is clear the NPC stays put: the retreat
+		// branch's timeout cleanup still despawns it (recording a
+		// leader escape exactly once via NoteLeaderEscaped).
+		private void TryOutwardRescue(NPC npc)
+		{
+			Vector2 away = npc.Center - Anchor;
+			if (away.LengthSquared() < 1f)
+				away = new Vector2(npc.direction, -0.3f);
+			away.Normalize();
+			Vector2 perp = new Vector2(-away.Y, away.X);
+			float startDist = Vector2.Distance(npc.Center, Anchor);
+			int[] laterals = { 0, -1, 1, -2, 2, -3, 3 };
+			for (int step = 1; step <= 8; step++)
+			{
+				foreach (int lateral in laterals)
+				{
+					Vector2 candidate = npc.Center
+						+ away * (step * 16f)
+						+ perp * (lateral * 16f);
+					if (Vector2.Distance(candidate, Anchor) <= startDist)
+						continue;
+					if (!HitboxClear(candidate, npc.width, npc.height))
+						continue;
+					npc.Center = candidate;
+					npc.velocity = Vector2.Zero;
+					npc.netUpdate = true;
+					return;
+				}
+			}
+		}
+
+		// True when every tile overlapped by a hitbox of the given
+		// size centred at the point is in-world and not solid.
+		// FindOpenSpawn checks only the centre tile and can return
+		// its blocked input; a rescue move needs the stronger check.
+		private static bool HitboxClear(Vector2 center, int width, int height)
+		{
+			int x0 = (int)((center.X - width / 2f) / 16f);
+			int x1 = (int)((center.X + width / 2f - 1f) / 16f);
+			int y0 = (int)((center.Y - height / 2f) / 16f);
+			int y1 = (int)((center.Y + height / 2f - 1f) / 16f);
+			for (int x = x0; x <= x1; x++)
+			{
+				for (int y = y0; y <= y1; y++)
+				{
+					if (x < 1 || y < 1 || x >= Main.maxTilesX - 1 || y >= Main.maxTilesY - 1)
+						return false;
+					Tile t = Main.tile[x, y];
+					if (t != null && t.HasTile && Main.tileSolid[t.TileType])
+						return false;
+				}
+			}
+			return true;
 		}
 
 		private int PickTarget(NPC npc)
