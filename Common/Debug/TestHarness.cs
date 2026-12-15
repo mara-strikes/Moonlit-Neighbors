@@ -159,14 +159,18 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 		}
 
-		// Drive the scent grid to its 8,192-cell cap (#69/#83):
-		// one deposit per cell over a 140x60 cell field around the
-		// anchor. The grid is coordinate-only, so the field does
-		// not need to be inside the world.
+		// Drive the scent grid to just under its 8,192-cell cap
+		// (#69/#83): one deposit per cell over a wide field around
+		// the anchor, stopping at 8,050 cells. The grid is
+		// coordinate-only, so the field does not need to be inside
+		// the world. Stopping short matters: a deposit that finds
+		// the grid still full after an aggressive prune clears
+		// the whole grid (the #83 behaviour), so an overshooting
+		// fill would measure an empty grid, not a saturated one.
 		private static void FillScentGrid(Vector2 anchor)
 		{
-			for (int dx = -70; dx < 70; dx++)
-				for (int dy = -30; dy < 30; dy++)
+			for (int dx = -70; dx < 70 && Scent.CellCount < 8050; dx++)
+				for (int dy = -30; dy < 30 && Scent.CellCount < 8050; dy++)
 					Scent.Deposit(
 						anchor + new Vector2(
 							dx * Scent.CellPixels + 128f,
@@ -175,22 +179,19 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"perfbase scentfill cells={Scent.CellCount}");
 		}
 
-		// Far-pressure setup (#69): a second dummy player 4,200px
+		// Far-pressure setup (#69): the dummy player moved 4,200px
 		// east of town (past the 2,500px town radius), ringed by
 		// non-dumb steerable hostiles 700-1,500px out, inside
-		// BehaviourSystem.FarApartPressure's candidate band.
+		// BehaviourSystem.FarApartPressure's candidate band. The
+		// dummy is player[0] on purpose: slots 1+ are bare Player
+		// objects whose mod-player arrays were never built, and
+		// FarApartPressure's GetModPlayer call throws on them.
 		private static void SetupFarPressure(Vector2 anchor)
 		{
 			Main.dayTime = true;
 			Main.time = 20000;
 			Vector2 far = anchor + new Vector2(4200f, 0f);
-			Player p = Main.player[1];
-			p.active = true;
-			p.name = "hystest-far";
-			p.position = far;
-			p.statLife = p.statLifeMax = 1000;
-			p.immune = true;
-			p.immuneTime = 100000;
+			Main.player[0].position = far;
 			for (int k = 0; k < 80; k++)
 			{
 				double ang = k * (Math.PI * 2.0 / 80.0);
@@ -204,7 +205,7 @@ namespace MoonlitNeighbors.Common.Debug
 				{
 					Main.npc[i].despawnEncouraged = false;
 					Main.npc[i].timeLeft = 60 * 60 * 10;
-					Main.npc[i].target = 1;
+					Main.npc[i].target = 0;
 				}
 			}
 		}
@@ -213,7 +214,7 @@ namespace MoonlitNeighbors.Common.Debug
 			Action setup, Action beforeRun = null)
 		{
 			ClearHostiles();
-			Main.player[1].active = false;
+			Main.player[0].position = anchor;
 			Scent.Clear();
 			setup();
 			PerfProbe.Enabled = false;
