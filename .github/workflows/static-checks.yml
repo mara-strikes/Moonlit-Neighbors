@@ -1,0 +1,29 @@
+name: Static checks
+
+# This workflow does NOT build the mod and must not be read as one:
+# the repo has no root .csproj/.sln because tModLoader supplies the
+# project at mod-build time, so a public runner cannot compile it.
+# What runs here is the set of static checks a public runner can do:
+# C# lexical structure, localization consistency, and file format.
+# The real build stays the tModLoader build on a machine with the
+# game and the loader installed.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: C# structure (lexical sanity, not a compile)
+        run: python3 tools/check_csharp_structure.py
+      - name: Localization consistency
+        run: python3 tools/check_localization.py
+      - name: File format
+        run: python3 tools/check_format.py
