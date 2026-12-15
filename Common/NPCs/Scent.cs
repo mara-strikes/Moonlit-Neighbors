@@ -403,6 +403,12 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		public override void PostAI(NPC npc)
 		{
+			using (PerfProbe.Start(PerfProbe.Path.ScentThink))
+				PostAIInner(npc);
+		}
+
+		private void PostAIInner(NPC npc)
+		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			int now = (int)Main.GameUpdateCount;
@@ -515,6 +521,12 @@ namespace MoonlitNeighbors.Common.NPCs
 		public override void OnWorldUnload() => Scent.Clear();
 
 		public override void PostUpdateWorld()
+		{
+			using (PerfProbe.Start(PerfProbe.Path.ScentSystem))
+				PostUpdateWorldInner();
+		}
+
+		private void PostUpdateWorldInner()
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
