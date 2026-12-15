@@ -10,6 +10,7 @@ using MoonlitNeighbors.Common.Ledger;
 using MoonlitNeighbors.Common.Systems;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.NPCs;
+using MoonlitNeighbors.Common.UI;
 
 namespace MoonlitNeighbors.Common.Debug
 {
@@ -387,6 +388,100 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("MUTATIONFIXTURE EXCEPTION: " + e);
 			}
 			Log($"MUTATIONFIXTURE DONE pass={pass} fail={fail}");
+			RunCatalogFixtures();
+		}
+
+		// #78/#79/#80 fixtures: catalog filtering at 1k and 10k
+		// synthetic rows (with timings), the recent ring, and an
+		// atomic copy/paste batch with undo.
+		private static void RunCatalogFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				foreach (int size in new[] { 1000, 10000 })
+				{
+					var rows = new CatalogEntry[size];
+					for (int i = 0; i < size; i++)
+					{
+						string display = i % 97 == 0 ? "Cave Bat" : "Creature " + i;
+						string internalName = i % 97 == 0 ? "CaveBat" : "Creature" + i;
+						string mod = i % 3 == 0 ? "othermod" : "";
+						rows[i] = new CatalogEntry
+						{
+							Type = i,
+							DisplayName = display,
+							InternalName = internalName,
+							ModName = mod,
+							SearchText = CreatureCatalog.Normalize(
+								display + " " + internalName + " " + mod),
+							Category = CreatureCategory.Hostile
+						};
+					}
+					var results = new System.Collections.Generic.List<int>();
+					var watch = System.Diagnostics.Stopwatch.StartNew();
+					CreatureCatalog.FilterEntries(rows, "cave bat",
+						CreatureCategory.None, results);
+					watch.Stop();
+					int expected = (size + 96) / 97;
+					Check($"scale-{size}-search",
+						results.Count == expected);
+					Log($"CATALOGFIXTURE scale={size} searchMs={watch.ElapsedMilliseconds} hits={results.Count}");
+					CreatureCatalog.FilterEntries(rows, "othermod",
+						CreatureCategory.None, results);
+					Check($"scale-{size}-modfilter", results.Count > 0);
+					CreatureCatalog.FilterEntries(rows, "zzz-no-match",
+						CreatureCategory.None, results);
+					Check($"scale-{size}-empty", results.Count == 0);
+				}
+
+				// Recent ring: bounded, newest first, dedupes head.
+				RecentCreatures.Clear();
+				for (int i = 0; i < 20; i++)
+					RecentCreatures.Record(100 + i, true, i);
+				Check("recent-bounded", RecentCreatures.Count == RecentCreatures.Capacity);
+				Check("recent-newest-first", RecentCreatures.At(0).Type == 119);
+				RecentCreatures.Record(119, true, 99);
+				Check("recent-head-dedupe", RecentCreatures.Count == RecentCreatures.Capacity &&
+					RecentCreatures.At(0).Tick == 99);
+				RecentCreatures.Record(0, false, 100);
+				Check("recent-unknown-kept", !RecentCreatures.At(0).Known);
+				RecentCreatures.Clear();
+
+				// Copy/paste: two hostile types, one atomic batch,
+				// cross-role target skipped, batch undo restores.
+				int bat = Terraria.ID.NPCID.CaveBat;
+				int eye = Terraria.ID.NPCID.DemonEye;
+				int guide = Terraria.ID.NPCID.Guide;
+				AiSettingsSystem.SetSessionTypeRule(bat, HostileSetting.Vanilla);
+				CatalogClipboard.CopyFrom(bat, CreatureCategory.Hostile);
+				var skipped = new System.Collections.Generic.List<int>();
+				var batch = CatalogClipboard.BuildPaste(
+					new[] { eye, guide },
+					new[] { CreatureCategory.Hostile, CreatureCategory.Town },
+					AiScope.Session, AiPolicy.Revision, skipped);
+				Check("paste-builds", batch != null && batch.Length == 1);
+				Check("paste-skips-town", skipped.Count == 1 && skipped[0] == guide);
+				Check("paste-applies",
+					AiMutation.ApplyBatchValidated(batch, 5) == MutationResult.Applied &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Vanilla);
+				Check("paste-undo-atomic",
+					AiMutation.UndoValidated(5) == MutationResult.Applied &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
+				AiSettingsSystem.ClearSession();
+				CatalogClipboard.Clear();
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CATALOGFIXTURE EXCEPTION: " + e);
+			}
+			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
