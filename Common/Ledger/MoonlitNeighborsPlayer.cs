@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.UI;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
@@ -191,6 +192,32 @@ namespace MoonlitNeighbors.Common.Ledger
 				capabilityTimer = 0;
 				Capability = ThreatLedger.CapabilityMultiplier(Player);
 			}
+		}
+
+		// Recent-encounter recording (#79): local player only,
+		// at event time, from the damage source itself. A direct
+		// NPC source is verified against the live slot right
+		// now (same slot, same type, active); anything else,
+		// including projectiles whose owner cannot be proven,
+		// is recorded as an honest unknown.
+		public override void OnHurt(Player.HurtInfo info)
+		{
+			if (Main.netMode == NetmodeID.Server ||
+				Player.whoAmI != Main.myPlayer)
+				return;
+			int tick = (int)Main.GameUpdateCount;
+			PlayerDeathReason source = info.DamageSource;
+			int npcIndex = source?.SourceNPCIndex ?? -1;
+			if (npcIndex >= 0 && npcIndex < Main.maxNPCs)
+			{
+				NPC npc = Main.npc[npcIndex];
+				if (npc != null && npc.active && npc.life > 0)
+				{
+					RecentCreatures.Record(npc.type, true, tick);
+					return;
+				}
+			}
+			RecentCreatures.Record(0, false, tick);
 		}
 
 		public override void Kill(double damage, int hitDirection, bool pvp, PlayerDeathReason damageSource)

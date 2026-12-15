@@ -59,8 +59,10 @@ namespace MoonlitNeighbors.Common.Systems
 	{
 		private struct UndoEntry
 		{
-			public AiChangeRequest Change;
-			public int PreviousSetting;
+			// One change, or one atomic batch (#80): parallel
+			// arrays, reverted together or not at all.
+			public AiChangeRequest[] Changes;
+			public int[] PreviousSettings;
 			public int RevisionAfter;
 		}
 
@@ -106,11 +108,66 @@ namespace MoonlitNeighbors.Common.Systems
 
 			UndoBySender[sender] = new UndoEntry
 			{
-				Change = request,
-				PreviousSetting = previous,
+				Changes = new[] { request },
+				PreviousSettings = new[] { previous },
 				RevisionAfter = AiPolicy.Revision
 			};
 			return MutationResult.Applied;
+		}
+
+		// Atomic batch (#80): every change is validated before
+		// any is applied; one undo entry covers the whole batch.
+		// A stale or invalid member rejects the batch whole, so
+		// a copy/paste can never half-land.
+		public static MutationResult ApplyBatchValidated(
+			AiChangeRequest[] requests, int sender)
+		{
+			if (requests == null || requests.Length == 0 ||
+				requests.Length > 64)
+				return MutationResult.Invalid;
+			for (int i = 0; i < requests.Length; i++)
+			{
+				AiChangeRequest r = requests[i];
+				if (!Enum.IsDefined(typeof(AiRuleKind), r.Kind) ||
+					!Enum.IsDefined(typeof(AiScope), r.Scope) ||
+					!SettingInRange(r.Kind, r.Setting) ||
+					!AiSettingsSystem.TryIdentity(r.Type, out _, out _))
+					return MutationResult.Invalid;
+				if (r.ExpectedRevision != AiPolicy.Revision)
+					return MutationResult.StaleRevision;
+			}
+			var previous = new int[requests.Length];
+			for (int i = 0; i < requests.Length; i++)
+			{
+				previous[i] = CurrentSetting(requests[i].Type,
+					requests[i].Kind, requests[i].Scope);
+				if (!ApplySetting(requests[i].Type, requests[i].Kind,
+						requests[i].Scope, requests[i].Setting))
+				{
+					// Roll back the partial batch: settings are
+					// plain table writes, so restoring the
+					// captured values is exact.
+					for (int j = 0; j < i; j++)
+						ApplySetting(requests[j].Type, requests[j].Kind,
+							requests[j].Scope, previous[j]);
+					return MutationResult.Invalid;
+				}
+			}
+			UndoBySender[sender] = new UndoEntry
+			{
+				Changes = requests,
+				PreviousSettings = previous,
+				RevisionAfter = AiPolicy.Revision
+			};
+			return MutationResult.Applied;
+		}
+
+		public static MutationResult ApplyBatch(
+			AiChangeRequest[] requests, int sender)
+		{
+			if (!CanEdit(sender))
+				return MutationResult.Denied;
+			return ApplyBatchValidated(requests, sender);
 		}
 
 		public static MutationResult Undo(int sender)
@@ -129,10 +186,13 @@ namespace MoonlitNeighbors.Common.Systems
 			// state: any later accepted change makes it stale.
 			if (entry.RevisionAfter != AiPolicy.Revision)
 				return MutationResult.StaleRevision;
-			AiChangeRequest change = entry.Change;
-			if (!ApplySetting(change.Type, change.Kind, change.Scope,
-					entry.PreviousSetting))
-				return MutationResult.Invalid;
+			for (int i = entry.Changes.Length - 1; i >= 0; i--)
+			{
+				AiChangeRequest change = entry.Changes[i];
+				if (!ApplySetting(change.Type, change.Kind, change.Scope,
+						entry.PreviousSettings[i]))
+					return MutationResult.Invalid;
+			}
 			UndoBySender.Remove(sender);
 			return MutationResult.Applied;
 		}

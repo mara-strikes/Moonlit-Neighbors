@@ -8,6 +8,26 @@ namespace MoonlitNeighbors
 {
 	public class MoonlitNeighbors : Mod
 	{
+		// Creature browser keybinds (#78/#79). Rebindable in the
+		// game's own Controls menu; defaults are plain letters
+		// that do not collide with vanilla bindings.
+		public static ModKeybind BrowserKeybind;
+		public static ModKeybind InspectKeybind;
+
+		public override void Load()
+		{
+			BrowserKeybind = KeybindLoader.RegisterKeybind(this,
+				"Creature AI browser", Microsoft.Xna.Framework.Input.Keys.K);
+			InspectKeybind = KeybindLoader.RegisterKeybind(this,
+				"Inspect creature", Microsoft.Xna.Framework.Input.Keys.L);
+		}
+
+		public override void Unload()
+		{
+			BrowserKeybind = null;
+			InspectKeybind = null;
+		}
+
 		public override object Call(params object[] args) => ModCallApi.HandleCall(args);
 
 		public override void HandlePacket(BinaryReader reader, int whoAmI)
