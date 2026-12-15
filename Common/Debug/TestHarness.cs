@@ -34,6 +34,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
+		private static bool RetreatMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -771,8 +773,134 @@ namespace MoonlitNeighbors.Common.Debug
 				Log($"earned DONE era={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} boss1={NPC.downedBoss1} plantera={NPC.downedPlantBoss} exceptions={earnedExceptions}\nHARNESS DONE");
 		}
 
+		// Retreat-rescue check (#72): drives RaidNPC.PostAI directly
+		// (no physics step, so any position change is the rescue
+		// itself) for trapped retreaters, a trapped attacker and an
+		// open-sky retreater, and logs distances to the anchor.
+		private static NPC MakeRaidNpc(Vector2 center, Vector2 anchor,
+			bool retreating, bool leader)
+		{
+			int i = NPC.NewNPC(new EntitySource_Misc("hystest-retreat"),
+				(int)center.X, (int)center.Y, NPCID.Zombie);
+			if (i < 0 || i >= Main.maxNPCs) return null;
+			NPC npc = Main.npc[i];
+			var r = npc.GetGlobalNPC<RaidNPC>();
+			r.IsRaid = true;
+			r.IsLeader = leader;
+			r.Retreating = retreating;
+			r.Anchor = anchor;
+			npc.Center = center;
+			npc.velocity = Vector2.Zero;
+			npc.despawnEncouraged = false;
+			npc.timeLeft = 60 * 60 * 10;
+			return npc;
+		}
+
+		private static void FillSolid(int cx, int cy, int halfW, int halfH)
+		{
+			for (int x = cx - halfW; x <= cx + halfW; x++)
+				for (int y = cy - halfH; y <= cy + halfH; y++)
+					Place(x, y, TileID.StoneSlab);
+		}
+
+		private static void ClearRect(int cx, int cy, int halfW, int halfH)
+		{
+			for (int x = cx - halfW; x <= cx + halfW; x++)
+				for (int y = cy - halfH; y <= cy + halfH; y++)
+					Clear(x, y);
+		}
+
+		private static void RunRetreat()
+		{
+			var (ax, ay) = BuildLayout();
+			Vector2 anchor = new Vector2(ax * 16f, ay * 16f);
+			Log($"retreat72 layout={Layout} anchorTile={ax},{ay}");
+
+			// A: leader + follower encased in a large solid block
+			// east of town (away = east), no outward opening within
+			// the bounded rescue search. Expect: no inward move at
+			// the 181-tick rescue, no move at all, and the retreat
+			// timeout cleanup deactivates each exactly once.
+			int txA = ax + 60, tyA = ay;
+			FillSolid(txA, tyA, 10, 6);
+			NPC leader = MakeRaidNpc(new Vector2(txA * 16f, tyA * 16f), anchor, true, true);
+			NPC follower = MakeRaidNpc(new Vector2((txA + 2) * 16f, tyA * 16f), anchor, true, false);
+			float distA0 = Vector2.Distance(leader.Center, anchor);
+			float distF0 = Vector2.Distance(follower.Center, anchor);
+			float minDistA = distA0, minDistF = distF0;
+			int leaderOffAt = -1, followerOffAt = -1, leaderOffCount = 0, followerOffCount = 0;
+			bool leaderWasActive = true, followerWasActive = true;
+			for (int t = 1; t <= 1250; t++)
+			{
+				if (leader.active) leader.GetGlobalNPC<RaidNPC>().PostAI(leader);
+				if (follower.active) follower.GetGlobalNPC<RaidNPC>().PostAI(follower);
+				if (leader.active) minDistA = Math.Min(minDistA, Vector2.Distance(leader.Center, anchor));
+				if (follower.active) minDistF = Math.Min(minDistF, Vector2.Distance(follower.Center, anchor));
+				if (leaderWasActive && !leader.active) { leaderOffAt = t; leaderOffCount++; }
+				if (followerWasActive && !follower.active) { followerOffAt = t; followerOffCount++; }
+				leaderWasActive = leader.active; followerWasActive = follower.active;
+				if (t == 250)
+					Log($"retreat72 A t=250 leaderActive={leader.active} leaderDist={Vector2.Distance(leader.Center, anchor):F0} followerActive={follower.active} followerDist={Vector2.Distance(follower.Center, anchor):F0} startLeader={distA0:F0} startFollower={distF0:F0}");
+			}
+			bool passA = minDistA >= distA0 - 0.01f && minDistF >= distF0 - 0.01f
+				&& leaderOffAt > 250 && followerOffAt > 250
+				&& leaderOffCount == 1 && followerOffCount == 1;
+			Log($"retreat72 A RESULT pass={passA} minLeaderDist={minDistA:F0} minFollowerDist={minDistF:F0} leaderOffAt={leaderOffAt} followerOffAt={followerOffAt} leaderOffCount={leaderOffCount} followerOffCount={followerOffCount}");
+
+			// B: retreater in a small solid pocket west of town with
+			// open ground further west. Expect the rescue at tick
+			// 181 to move it outward (distance grows), landing on a
+			// non-solid centre tile.
+			int txB = ax - 60, tyB = ay;
+			ClearRect(txB - 8, tyB, 5, 3);
+			FillSolid(txB, tyB, 3, 3);
+			NPC esc = MakeRaidNpc(new Vector2(txB * 16f, tyB * 16f), anchor, true, false);
+			float distB0 = Vector2.Distance(esc.Center, anchor);
+			float distB181 = -1f; bool solidB181 = true;
+			for (int t = 1; t <= 250; t++)
+			{
+				if (esc.active) esc.GetGlobalNPC<RaidNPC>().PostAI(esc);
+				if (t == 181) { distB181 = Vector2.Distance(esc.Center, anchor); solidB181 = SolidAt(esc.Center); }
+			}
+			bool passB = distB181 > distB0 && !solidB181 && esc.active;
+			Log($"retreat72 B RESULT pass={passB} startDist={distB0:F0} distAt181={distB181:F0} solidAt181={solidB181} activeAt250={esc.active} endDist={Vector2.Distance(esc.Center, anchor):F0}");
+			esc.active = false;
+
+			// C: still-attacking NPC encased east/above town.
+			// Vanilla-compatible behaviour is unchanged: at tick 181
+			// it is rescued halfway toward the anchor.
+			int txC = ax + 40, tyC = ay - 20;
+			FillSolid(txC, tyC, 6, 6);
+			NPC atk = MakeRaidNpc(new Vector2(txC * 16f, tyC * 16f), anchor, false, false);
+			float distC0 = Vector2.Distance(atk.Center, anchor);
+			float distC181 = -1f; bool solidC181 = true;
+			for (int t = 1; t <= 200; t++)
+			{
+				if (atk.active) atk.GetGlobalNPC<RaidNPC>().PostAI(atk);
+				if (t == 181) { distC181 = Vector2.Distance(atk.Center, anchor); solidC181 = SolidAt(atk.Center); }
+			}
+			bool passC = distC181 > 0f && distC181 < distC0 * 0.75f && !solidC181;
+			Log($"retreat72 C RESULT pass={passC} startDist={distC0:F0} distAt181={distC181:F0} solidAt181={solidC181}");
+			atk.active = false;
+
+			// D: sky comparison. Retreater in open air, never solid:
+			// no rescue, no teleport, position untouched.
+			Vector2 skyPos = new Vector2((ax + 60) * 16f, (ay - 40) * 16f);
+			ClearRect(ax + 60, ay - 40, 4, 4);
+			NPC sky = MakeRaidNpc(skyPos, anchor, true, false);
+			for (int t = 1; t <= 250; t++)
+				if (sky.active) sky.GetGlobalNPC<RaidNPC>().PostAI(sky);
+			bool passD = sky.active && Vector2.Distance(sky.Center, skyPos) < 0.01f;
+			Log($"retreat72 D RESULT pass={passD} active={sky.active} moved={Vector2.Distance(sky.Center, skyPos):F1} solidAtStart={SolidAt(skyPos)}");
+			sky.active = false;
+
+			Log($"retreat72 OVERALL pass={passA && passB && passC && passD} A={passA} B={passB} C={passC} D={passD}");
+			Log("HARNESS DONE");
+		}
+
 		private static void Run()
 		{
+			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
