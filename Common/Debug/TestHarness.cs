@@ -34,6 +34,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
+		private static bool FarMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -771,8 +773,342 @@ namespace MoonlitNeighbors.Common.Debug
 				Log($"earned DONE era={ThreatLedger.CurrentEra()} hardMode={Main.hardMode} boss1={NPC.downedBoss1} plantera={NPC.downedPlantBoss} exceptions={earnedExceptions}\nHARNESS DONE");
 		}
 
+		// #71 far-pressure exercise helpers. FarApartPressure is
+		// invoked via reflection so this same harness runs against
+		// the pre-fix build for the before numbers: the fix must
+		// not be load-bearing for its own baseline.
+		private static System.Reflection.MethodInfo FarMethod()
+		{
+			return typeof(BehaviourSystem).GetMethod("FarApartPressure",
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Static);
+		}
+
+		private static long FarCounter(string name)
+		{
+			var prop = typeof(BehaviourSystem).GetProperty(name,
+				System.Reflection.BindingFlags.Public |
+				System.Reflection.BindingFlags.Static);
+			return prop == null ? -1 : (long)prop.GetValue(null);
+		}
+
+		private static void FarClearSteers(int[,] cand)
+		{
+			for (int pi = 0; pi < cand.GetLength(0); pi++)
+				for (int k = 0; k < cand.GetLength(1); k++)
+				{
+					int idx = cand[pi, k];
+					if (idx < 0 || idx >= Main.maxNPCs)
+						continue;
+					NPC n = Main.npc[idx];
+					if (n != null && n.active)
+					{
+						SteerGlobalNPC.ClearSteer(n, SteerOwner.FarPressure);
+						SteerGlobalNPC.ClearSteer(n, SteerOwner.Behaviour);
+					}
+				}
+		}
+
+		// Alternate a small offset on players and candidates each
+		// round so idle/farm detection (which the natural server
+		// tick may or may not be advancing while this thread runs)
+		// never trips mid-exercise. Relative geometry is unchanged.
+		private static void FarJiggle(int[,] cand, int round)
+		{
+			float dx = round % 2 == 0 ? 8f : -8f;
+			for (int pi = 0; pi < cand.GetLength(0); pi++)
+			{
+				Player p = Main.player[pi];
+				if (p != null && p.active)
+					p.position.X += dx;
+				for (int k = 0; k < cand.GetLength(1); k++)
+				{
+					int idx = cand[pi, k];
+					if (idx >= 0 && idx < Main.maxNPCs &&
+						Main.npc[idx] != null && Main.npc[idx].active)
+						Main.npc[idx].position.X += dx;
+				}
+			}
+		}
+
+		// One far-pressure round. Returns per-player accepted
+		// FarPressure steers; distinctSteered counts distinct NPC
+		// indices steered, so a double claim shows up as
+		// total > distinct. Steers are cleared afterwards, standing
+		// in for the 55-tick expiry between real 60-tick rounds.
+		private static int[] FarRound(System.Reflection.MethodInfo far,
+			int[,] cand, int round, out int total, out int distinct)
+		{
+			FarJiggle(cand, round);
+			try { far.Invoke(null, null); }
+			catch (System.Reflection.TargetInvocationException e)
+			{
+				Log($"far invoke EXCEPTION round={round}: {e.InnerException}");
+			}
+			int players = cand.GetLength(0);
+			var counts = new int[players];
+			var seen = new System.Collections.Generic.HashSet<int>();
+			total = 0;
+			for (int pi = 0; pi < players; pi++)
+				for (int k = 0; k < cand.GetLength(1); k++)
+				{
+					int idx = cand[pi, k];
+					if (idx < 0 || idx >= Main.maxNPCs)
+						continue;
+					NPC n = Main.npc[idx];
+					if (n == null || !n.active)
+						continue;
+					var steer = n.GetGlobalNPC<SteerGlobalNPC>();
+					if (steer.IsSteering && steer.Owner == SteerOwner.FarPressure)
+					{
+						counts[pi]++;
+						total++;
+						seen.Add(idx);
+					}
+				}
+			distinct = seen.Count;
+			FarClearSteers(cand);
+			return counts;
+		}
+
+		// Dummy slots never joined, so tModLoader never ran its
+		// per-slot ModPlayer setup for them and GetModPlayer
+		// throws IndexOutOfRange (Player.TML.cs). Real joined
+		// players always have this done; do it for the dummies
+		// via the same internal entry the join path uses.
+		private static void FarEnsureModPlayer(Player p)
+		{
+			try { p.GetModPlayer<MoonlitNeighborsPlayer>(); return; }
+			catch { }
+			var setup = typeof(PlayerLoader).GetMethod("SetupPlayer",
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Static);
+			if (setup != null)
+				setup.Invoke(null, new object[] { p });
+		}
+
+		private static string FarCounts(int[] counts)
+		{
+			string s = "";
+			for (int i = 0; i < counts.Length; i++)
+				s += (i > 0 ? "," : "") + counts[i];
+			return s;
+		}
+
+		// #71: 8 distant eligible players, disjoint candidate
+		// groups of 4, shared cap 8 and per-player cap 2, so every
+		// round is saturated and rotation decides who is served.
+		// Then: denied steers, a disconnect, and a boss on one
+		// player. Ends with an allocation / per-round cost loop
+		// over the same workload (own counters, #69 not landed).
+		private static void RunFar()
+		{
+			for (int i = 0; i < Main.maxNPCs; i++)
+				if (Main.npc[i].active && Main.npc[i].townNPC)
+					Main.npc[i].active = false;
+			var (ax, ay) = BuildLayout();
+			Main.hardMode = true;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			config.Level = MoonlitNeighborsLevel.FullMoon;
+			config.ProbesEnabled = true;
+			config.ForecastEnabled = true;
+			config.MutualDarknessEnabled = false;
+			Main.dayTime = false;
+			Main.time = 1000;
+			Main.bloodMoon = false;
+			Main.eclipse = false;
+			Main.invasionType = 0;
+			Main.pumpkinMoon = false;
+			Main.snowMoon = false;
+
+			int[] townTypes = { NPCID.Guide, NPCID.Merchant, NPCID.Nurse };
+			for (int k = 0; k < townTypes.Length; k++)
+			{
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest-far"),
+					ax * 16 + (k - 1) * 32, ay * 16, townTypes[k]);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].homeless = false;
+					Main.npc[i].homeTileX = ax + (k - 1) * 2;
+					Main.npc[i].homeTileY = ay;
+					Main.npc[i].position = new Vector2(
+						(ax + (k - 1) * 2) * 16f, ay * 16f);
+				}
+			}
+			TownAnchor.Refresh();
+			Vector2 town = RaidSystem.TownAnchor();
+			Log($"far setup townAnchor={town} housed={TownAnchor.HousedNpcCount}");
+
+			const int Players = 8;
+			const int PerGroup = 4;
+			var cand = new int[Players, PerGroup];
+			int spawned = 0;
+			for (int pi = 0; pi < Players; pi++)
+			{
+				Player p = Main.player[pi];
+				p.active = true;
+				FarEnsureModPlayer(p);
+				p.name = "far" + pi;
+				p.position = town + new Vector2(3000f + pi * 3520f, 0f);
+				p.statLife = p.statLifeMax = 1000;
+				p.immune = true;
+				p.immuneTime = 100000;
+				for (int k = 0; k < PerGroup; k++)
+				{
+					int idx = NPC.NewNPC(new EntitySource_Misc("hystest-far"),
+						(int)(p.Center.X + 800f + k * 80f), (int)p.Center.Y,
+						NPCID.Zombie);
+					cand[pi, k] = idx;
+					if (idx >= 0 && idx < Main.maxNPCs)
+					{
+						spawned++;
+						NPC n = Main.npc[idx];
+						n.target = pi;
+						n.despawnEncouraged = false;
+						n.timeLeft = 60 * 60 * 10;
+					}
+				}
+			}
+			int sample = cand[0, 0];
+			EnemyTraits st = sample >= 0
+				? TraitClassifier.Classify(Main.npc[sample])
+				: default;
+			Log($"far setup players={Players} candidates={spawned} sampleHandling={st.Handling} sampleTier={(sample >= 0 ? Behaviour.TierFor(Main.npc[sample], st).ToString() : "?")}");
+
+			var far = FarMethod();
+			if (far == null)
+			{
+				Log("far RESULT pass=False reason=FarApartPressure-not-found");
+				Log("HARNESS DONE");
+				return;
+			}
+
+			bool ok = true;
+			// Fairness: 4 saturated rounds. Everyone must be served
+			// within any 2 consecutive rounds, nobody over the
+			// per-player cap, total never over the shared cap, and
+			// no NPC claimed twice in a round.
+			var servedTotal = new int[Players];
+			for (int r = 0; r < 4; r++)
+			{
+				int[] counts = FarRound(far, cand, r, out int total, out int distinct);
+				for (int pi = 0; pi < Players; pi++)
+					servedTotal[pi] += counts[pi];
+				bool roundOk = total == 8 && distinct == total;
+				for (int pi = 0; pi < Players; pi++)
+					if (counts[pi] > 2)
+						roundOk = false;
+				if (r % 2 == 1)
+					for (int pi = 0; pi < Players; pi++)
+						if (servedTotal[pi] == 0)
+							roundOk = false;
+				ok &= roundOk;
+				Log($"far round={r} counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+			}
+			Log($"far fairness servedTotal=[{FarCounts(servedTotal)}]");
+
+			// Denied steers: player 0's first two candidates are
+			// already under a Critical Behaviour steer. A rival
+			// Ambient FarPressure order on one of them must be
+			// refused outright, and the round must neither claim
+			// nor count them: player 0 is served by its remaining
+			// candidates only.
+			for (int k = 0; k < 2; k++)
+			{
+				NPC n = Main.npc[cand[0, k]];
+				bool pre = SteerGlobalNPC.SetSteer(n, SteerMode.BiasAway,
+					n.Center + new Vector2(100f, 0f), 0.3f, 100000, 0f,
+					SteerPriority.Critical, SteerOwner.Behaviour);
+				Log($"far denied preSteer k={k} accepted={pre}");
+			}
+			NPC deniedNpc = Main.npc[cand[0, 0]];
+			bool denied = !SteerGlobalNPC.SetSteer(deniedNpc,
+				SteerMode.BiasToward, Main.player[0].Center, 0.22f, 55, 0f,
+				SteerPriority.Ambient, SteerOwner.FarPressure);
+			Log($"far denied rivalOrderRefused={denied}");
+			ok &= denied;
+			{
+				int[] counts = FarRound(far, cand, 4, out int total, out int distinct);
+				// counts only ever count FarPressure-owned steers,
+				// so counts[0] == 2 with two of player 0's four
+				// candidates pre-steered proves the pair was
+				// neither claimed nor counted: the only candidates
+				// left to serve player 0 are the other two.
+				bool roundOk = counts[0] == 2 && total <= 8 && distinct == total;
+				ok &= roundOk;
+				Log($"far denied round counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+				FarClearSteers(cand);
+			}
+
+			// Disconnect: player 2 leaves. No steers for them, the
+			// round still saturates from the remaining players.
+			Main.player[2].active = false;
+			{
+				int[] counts = FarRound(far, cand, 5, out int total, out int distinct);
+				bool roundOk = counts[2] == 0 && total == 8 && distinct == total;
+				ok &= roundOk;
+				Log($"far disconnect round counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+			}
+			Main.player[2].active = true;
+
+			// Boss: an Eye targeting player 5 exempts only player 5.
+			int bossIdx = NPC.NewNPC(new EntitySource_Misc("hystest-far"),
+				(int)(Main.player[5].Center.X + 100f),
+				(int)Main.player[5].Center.Y, NPCID.EyeofCthulhu);
+			if (bossIdx >= 0 && bossIdx < Main.maxNPCs)
+			{
+				Main.npc[bossIdx].target = 5;
+				Main.npc[bossIdx].despawnEncouraged = false;
+				Main.npc[bossIdx].timeLeft = 60 * 60 * 10;
+			}
+			Log($"far boss spawned idx={bossIdx} bossFlag={(bossIdx >= 0 ? Main.npc[bossIdx].boss.ToString() : "?")}");
+			for (int br = 0; br < 2; br++)
+			{
+				int[] counts = FarRound(far, cand, 6 + br, out int total, out int distinct);
+				// Second round must wrap past the exempt player 5
+				// and still serve player 0: the boss exempts one
+				// player, it does not stall the scan.
+				bool roundOk = counts[5] == 0 && total == 8 && distinct == total &&
+					(br == 0 || counts[0] == 2);
+				ok &= roundOk;
+				Log($"far boss round={br} counts=[{FarCounts(counts)}] total={total} distinct={distinct} ok={roundOk}");
+			}
+			if (bossIdx >= 0 && bossIdx < Main.maxNPCs)
+				Main.npc[bossIdx].active = false;
+
+			// Cost loop over the same saturated workload: per-round
+			// wall time and managed allocations on this thread,
+			// invoke only (counting and clearing stay outside).
+			const int PerfRounds = 200;
+			var perRoundTicks = new long[PerfRounds];
+			long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+			long roundsBefore = FarCounter("FarRounds");
+			long npcScansBefore = FarCounter("FarNpcSlotsScanned");
+			long bossScansBefore = FarCounter("FarBossSlotsScanned");
+			var sw = new System.Diagnostics.Stopwatch();
+			for (int r = 0; r < PerfRounds; r++)
+			{
+				FarJiggle(cand, r);
+				sw.Restart();
+				far.Invoke(null, null);
+				sw.Stop();
+				perRoundTicks[r] = sw.ElapsedTicks;
+				FarClearSteers(cand);
+			}
+			long allocBytes = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+			Array.Sort(perRoundTicks);
+			double TickToUs = 1000000.0 / System.Diagnostics.Stopwatch.Frequency;
+			long p50 = perRoundTicks[PerfRounds / 2];
+			long p99 = perRoundTicks[(int)(PerfRounds * 0.99)];
+			long max = perRoundTicks[PerfRounds - 1];
+			Log($"farperf rounds={PerfRounds} allocBytes={allocBytes} allocPerRound={allocBytes / (double)PerfRounds:F1} p50us={p50 * TickToUs:F1} p99us={p99 * TickToUs:F1} maxus={max * TickToUs:F1} farRoundsDelta={(roundsBefore < 0 ? -1 : FarCounter("FarRounds") - roundsBefore)} npcScansDelta={(npcScansBefore < 0 ? -1 : FarCounter("FarNpcSlotsScanned") - npcScansBefore)} bossScansDelta={(bossScansBefore < 0 ? -1 : FarCounter("FarBossSlotsScanned") - bossScansBefore)} maxNPCs={Main.maxNPCs} maxPlayers={Main.maxPlayers}");
+			Log($"far RESULT pass={ok}");
+			Log("HARNESS DONE");
+		}
+
 		private static void Run()
 		{
+			if (FarMode) { RunFar(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
