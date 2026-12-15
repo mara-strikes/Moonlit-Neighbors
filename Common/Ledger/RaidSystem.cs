@@ -999,6 +999,7 @@ namespace MoonlitNeighbors.Common.Ledger
 		private int lastHitDamage;
 		private int lastEnvHitTick = -100000;
 		private int retargetTimer;
+		private bool retargetPhased;
 
 		// Slot reuse must never inherit raid identity (issue #37).
 		// SetDefaults runs on spawn/transform, OnSpawn on spawn;
@@ -1018,6 +1019,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			lastHitDamage = 0;
 			lastEnvHitTick = -100000;
 			retargetTimer = 0;
+			retargetPhased = false;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -1100,6 +1102,18 @@ namespace MoonlitNeighbors.Common.Ledger
 			// Target preference bends toward high-pressure and marked
 			// players, away from grace and idle farmers. Re-rolled on a
 			// timer, weighted, never a hard lock.
+			// First roll is phased by slot (#70): a wave spawns on one
+			// tick, and unphased timers made every raider re-roll on
+			// the same tick forever. Seeding the timer from whoAmI
+			// (the codebase's usual phase source) spreads first rolls
+			// over ticks 1..120: never later than the old fixed 120,
+			// so initial targeting is not delayed, and the 120-tick
+			// period is unchanged afterwards.
+			if (!retargetPhased)
+			{
+				retargetPhased = true;
+				retargetTimer = npc.whoAmI % 120;
+			}
 			if (++retargetTimer >= 120)
 			{
 				retargetTimer = 0;
@@ -1112,7 +1126,16 @@ namespace MoonlitNeighbors.Common.Ledger
 		private int PickTarget(NPC npc)
 		{
 			float total = 0f;
-			float[] weights = new float[Main.maxPlayers];
+			// Stack scratch, not a heap array (#70): this ran per
+			// raider per re-roll, allocating float[Main.maxPlayers]
+			// (1,020 payload bytes) every time. stackalloc is
+			// uninitialised, so Clear is load-bearing: skipped
+			// slots (inactive, dead, unperceived) are read as 0 by
+			// the scan below exactly as the zero-filled array read.
+			// Player order, weights, and the single RNG draw for a
+			// nonempty roll are unchanged.
+			Span<float> weights = stackalloc float[Main.maxPlayers];
+			weights.Clear();
 			for (int i = 0; i < Main.maxPlayers; i++)
 			{
 				Player player = Main.player[i];
