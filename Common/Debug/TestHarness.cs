@@ -28,6 +28,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_ECON") == "1";
 		private static bool ClassifyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
+		private static bool PolicyMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
@@ -70,6 +72,134 @@ namespace MoonlitNeighbors.Common.Debug
 				try { Run(); }
 				catch (Exception e) { Log("HARNESS EXCEPTION: " + e); }
 			});
+		}
+
+		// #73 resolver fixtures: pure AiPolicy.Resolve calls with
+		// synthetic traits, no NPC instances, so precedence, caps,
+		// the leader floor and safety exclusions are proven without
+		// a live fight. Layers are restored afterwards.
+		private static void RunPolicyFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"POLICYFIXTURE PASS {name}"); }
+				else { fail++; Log($"POLICYFIXTURE FAIL {name}"); }
+			}
+			EnemyTraits Fighter() => new EnemyTraits
+			{
+				Movement = MovementFamily.Ground,
+				Attack = AttackStyle.Contact,
+				Handling = Handling.Steerable,
+				Humanoid = true, LifeMax = 200, Damage = 20
+			};
+			try
+			{
+				// Empty rules: native tier passes through untouched.
+				var p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("empty-rules-native", p.Tier == Intelligence.Cunning &&
+					!p.Released && p.SourceKind == PolicySourceKind.Inherited);
+
+				// Server all-rule applies, then a world type rule
+				// overrides it, then a session group rule does NOT
+				// beat the world type rule (layer before kind).
+				AiPolicy.Server.All = HostileSetting.Instinct;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("server-all", p.Tier == Intelligence.Instinct &&
+					p.Layer == PolicyLayer.Server &&
+					p.SourceKind == PolicySourceKind.All);
+				AiPolicy.World.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Tactician });
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("world-type-over-server-all",
+					p.Tier == Intelligence.Tactician &&
+					p.Layer == PolicyLayer.World &&
+					p.SourceKind == PolicySourceKind.Type);
+				AiPolicy.Session.Groups[(int)AiGroup.Humanoid] =
+					HostileSetting.Instinct;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("session-group-over-world-type",
+					p.Tier == Intelligence.Instinct &&
+					p.Layer == PolicyLayer.Session &&
+					p.SourceKind == PolicySourceKind.Group);
+				AiPolicy.Session.Groups[(int)AiGroup.Humanoid] =
+					HostileSetting.Inherit;
+
+				// Vanilla releases entirely.
+				AiPolicy.World.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Vanilla });
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("vanilla-releases", p.Released &&
+					p.Tier == Intelligence.Dumb);
+				AiPolicy.World.Compile(100, null, null);
+
+				// Safety exclusion beats a Tactician type rule.
+				var boss = Fighter(); boss.Handling = Handling.Exempt;
+				AiPolicy.Server.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Tactician });
+				p = AiPolicy.Resolve(42, 0, boss,
+					Intelligence.Cunning, true, HostileSetting.Inherit);
+				Check("exempt-beats-rule", p.Released &&
+					p.Clamp == PolicyClamp.Exempt);
+				AiPolicy.Server.Compile(100, null, null);
+				AiPolicy.Server.All = HostileSetting.Inherit;
+
+				// Ambient-only promotion caps at Instinct.
+				var unknown = Fighter();
+				unknown.Handling = Handling.AmbientOnly; unknown.Humanoid = false;
+				AiPolicy.Server.All = HostileSetting.Tactician;
+				p = AiPolicy.Resolve(42, 0, unknown,
+					Intelligence.Dumb, false, HostileSetting.Inherit);
+				Check("ambient-cap", p.Tier == Intelligence.Instinct &&
+					p.Clamp == PolicyClamp.AmbientOnlyCap);
+
+				// Slime family caps at Instinct even as leader.
+				p = AiPolicy.Resolve(42, 1, Fighter(),
+					Intelligence.Dumb, true, HostileSetting.Inherit);
+				Check("slime-cap-no-leader-tactics",
+					p.Tier == Intelligence.Instinct);
+
+				// Leader floor: steerable fighter floored to
+				// Cunning; player cap applied after the floor
+				// still wins and reports PlayerCap.
+				AiPolicy.Server.All = HostileSetting.Inherit;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Instinct, true, HostileSetting.Inherit);
+				Check("leader-floor", p.Tier == Intelligence.Cunning);
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Instinct, true, HostileSetting.Instinct);
+				Check("player-cap-after-floor",
+					p.Tier == Intelligence.Instinct &&
+					p.Clamp == PolicyClamp.PlayerCap);
+
+				// Orphaned / invalid type ids never index blindly.
+				AiPolicy.World.Compile(10, new[] { -3, 999 },
+					new[] { HostileSetting.Tactician, HostileSetting.Tactician });
+				p = AiPolicy.Resolve(5, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("orphan-ids-inactive",
+					p.Tier == Intelligence.Cunning &&
+					p.SourceKind == PolicySourceKind.Inherited);
+				AiPolicy.World.Compile(0, null, null);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("POLICYFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				AiPolicy.Server.Clear();
+				AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				AiPolicy.BumpRevision();
+			}
+			Log($"POLICYFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -773,6 +903,7 @@ namespace MoonlitNeighbors.Common.Debug
 
 		private static void Run()
 		{
+			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
