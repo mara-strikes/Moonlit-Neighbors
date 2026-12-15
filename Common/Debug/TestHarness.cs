@@ -100,6 +100,157 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 		}
 
+		// Perf step (#69): Step() plus the two ambient systems the
+		// old perf workload never drove (ScentSystem and
+		// BehaviourSystem.PostUpdateWorld), so the baseline covers
+		// the hot paths it claims to cover. Other harness modes
+		// keep the original Step() untouched.
+		private static void PerfStep(int ticks)
+		{
+			var director = ModContent.GetInstance<DirectorSystem>();
+			var raid = ModContent.GetInstance<RaidSystem>();
+			var forecast = ModContent.GetInstance<ForecastSystem>();
+			var threat = ModContent.GetInstance<ThreatCache>();
+			var scent = ModContent.GetInstance<ScentSystem>();
+			var behaviour = ModContent.GetInstance<BehaviourSystem>();
+			for (int t = 0; t < ticks; t++)
+			{
+				Main.time += 1;
+				if (Main.dayTime && Main.time >= 54000) { Main.dayTime = false; Main.time = 0; }
+				else if (!Main.dayTime && Main.time >= 32400) { Main.dayTime = true; Main.time = 0; }
+				director.PostUpdateWorld();
+				ThreatLedger.Instance.PostUpdateWorld();
+				forecast.PostUpdateWorld();
+				raid.PostUpdateWorld();
+				scent.PostUpdateWorld();
+				behaviour.PostUpdateWorld();
+				ModContent.GetInstance<DefenceSystem>().PostUpdateWorld();
+				threat.PostUpdateNPCs();
+				for (int i = 0; i < Main.maxNPCs; i++)
+				{
+					NPC n = Main.npc[i];
+					if (n.active)
+					{
+						try { n.UpdateNPC(i); } catch (Exception e) { Log($"npc update exception type={n.type}: {e.Message}"); n.active = false; }
+					}
+				}
+			}
+		}
+
+		private static void ClearHostiles()
+		{
+			for (int i = 0; i < Main.maxNPCs; i++)
+				if (Main.npc[i].active && !Main.npc[i].townNPC)
+					Main.npc[i].active = false;
+		}
+
+		private static void SpawnPerfZombies(Vector2 anchor, int count)
+		{
+			int ax = (int)(anchor.X / 16f), ay = (int)(anchor.Y / 16f);
+			for (int k = 0; k < count; k++)
+			{
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest"), ax * 16 + (k % 30 - 15) * 32, ay * 16 - 64, NPCID.Zombie);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].despawnEncouraged = false;
+					Main.npc[i].timeLeft = 60 * 60 * 10;
+					SteerGlobalNPC.SetSteer(Main.npc[i], SteerMode.BiasToward, anchor, 0.3f, 100000);
+				}
+			}
+		}
+
+		// Drive the scent grid to its 8,192-cell cap (#69/#83):
+		// one deposit per cell over a 140x60 cell field around the
+		// anchor. The grid is coordinate-only, so the field does
+		// not need to be inside the world.
+		private static void FillScentGrid(Vector2 anchor)
+		{
+			for (int dx = -70; dx < 70; dx++)
+				for (int dy = -30; dy < 30; dy++)
+					Scent.Deposit(
+						anchor + new Vector2(
+							dx * Scent.CellPixels + 128f,
+							dy * Scent.CellPixels + 128f),
+						ScentKind.Death, 4f);
+			Log($"perfbase scentfill cells={Scent.CellCount}");
+		}
+
+		// Far-pressure setup (#69): a second dummy player 4,200px
+		// east of town (past the 2,500px town radius), ringed by
+		// non-dumb steerable hostiles 700-1,500px out, inside
+		// BehaviourSystem.FarApartPressure's candidate band.
+		private static void SetupFarPressure(Vector2 anchor)
+		{
+			Main.dayTime = true;
+			Main.time = 20000;
+			Vector2 far = anchor + new Vector2(4200f, 0f);
+			Player p = Main.player[1];
+			p.active = true;
+			p.name = "hystest-far";
+			p.position = far;
+			p.statLife = p.statLifeMax = 1000;
+			p.immune = true;
+			p.immuneTime = 100000;
+			for (int k = 0; k < 80; k++)
+			{
+				double ang = k * (Math.PI * 2.0 / 80.0);
+				float r = 700f + (k % 5) * 200f;
+				Vector2 pos = far + new Vector2(
+					(float)Math.Cos(ang) * r, (float)Math.Sin(ang) * r * 0.5f);
+				int type = k % 2 == 0 ? NPCID.DemonEye : NPCID.SkeletonArcher;
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest"),
+					(int)pos.X, (int)pos.Y, type);
+				if (i >= 0 && i < Main.maxNPCs)
+				{
+					Main.npc[i].despawnEncouraged = false;
+					Main.npc[i].timeLeft = 60 * 60 * 10;
+					Main.npc[i].target = 1;
+				}
+			}
+		}
+
+		private static void RunPerfVariant(string name, Vector2 anchor,
+			Action setup, Action beforeRun = null)
+		{
+			ClearHostiles();
+			Main.player[1].active = false;
+			Scent.Clear();
+			setup();
+			PerfProbe.Enabled = false;
+			PerfStep(120); // warmup, unmeasured
+			for (int run = 1; run <= 2; run++)
+			{
+				beforeRun?.Invoke();
+				PerfProbe.Reset();
+				PerfProbe.Enabled = true;
+				var sw = System.Diagnostics.Stopwatch.StartNew();
+				PerfStep(600);
+				sw.Stop();
+				PerfProbe.Enabled = false;
+				Log($"perfbase variant={name} run={run} ticks=600 totalMs={sw.ElapsedMilliseconds} msPerTick={sw.ElapsedMilliseconds / 600.0:F3} scentCells={Scent.CellCount} frameEma={PerfSystem.FrameMsEma:F2} degraded={PerfSystem.Degraded}");
+				foreach (string line in PerfProbe.Report().Split('\n'))
+					if (line.Length > 0)
+						Log($"{line} variant={name} run={run}");
+			}
+		}
+
+		// Baseline measurement (#69): per-path p50/p95/p99 +
+		// allocation deltas for the named hot paths, per workload
+		// variant. Variants: the pre-existing 150-zombie workload
+		// (now driving scent + behaviour too), a saturated scent
+		// grid at the 8,192 cap, and far-apart-player pressure.
+		private static void RunPerf(Vector2 anchor)
+		{
+			RunPerfVariant("existing", anchor,
+				() => SpawnPerfZombies(anchor, 150));
+			RunPerfVariant("saturated-scent", anchor,
+				() => { SpawnPerfZombies(anchor, 150); FillScentGrid(anchor); },
+				() => FillScentGrid(anchor));
+			RunPerfVariant("far-pressure", anchor,
+				() => SetupFarPressure(anchor));
+			Log("HARNESS DONE");
+		}
+
 		private static int RaidCount(out int leaders, out string sample, Vector2 anchor)
 		{
 			leaders = 0; sample = "";
@@ -824,21 +975,7 @@ namespace MoonlitNeighbors.Common.Debug
 
 			if (PerfMode)
 			{
-				for (int k = 0; k < 150; k++)
-				{
-					int i = NPC.NewNPC(new EntitySource_Misc("hystest"), ax * 16 + (k % 30 - 15) * 32, ay * 16 - 64, NPCID.Zombie);
-					if (i >= 0 && i < Main.maxNPCs)
-					{
-						Main.npc[i].despawnEncouraged = false;
-						SteerGlobalNPC.SetSteer(Main.npc[i], SteerMode.BiasToward, anchor, 0.3f, 100000);
-					}
-				}
-				var sw = System.Diagnostics.Stopwatch.StartNew();
-				Step(600);
-				sw.Stop();
-				Log($"perf npcs=150 ticks=600 totalMs={sw.ElapsedMilliseconds} msPerTick={sw.ElapsedMilliseconds / 600.0:F3}");
-				sw.Restart(); Step(600); sw.Stop();
-				Log($"perf2 totalMs={sw.ElapsedMilliseconds} msPerTick={sw.ElapsedMilliseconds / 600.0:F3} frameEma={PerfSystem.FrameMsEma:F2} degraded={PerfSystem.Degraded}");
+				RunPerf(anchor);
 				return;
 			}
 
