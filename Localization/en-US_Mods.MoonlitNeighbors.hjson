@@ -83,6 +83,7 @@ Mods: {
 					TownReactions: Town reactions
 					OptionalExperimental: Optional experimental combat and world rules
 					Preset: Preset
+					AiDefaults: Creature AI defaults
 				}
 				Level: {
 					Label: Pressure level
@@ -167,6 +168,22 @@ Mods: {
 				Preset: {
 					Label: Preset
 					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom. Director, Town reactions and Fine tuning are the core game; Optional experimental can be switched off without losing the cues.
+				}
+				HostileAll: {
+					Label: Enemy tactics (all)
+					Tooltip: Default tactics for every enemy type without its own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for enemies: no steering, no panic, no morale. Instinct, Cunning and Tactician ask for that much brain where the creature's body supports it. World rules and in-game session changes layer over this.
+				}
+				TownAll: {
+					Label: Town NPC behaviour (all)
+					Tooltip: Default behaviour for every town NPC type without its own rule. Inherit and Full reactions are the designed behaviour. Shelter only keeps their response to nearby danger and drops idle spacing and alert theatrics. Vanilla leaves town NPCs exactly as the base game.
+				}
+				CritterAll: {
+					Label: Critter reactions (all)
+					Tooltip: Default reactions for every critter type without its own rule. Inherit and Full reactions are the designed behaviour. Warnings only keeps genuine warnings and drops the extra drift home and dawn clustering. Vanilla leaves critters exactly as the base game.
+				}
+				TypeRules: {
+					Label: Per-creature rules
+					Tooltip: Sparse rules for individual creature types. A rule set to Inherit changes nothing. A creature already in a fight picks up a changed rule at its next think, with no restart. A rule for a creature from a mod that is not loaded stays saved and inactive until that mod returns.
 				}
 			}
 			MoonlitNeighborsClientConfig: {
