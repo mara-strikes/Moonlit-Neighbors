@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using MoonlitNeighbors.Common.Config;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
@@ -152,7 +153,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (++leaderTimer >= 30)
 			{
 				leaderTimer = 0;
-				RefreshLeaders();
+				using (PerfProbe.Start(PerfProbe.Path.BehaviourLeaders))
+					RefreshLeaders();
 			}
 			// Skirmish/far-pressure anchors are position snapshots,
 			// so their refresh interval bounds anchor staleness:
@@ -160,12 +162,14 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (++skirmishTimer >= 90)
 			{
 				skirmishTimer = 0;
-				AmbientSkirmishes();
+				using (PerfProbe.Start(PerfProbe.Path.BehaviourSkirmishes))
+					AmbientSkirmishes();
 			}
 			if (++farTimer >= 60)
 			{
 				farTimer = 0;
-				FarApartPressure();
+				using (PerfProbe.Start(PerfProbe.Path.BehaviourFarPressure))
+					FarApartPressure();
 			}
 		}
 
