@@ -196,7 +196,16 @@ namespace MoonlitNeighbors.Common.Ledger
 			if (++tickTimer < 30)
 				return;
 			tickTimer = 0;
+			// Probe samples are per poll (one per 30 ticks), not
+			// per tick: the gate above is the system's real
+			// cadence, and timing the 29 gated-out calls would
+			// bury the poll cost in gate checks (#69).
+			using (PerfProbe.Start(PerfProbe.Path.RaidSystem))
+				PostUpdateWorldPolled();
+		}
 
+		private void PostUpdateWorldPolled()
+		{
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			ThreatLedger ledger = ThreatLedger.Instance;
 			if (config == null || config.Level == MoonlitNeighborsLevel.Calm)
@@ -999,6 +1008,7 @@ namespace MoonlitNeighbors.Common.Ledger
 		private int lastHitDamage;
 		private int lastEnvHitTick = -100000;
 		private int retargetTimer;
+		private bool retargetPhased;
 
 		// Slot reuse must never inherit raid identity (issue #37).
 		// SetDefaults runs on spawn/transform, OnSpawn on spawn;
@@ -1018,6 +1028,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			lastHitDamage = 0;
 			lastEnvHitTick = -100000;
 			retargetTimer = 0;
+			retargetPhased = false;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -1038,13 +1049,29 @@ namespace MoonlitNeighbors.Common.Ledger
 			if (!IsRaid || npc.boss)
 				return;
 			// Stuck in solid ground (underground arcs): rescue to
-			// open space toward town instead of sitting in rock.
+			// open space instead of sitting in rock. A retreating
+			// NPC must never be rescued toward town (#72): the
+			// inward teleport below would move it halfway to its
+			// Anchor, the exact direction it is fleeing from. While
+			// retreating, skip the inward rescue; prefer ordinary
+			// outward movement, then a bounded outward-only rescue,
+			// then the existing retreat-timeout cleanup below.
 			{
 				int tx = (int)(npc.Center.X / 16f), ty = (int)(npc.Center.Y / 16f);
 				bool solid = tx > 0 && ty > 0 && tx < Main.maxTilesX && ty < Main.maxTilesY
 					&& Main.tile[tx, ty] != null && Main.tile[tx, ty].HasTile
 					&& Main.tileSolid[Main.tile[tx, ty].TileType];
-				if (solid && ++stuckTicks > 180)
+				if (Retreating)
+				{
+					if (solid && ++stuckTicks > 180)
+					{
+						stuckTicks = 0;
+						TryOutwardRescue(npc);
+					}
+					else if (!solid)
+						stuckTicks = 0;
+				}
+				else if (solid && ++stuckTicks > 180)
 				{
 					stuckTicks = 0;
 					npc.Center = RaidSystem.FindOpenSpawn(
@@ -1100,6 +1127,18 @@ namespace MoonlitNeighbors.Common.Ledger
 			// Target preference bends toward high-pressure and marked
 			// players, away from grace and idle farmers. Re-rolled on a
 			// timer, weighted, never a hard lock.
+			// First roll is phased by slot (#70): a wave spawns on one
+			// tick, and unphased timers made every raider re-roll on
+			// the same tick forever. Seeding the timer from whoAmI
+			// (the codebase's usual phase source) spreads first rolls
+			// over ticks 1..120: never later than the old fixed 120,
+			// so initial targeting is not delayed, and the 120-tick
+			// period is unchanged afterwards.
+			if (!retargetPhased)
+			{
+				retargetPhased = true;
+				retargetTimer = npc.whoAmI % 120;
+			}
 			if (++retargetTimer >= 120)
 			{
 				retargetTimer = 0;
@@ -1109,10 +1148,79 @@ namespace MoonlitNeighbors.Common.Ledger
 			}
 		}
 
+		// Outward-only stuck rescue for a retreating NPC (#72).
+		// Searches a bounded set of points further from the Anchor
+		// than the NPC already is, nearest first, and moves only to
+		// a point whose whole hitbox is clear of solid tiles. Never
+		// moves toward the Anchor, never changes terrain, and if no
+		// outward point is clear the NPC stays put: the retreat
+		// branch's timeout cleanup still despawns it (recording a
+		// leader escape exactly once via NoteLeaderEscaped).
+		private void TryOutwardRescue(NPC npc)
+		{
+			Vector2 away = npc.Center - Anchor;
+			if (away.LengthSquared() < 1f)
+				away = new Vector2(npc.direction, -0.3f);
+			away.Normalize();
+			Vector2 perp = new Vector2(-away.Y, away.X);
+			float startDist = Vector2.Distance(npc.Center, Anchor);
+			int[] laterals = { 0, -1, 1, -2, 2, -3, 3 };
+			for (int step = 1; step <= 8; step++)
+			{
+				foreach (int lateral in laterals)
+				{
+					Vector2 candidate = npc.Center
+						+ away * (step * 16f)
+						+ perp * (lateral * 16f);
+					if (Vector2.Distance(candidate, Anchor) <= startDist)
+						continue;
+					if (!HitboxClear(candidate, npc.width, npc.height))
+						continue;
+					npc.Center = candidate;
+					npc.velocity = Vector2.Zero;
+					npc.netUpdate = true;
+					return;
+				}
+			}
+		}
+
+		// True when every tile overlapped by a hitbox of the given
+		// size centred at the point is in-world and not solid.
+		// FindOpenSpawn checks only the centre tile and can return
+		// its blocked input; a rescue move needs the stronger check.
+		private static bool HitboxClear(Vector2 center, int width, int height)
+		{
+			int x0 = (int)((center.X - width / 2f) / 16f);
+			int x1 = (int)((center.X + width / 2f - 1f) / 16f);
+			int y0 = (int)((center.Y - height / 2f) / 16f);
+			int y1 = (int)((center.Y + height / 2f - 1f) / 16f);
+			for (int x = x0; x <= x1; x++)
+			{
+				for (int y = y0; y <= y1; y++)
+				{
+					if (x < 1 || y < 1 || x >= Main.maxTilesX - 1 || y >= Main.maxTilesY - 1)
+						return false;
+					Tile t = Main.tile[x, y];
+					if (t != null && t.HasTile && Main.tileSolid[t.TileType])
+						return false;
+				}
+			}
+			return true;
+		}
+
 		private int PickTarget(NPC npc)
 		{
 			float total = 0f;
-			float[] weights = new float[Main.maxPlayers];
+			// Stack scratch, not a heap array (#70): this ran per
+			// raider per re-roll, allocating float[Main.maxPlayers]
+			// (1,020 payload bytes) every time. stackalloc is
+			// uninitialised, so Clear is load-bearing: skipped
+			// slots (inactive, dead, unperceived) are read as 0 by
+			// the scan below exactly as the zero-filled array read.
+			// Player order, weights, and the single RNG draw for a
+			// nonempty roll are unchanged.
+			Span<float> weights = stackalloc float[Main.maxPlayers];
+			weights.Clear();
 			for (int i = 0; i < Main.maxPlayers; i++)
 			{
 				Player player = Main.player[i];
