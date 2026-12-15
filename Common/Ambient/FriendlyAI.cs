@@ -54,6 +54,14 @@ namespace MoonlitNeighbors.Common.Ambient
 			var config = Config;
 			if (config != null && !config.FriendlyAIEnabled)
 				return; // kill switch
+			// Per-type town policy (#76): Vanilla releases this
+			// NPC entirely; ShelterOnly keeps the response to
+			// local danger and drops alert-only shelter, spacing
+			// and theatrics below.
+			TownSetting townSetting = FriendlyPolicy.EffectiveTownFor(npc.type);
+			if (townSetting == TownSetting.Vanilla)
+				return;
+			bool shelterOnly = townSetting == TownSetting.ShelterOnly;
 			bool calm = config != null && config.Level == MoonlitNeighborsLevel.Calm;
 
 			bool hurt = npc.life < npc.lifeMax * 0.35f;
@@ -67,7 +75,8 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Calm: no ambient steering; hurt or locally
 			// threatened NPCs still head home. Calm is about
 			// the director, not about standing in a zombie.
-			if (hurt || localDanger || (!calm && TownLifeSystem.IsAlert))
+			if (hurt || localDanger ||
+				(!shelterOnly && !calm && TownLifeSystem.IsAlert))
 				SteerToShelter(npc, hurt || localDanger);
 
 			// Indoors with danger outside: face it and settle
@@ -80,7 +89,7 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.spriteDirection = npc.direction;
 			}
 
-			if (!calm && TownLifeSystem.IsAlert)
+			if (!shelterOnly && !calm && TownLifeSystem.IsAlert)
 				ApplySpacing(npc);
 		}
 

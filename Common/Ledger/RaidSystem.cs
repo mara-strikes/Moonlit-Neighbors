@@ -568,17 +568,59 @@ namespace MoonlitNeighbors.Common.Ledger
 			return points;
 		}
 
+		// Recruitment filter (#75): pool types set to Vanilla are
+		// removed once per policy revision, not per spawn. A
+		// category that filters to empty contributes no weight;
+		// if every category is empty the wave simply does not
+		// spawn instead of falling back to a released type.
+		private static int filteredRevision = -1;
+		private static readonly Dictionary<Faction, (short[] melee, short[] ranged, short[] flyer)>
+			FilteredPools = new Dictionary<Faction, (short[], short[], short[])>();
+
+		private static short[] FilterPool(short[] source)
+		{
+			int n = 0;
+			for (int i = 0; i < source.Length; i++)
+				if (!AiPolicy.TypeSetToVanilla(source[i]))
+					n++;
+			if (n == source.Length)
+				return source;
+			var result = new short[n];
+			int j = 0;
+			for (int i = 0; i < source.Length; i++)
+				if (!AiPolicy.TypeSetToVanilla(source[i]))
+					result[j++] = source[i];
+			return result;
+		}
+
+		private static (short[] melee, short[] ranged, short[] flyer) EligiblePool(Faction faction)
+		{
+			if (filteredRevision != AiPolicy.Revision)
+			{
+				filteredRevision = AiPolicy.Revision;
+				FilteredPools.Clear();
+				foreach (var kv in Pools)
+					FilteredPools[kv.Key] = (FilterPool(kv.Value.melee),
+						FilterPool(kv.Value.ranged), FilterPool(kv.Value.flyer));
+			}
+			if (!FilteredPools.TryGetValue(faction, out var pool))
+				pool = FilteredPools[Faction.Wilds];
+			return pool;
+		}
+
 		private void SpawnWave(ThreatLedger ledger, Faction faction, EntryArc arc, int points, bool withLeader)
 		{
-			if (!Pools.TryGetValue(faction, out var pool))
-				pool = Pools[Faction.Wilds];
+			var pool = EligiblePool(faction);
+			if (pool.melee.Length == 0 && pool.ranged.Length == 0 &&
+				pool.flyer.Length == 0)
+				return; // every recruitable type is released: no wave
 			var (meleeKnob, rangedKnob, flyerKnob) = ledger.CompositionKnobs(faction);
 
 			// Base mix, shifted by the capped knobs. Melee 2pts,
 			// ranged 3pts, flyer 3pts, leader 6pts.
-			float meleeWeight = 0.5f * meleeKnob;
-			float rangedWeight = 0.3f * rangedKnob;
-			float flyerWeight = 0.2f * flyerKnob;
+			float meleeWeight = pool.melee.Length > 0 ? 0.5f * meleeKnob : 0f;
+			float rangedWeight = pool.ranged.Length > 0 ? 0.3f * rangedKnob : 0f;
+			float flyerWeight = pool.flyer.Length > 0 ? 0.2f * flyerKnob : 0f;
 			// Sky town: ground squads fall to the surface and never
 			// arrive. Factions are not stupid; they send wings.
 			if (anchor.Y < Main.worldSurface * 16f - 60f * 16f)
@@ -587,7 +629,11 @@ namespace MoonlitNeighbors.Common.Ledger
 
 			if (withLeader)
 			{
-				int leaderType = pool.melee[Main.rand.Next(pool.melee.Length)];
+				// Leader comes from the first non-empty category:
+				// a filtered-out melee pool must not index blindly.
+				short[] leaderPool = pool.melee.Length > 0 ? pool.melee
+					: pool.ranged.Length > 0 ? pool.ranged : pool.flyer;
+				int leaderType = leaderPool[Main.rand.Next(leaderPool.Length)];
 				SpawnRaidNPC(ledger, faction, arc, leaderType, isLeader: true);
 				points -= 6;
 			}
@@ -1006,6 +1052,7 @@ namespace MoonlitNeighbors.Common.Ledger
 		private DamageClass lastDamageClass;
 		private int lastHitTick = -100000;
 		private int lastHitDamage;
+		private bool releaseSettled;
 		private int lastEnvHitTick = -100000;
 		private int retargetTimer;
 		private bool retargetPhased;
@@ -1026,6 +1073,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			lastDamageClass = null;
 			lastHitTick = -100000;
 			lastHitDamage = 0;
+			releaseSettled = false;
 			lastEnvHitTick = -100000;
 			retargetTimer = 0;
 			retargetPhased = false;
@@ -1048,6 +1096,16 @@ namespace MoonlitNeighbors.Common.Ledger
 		{
 			if (!IsRaid || npc.boss)
 				return;
+			// Policy release mid-role (#75): this type was set to
+			// Vanilla after the raid recruited it. Settle exactly
+			// once through the existing bounded retreat path: no
+			// kill credit, no escape report, no stuck wave. The
+			// NPC keeps its HP and position; only the role ends.
+			if (!releaseSettled && AiPolicy.TypeSetToVanilla(npc.type))
+			{
+				releaseSettled = true;
+				Retreating = true;
+			}
 			// Stuck in solid ground (underground arcs): rescue to
 			// open space instead of sitting in rock. A retreating
 			// NPC must never be rescued toward town (#72): the

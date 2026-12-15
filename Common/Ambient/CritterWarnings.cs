@@ -130,6 +130,18 @@ namespace MoonlitNeighbors.Common.Ambient
 			var config = Config;
 			if (config == null || !config.CritterWarningsEnabled)
 				return;
+			// Per-type critter policy (#76): Vanilla releases
+			// this critter entirely (an in-flight freeze stops
+			// too); WarningsOnly keeps the genuine warnings and
+			// drops the homeward drift below.
+			CritterSetting critterSetting =
+				FriendlyPolicy.EffectiveCritterFor(npc.type);
+			if (critterSetting == CritterSetting.Vanilla)
+			{
+				_freezeTicks = 0;
+				return;
+			}
+			bool warningsOnly = critterSetting == CritterSetting.WarningsOnly;
 			// Calm means calm: no freeze, no panic scatter, and an
 			// in-flight freeze stops instead of playing out. The
 			// threat may be real (boss, blood moon); on Calm the
@@ -175,7 +187,8 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
 			{
-				DriftHome(npc, cls);
+				if (!warningsOnly)
+					DriftHome(npc, cls);
 				return;
 			}
 			if (!TrySpendBudget())

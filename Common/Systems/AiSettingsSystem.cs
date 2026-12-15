@@ -39,6 +39,14 @@ namespace MoonlitNeighbors.Common.Systems
 
 		private static readonly List<StoredAiRule> WorldHostileRules =
 			new List<StoredAiRule>();
+		private static readonly List<StoredAiRule> WorldTownRules =
+			new List<StoredAiRule>();
+		private static readonly List<StoredAiRule> WorldCritterRules =
+			new List<StoredAiRule>();
+		private static readonly List<StoredAiRule> SessionTownRules =
+			new List<StoredAiRule>();
+		private static readonly List<StoredAiRule> SessionCritterRules =
+			new List<StoredAiRule>();
 		private static HostileSetting worldHostileAll = HostileSetting.Inherit;
 
 		public static int WorldRuleCount => WorldHostileRules.Count;
@@ -48,6 +56,8 @@ namespace MoonlitNeighbors.Common.Systems
 		public override void ClearWorld()
 		{
 			WorldHostileRules.Clear();
+			WorldTownRules.Clear();
+			WorldCritterRules.Clear();
 			worldHostileAll = HostileSetting.Inherit;
 			FriendlyPolicy.ClearWorld();
 			ClearSession();
@@ -124,11 +134,56 @@ namespace MoonlitNeighbors.Common.Systems
 				});
 			}
 			tag["aiRules"] = list;
+			tag["aiTownRules"] = StoreList(WorldTownRules);
+			tag["aiCritterRules"] = StoreList(WorldCritterRules);
+		}
+
+		private static List<TagCompound> StoreList(List<StoredAiRule> rules)
+		{
+			var list = new List<TagCompound>();
+			for (int i = 0; i < rules.Count; i++)
+			{
+				StoredAiRule r = rules[i];
+				list.Add(new TagCompound
+				{
+					["mod"] = r.Mod ?? "",
+					["name"] = r.Name ?? "",
+					["setting"] = r.Setting
+				});
+			}
+			return list;
+		}
+
+		private static void LoadList(TagCompound tag, string key,
+			List<StoredAiRule> into, Type enumType)
+		{
+			into.Clear();
+			if (!tag.ContainsKey(key))
+				return;
+			foreach (TagCompound entry in tag.GetList<TagCompound>(key))
+			{
+				if (into.Count >= MaxTypeRules)
+					break;
+				string name = entry.GetString("name");
+				if (string.IsNullOrEmpty(name))
+					continue;
+				int setting = entry.GetInt("setting");
+				if (!Enum.IsDefined(enumType, setting))
+					continue;
+				into.Add(new StoredAiRule
+				{
+					Mod = entry.GetString("mod") ?? "",
+					Name = name,
+					Setting = setting
+				});
+			}
 		}
 
 		public override void LoadWorldData(TagCompound tag)
 		{
 			WorldHostileRules.Clear();
+			WorldTownRules.Clear();
+			WorldCritterRules.Clear();
 			worldHostileAll = HostileSetting.Inherit;
 			FriendlyPolicy.ClearWorld();
 			if (tag.ContainsKey("aiVersion") &&
@@ -161,6 +216,8 @@ namespace MoonlitNeighbors.Common.Systems
 						});
 					}
 				}
+				LoadList(tag, "aiTownRules", WorldTownRules, typeof(TownSetting));
+				LoadList(tag, "aiCritterRules", WorldCritterRules, typeof(CritterSetting));
 			}
 			CompileWorld();
 		}
@@ -191,8 +248,7 @@ namespace MoonlitNeighbors.Common.Systems
 			for (int i = 0; i < WorldHostileRules.Count; i++)
 			{
 				StoredAiRule r = WorldHostileRules[i];
-				int type = ResolveType(r.Mod, r.Name);
-				if (type < 0)
+				if (!TryResolveType(r.Mod, r.Name, out int type))
 					continue;
 				ids[n] = type;
 				settings[n] = (HostileSetting)r.Setting;
@@ -201,6 +257,95 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.World.Compile(capacity,
 				n == ids.Length ? ids : Trim(ids, n),
 				n == settings.Length ? settings : Trim(settings, n));
+			CompileFriendlyList(WorldTownRules, 1, true);
+			CompileFriendlyList(WorldCritterRules, 1, false);
+			AiPolicy.BumpRevision();
+		}
+
+		private static void CompileFriendlyList(List<StoredAiRule> rules,
+			int layer, bool town)
+		{
+			int capacity = NPCLoader.NPCCount;
+			var ids = new int[rules.Count];
+			var settings = new int[rules.Count];
+			int n = 0;
+			for (int i = 0; i < rules.Count; i++)
+			{
+				if (!TryResolveType(rules[i].Mod, rules[i].Name, out int type))
+					continue;
+				ids[n] = type;
+				settings[n] = rules[i].Setting;
+				n++;
+			}
+			if (n != ids.Length)
+			{
+				var tIds = new int[n]; Array.Copy(ids, tIds, n);
+				var tSettings = new int[n]; Array.Copy(settings, tSettings, n);
+				ids = tIds; settings = tSettings;
+			}
+			if (town)
+				FriendlyPolicy.CompileTown(layer, capacity, ids, settings);
+			else
+				FriendlyPolicy.CompileCritter(layer, capacity, ids, settings);
+		}
+
+		private static bool SetRuleInList(List<StoredAiRule> rules, int type,
+			int setting, int inheritValue)
+		{
+			if (!TryIdentity(type, out string mod, out string name))
+				return false;
+			for (int i = 0; i < rules.Count; i++)
+			{
+				StoredAiRule r = rules[i];
+				if (r.Mod == mod && r.Name == name)
+				{
+					if (setting == inheritValue)
+						rules.RemoveAt(i);
+					else
+					{
+						r.Setting = setting;
+						rules[i] = r;
+					}
+					return true;
+				}
+			}
+			if (setting == inheritValue)
+				return true;
+			if (rules.Count >= MaxTypeRules)
+				return false;
+			rules.Add(new StoredAiRule { Mod = mod, Name = name, Setting = setting });
+			return true;
+		}
+
+		public static bool SetWorldTownTypeRule(int type, TownSetting setting)
+		{
+			if (!SetRuleInList(WorldTownRules, type, (int)setting, (int)TownSetting.Inherit))
+				return false;
+			CompileFriendlyList(WorldTownRules, 1, true);
+			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		public static bool SetWorldCritterTypeRule(int type, CritterSetting setting)
+		{
+			if (!SetRuleInList(WorldCritterRules, type, (int)setting, (int)CritterSetting.Inherit))
+				return false;
+			CompileFriendlyList(WorldCritterRules, 1, false);
+			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		public static void SetSessionTownTypeRule(int type, TownSetting setting)
+		{
+			SetRuleInList(SessionTownRules, type, (int)setting, (int)TownSetting.Inherit);
+			CompileFriendlyList(SessionTownRules, 2, true);
+			AiPolicy.BumpRevision();
+		}
+
+		public static void SetSessionCritterTypeRule(int type, CritterSetting setting)
+		{
+			SetRuleInList(SessionCritterRules, type, (int)setting, (int)CritterSetting.Inherit);
+			CompileFriendlyList(SessionCritterRules, 2, false);
 			AiPolicy.BumpRevision();
 		}
 
@@ -231,19 +376,30 @@ namespace MoonlitNeighbors.Common.Systems
 			return true;
 		}
 
-		public static int ResolveType(string mod, string name)
+		public static int ResolveType(string mod, string name) =>
+			TryResolveType(mod, name, out int type) ? type : -1;
+
+		// -1 is a real vanilla type, so "not found" cannot be a
+		// sentinel value: callers that compile rules must use
+		// this form, or negative vanilla types silently drop.
+		public static bool TryResolveType(string mod, string name, out int type)
 		{
+			type = 0;
 			if (string.IsNullOrEmpty(name))
-				return -1;
+				return false;
 			if (string.IsNullOrEmpty(mod))
 			{
 				if (name.StartsWith("id:"))
-					return int.TryParse(name.Substring(3), out int raw) &&
-						raw < NPCID.Count ? raw : -1;
-				return NPCID.Search.TryGetId(name, out int id) ? id : -1;
+					return int.TryParse(name.Substring(3), out type) &&
+						type < NPCID.Count && type >= PolicyLayerRules.MinType;
+				return NPCID.Search.TryGetId(name, out type);
 			}
-			return ModContent.TryFind<ModNPC>(mod, name, out ModNPC found)
-				? found.Type : -1;
+			if (ModContent.TryFind<ModNPC>(mod, name, out ModNPC found))
+			{
+				type = found.Type;
+				return true;
+			}
+			return false;
 		}
 
 		// ---- mutation API (validated by callers, #77) ----
@@ -334,6 +490,8 @@ namespace MoonlitNeighbors.Common.Systems
 		public static void ClearSession()
 		{
 			AiPolicy.Session.Clear();
+			SessionTownRules.Clear();
+			SessionCritterRules.Clear();
 			FriendlyPolicy.ClearSession();
 			AiPolicy.BumpRevision();
 		}

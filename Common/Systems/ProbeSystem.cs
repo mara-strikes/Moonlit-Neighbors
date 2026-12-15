@@ -55,6 +55,11 @@ namespace MoonlitNeighbors.Common.Systems
 			// Scout-flavoured vanilla types by era. Goblin Scout is the
 			// obvious pre-hardmode pick; he already exists to watch you.
 			int type = Main.hardMode ? NPCID.PirateDeckhand : NPCID.GoblinScout;
+			// A type set to Vanilla is never recruited for a
+			// special role that needs custom AI (#75): no probe
+			// this time, the director simply skips the scout.
+			if (global::MoonlitNeighbors.Common.NPCs.AiPolicy.TypeSetToVanilla(type))
+				return;
 			Vector2 pos = global::MoonlitNeighbors.Common.Ledger.RaidSystem.FindOpenSpawn(TownAnchor.ArcSpawnPoint(arc));
 
 			int index = NPC.NewNPC(new EntitySource_Misc("MoonlitNeighborsProbe"),

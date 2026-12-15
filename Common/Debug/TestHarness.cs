@@ -269,6 +269,72 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("SETTINGSFIXTURE EXCEPTION: " + e);
 			}
 			Log($"SETTINGSFIXTURE DONE pass={pass} fail={fail}");
+			RunReleaseFixtures();
+		}
+
+		// #75/#76 fixtures: recruitment Vanilla check layering
+		// and friendly per-type policy resolution.
+		private static void RunReleaseFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"RELEASEFIXTURE PASS {name}"); }
+				else { fail++; Log($"RELEASEFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				int slime = Terraria.ID.NPCID.GreenSlime;
+				int guide = Terraria.ID.NPCID.Guide;
+				Check("recruit-default-eligible",
+					!AiPolicy.TypeSetToVanilla(slime));
+				AiSettingsSystem.SetWorldTypeRule(slime, HostileSetting.Vanilla);
+				Check("recruit-world-vanilla",
+					AiPolicy.TypeSetToVanilla(slime));
+				// A session rule above the world rule re-allows it.
+				AiSettingsSystem.SetSessionTypeRule(slime, HostileSetting.Cunning);
+				Check("recruit-session-overrides",
+					!AiPolicy.TypeSetToVanilla(slime));
+				AiSettingsSystem.ClearSession();
+				Check("recruit-world-again",
+					AiPolicy.TypeSetToVanilla(slime));
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				Check("recruit-cleared", !AiPolicy.TypeSetToVanilla(slime));
+
+				// Friendly: default is the designed behaviour.
+				Check("town-default-full",
+					FriendlyPolicy.EffectiveTownFor(guide) ==
+					TownSetting.FullReactions);
+				AiSettingsSystem.SetWorldTownTypeRule(guide, TownSetting.ShelterOnly);
+				Check("town-world-shelter",
+					FriendlyPolicy.EffectiveTownFor(guide) ==
+					TownSetting.ShelterOnly);
+				AiSettingsSystem.SetSessionTownTypeRule(guide, TownSetting.Vanilla);
+				Check("town-session-vanilla",
+					FriendlyPolicy.EffectiveTownFor(guide) ==
+					TownSetting.Vanilla);
+				AiSettingsSystem.ClearSession();
+				Check("town-back-to-world",
+					FriendlyPolicy.EffectiveTownFor(guide) ==
+					TownSetting.ShelterOnly);
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+
+				int bunny = Terraria.ID.NPCID.Bunny;
+				AiSettingsSystem.SetWorldCritterTypeRule(bunny, CritterSetting.WarningsOnly);
+				Check("critter-world-warnings",
+					FriendlyPolicy.EffectiveCritterFor(bunny) ==
+					CritterSetting.WarningsOnly);
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				Check("critter-cleared",
+					FriendlyPolicy.EffectiveCritterFor(bunny) ==
+					CritterSetting.FullReactions);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("RELEASEFIXTURE EXCEPTION: " + e);
+			}
+			Log($"RELEASEFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)

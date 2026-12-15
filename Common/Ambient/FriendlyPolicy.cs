@@ -1,3 +1,5 @@
+using MoonlitNeighbors.Common.NPCs;
+
 namespace MoonlitNeighbors.Common.Ambient
 {
 	// Town NPC behaviour choice (#76). Vanilla is a full
@@ -72,12 +74,95 @@ namespace MoonlitNeighbors.Common.Ambient
 		{
 			SessionTownAll = TownSetting.Inherit;
 			SessionCritterAll = CritterSetting.Inherit;
+			sessionTownTypes = new int[0];
+			sessionCritterTypes = new int[0];
+		}
+
+		// ---- per-type tables (#76) ----
+		// Flat offset-indexed arrays of enum values, one per
+		// layer, compiled on change by AiSettingsSystem. Reads
+		// are O(1); 0 is Inherit for both enums.
+		private static int[] serverTownTypes = new int[0];
+		private static int[] worldTownTypes = new int[0];
+		private static int[] sessionTownTypes = new int[0];
+		private static int[] serverCritterTypes = new int[0];
+		private static int[] worldCritterTypes = new int[0];
+		private static int[] sessionCritterTypes = new int[0];
+
+		private static int At(int[] table, int type)
+		{
+			int idx = type - PolicyLayerRules.MinType;
+			return idx >= 0 && idx < table.Length ? table[idx] : 0;
+		}
+
+		private static int[] Build(int capacity, int[] typeIds, int[] settings)
+		{
+			var next = new int[System.Math.Max(capacity - PolicyLayerRules.MinType, 0)];
+			if (typeIds != null && settings != null)
+			{
+				int n = System.Math.Min(typeIds.Length, settings.Length);
+				for (int i = 0; i < n; i++)
+				{
+					int idx = typeIds[i] - PolicyLayerRules.MinType;
+					if (idx >= 0 && idx < next.Length)
+						next[idx] = settings[i];
+				}
+			}
+			return next;
+		}
+
+		public static void CompileTown(int layer, int capacity,
+			int[] typeIds, int[] settings)
+		{
+			int[] built = Build(capacity, typeIds, settings);
+			if (layer == 0) serverTownTypes = built;
+			else if (layer == 1) worldTownTypes = built;
+			else sessionTownTypes = built;
+		}
+
+		public static void CompileCritter(int layer, int capacity,
+			int[] typeIds, int[] settings)
+		{
+			int[] built = Build(capacity, typeIds, settings);
+			if (layer == 0) serverCritterTypes = built;
+			else if (layer == 1) worldCritterTypes = built;
+			else sessionCritterTypes = built;
+		}
+
+		public static TownSetting TownTypeRule(int layer, int type) =>
+			(TownSetting)At(layer == 0 ? serverTownTypes
+				: layer == 1 ? worldTownTypes : sessionTownTypes, type);
+
+		public static CritterSetting CritterTypeRule(int layer, int type) =>
+			(CritterSetting)At(layer == 0 ? serverCritterTypes
+				: layer == 1 ? worldCritterTypes : sessionCritterTypes, type);
+
+		public static TownSetting EffectiveTownFor(int type)
+		{
+			TownSetting per = TownTypeRule(2, type);
+			if (per == TownSetting.Inherit)
+				per = TownTypeRule(1, type);
+			if (per == TownSetting.Inherit)
+				per = TownTypeRule(0, type);
+			return EffectiveTown(per);
+		}
+
+		public static CritterSetting EffectiveCritterFor(int type)
+		{
+			CritterSetting per = CritterTypeRule(2, type);
+			if (per == CritterSetting.Inherit)
+				per = CritterTypeRule(1, type);
+			if (per == CritterSetting.Inherit)
+				per = CritterTypeRule(0, type);
+			return EffectiveCritter(per);
 		}
 
 		public static void ClearWorld()
 		{
 			WorldTownAll = TownSetting.Inherit;
 			WorldCritterAll = CritterSetting.Inherit;
+			worldTownTypes = new int[0];
+			worldCritterTypes = new int[0];
 		}
 	}
 }
