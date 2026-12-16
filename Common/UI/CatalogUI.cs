@@ -67,7 +67,10 @@ namespace MoonlitNeighbors.Common.UI
 		public void OpenForType(int type)
 		{
 			Open();
-			state?.SelectType(type);
+			// Hidden or unregistered types never become a
+			// selection (#99): unknown until catalogued.
+			if (CreatureCatalog.ContainsType(type))
+				state?.SelectType(type);
 		}
 
 		public void Close()
@@ -103,6 +106,10 @@ namespace MoonlitNeighbors.Common.UI
 		// active NPCs under the cursor. The selected type stays
 		// usable after the creature despawns because the panel
 		// works from the catalog entry, not the live slot.
+		// Hidden types (#99) are ignored entirely: an entity
+		// that is not catalogued is neither recorded as recent
+		// nor selectable, so inspection can never surface a
+		// placeholder the catalog deliberately hides.
 		private void InspectAtCursor()
 		{
 			if (Main.dedServ)
@@ -110,12 +117,23 @@ namespace MoonlitNeighbors.Common.UI
 			Vector2 mouse = Main.MouseWorld;
 			NPC best = null;
 			float bestSq = float.MaxValue;
+			// Build the index only once a hit exists: pressing
+			// inspect on empty space must not pay a full content
+			// scan while the panel stays closed (#99).
+			bool indexed = false;
 			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC npc = Main.npc[i];
 				if (npc == null || !npc.active)
 					continue;
 				if (!npc.Hitbox.Contains((int)mouse.X, (int)mouse.Y))
+					continue;
+				if (!indexed)
+				{
+					CreatureCatalog.EnsureIndex();
+					indexed = true;
+				}
+				if (!CreatureCatalog.ContainsType(npc.type))
 					continue;
 				float d = Vector2.DistanceSquared(npc.Center, mouse);
 				if (d < bestSq)

@@ -481,6 +481,127 @@ namespace MoonlitNeighbors.Common.Debug
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
 				AiSettingsSystem.ClearSession();
 				CatalogClipboard.Clear();
+
+				// #99: the real first-open build path, not
+				// synthetic rows. Enumerates registered content
+				// only: no unnamed placeholder types, no
+				// duplicates, a valid negative variant present,
+				// every row round-trips to the same identity,
+				// and a warm reopen is a no-op rebuild.
+				CreatureCatalog.Invalidate();
+				var buildWatch = System.Diagnostics.Stopwatch.StartNew();
+				CreatureCatalog.EnsureIndex();
+				buildWatch.Stop();
+				var warmWatch = System.Diagnostics.Stopwatch.StartNew();
+				CreatureCatalog.EnsureIndex();
+				warmWatch.Stop();
+				long warmTicks = warmWatch.ElapsedMilliseconds;
+				bool built = CreatureCatalog.IsBuilt && CreatureCatalog.Count > 0;
+				var typesSeen = new System.Collections.Generic.HashSet<int>();
+				bool noDupes = true, noPlaceholders = true, allRoundTrip = true;
+				int invalidLookups = 0;
+				bool varnamesOk = true;
+				for (int i = 0; i < CreatureCatalog.Count; i++)
+				{
+					CatalogEntry e = CreatureCatalog.EntryAt(i);
+					if (!typesSeen.Add(e.Type))
+						noDupes = false;
+					// Placeholders: type 0 sentinel, synthesized
+					// ids with no real constant behind them, and
+					// unnamed positive slots. Negative variants
+					// carry their NPCID constant name instead.
+					if (e.Type == 0 || string.IsNullOrEmpty(e.InternalName) ||
+						string.IsNullOrEmpty(e.DisplayName))
+						noPlaceholders = false;
+					if (e.Type < 0 && (e.InternalName.StartsWith("id:") ||
+						NPCID.Search.GetName(e.Type) != null))
+						noPlaceholders = false;
+					if (e.Type > 0 && e.Type < NPCID.Count &&
+						NPCID.Search.GetName(e.Type) == null)
+						noPlaceholders = false;
+					if (!AiSettingsSystem.TryIdentity(e.Type,
+						out string rowMod, out string rowName) ||
+						!AiSettingsSystem.TryResolveType(
+							rowMod, rowName, out int rowResolved) ||
+						rowResolved != e.Type)
+					{
+						allRoundTrip = false;
+						invalidLookups++;
+					}
+					if (e.Type < 0 &&
+						(NPCID.Search.GetName(e.Type) != null ||
+						 e.InternalName.StartsWith("id:")))
+						varnamesOk = false;
+				}
+				bool hasNegativeVariant = false;
+				int greenSlime = Terraria.ID.NPCID.GreenSlime;
+				if (greenSlime < 0)
+					hasNegativeVariant = varnamesOk &&
+						CreatureCatalog.ContainsType(greenSlime);
+				// Missing-content definitions stay missing:
+				// an absent mod resolves to nothing (the bool
+				// form, never the ResolveType sentinel, since
+				// -1 is a real variant id), and no catalog row
+				// claims that mod. This is the sentinel side
+				// of the #99 split (real negative ids are valid
+				// identities; absent definitions are not).
+				bool missingModAbsent =
+					!AiSettingsSystem.TryResolveType(
+						"MoonlitNeighborsNoSuchMod99", "NoSuchNpc99",
+						out _);
+				for (int i = 0; i < CreatureCatalog.Count; i++)
+				{
+					if (CreatureCatalog.EntryAt(i).ModName ==
+						"MoonlitNeighborsNoSuchMod99")
+						missingModAbsent = false;
+				}
+				// Unbuilt sentinel range: probing stops at the
+				// named variants, so only a handful of negative
+				// rows exist, never the ~1024-slot storage range.
+				int negativeRows = 0;
+				for (int i = 0; i < CreatureCatalog.Count; i++)
+					if (CreatureCatalog.EntryAt(i).Type < 0)
+						negativeRows++;
+				Log($"CATALOGFIXTURE real rows={CreatureCatalog.Count} negativeRows={negativeRows} firstBuildMs={buildWatch.ElapsedMilliseconds} warmReopenMs={warmTicks} invalidLookups={invalidLookups}");
+				Check("real-build", built);
+				Check("real-no-duplicates", noDupes);
+				Check("real-no-placeholders", noPlaceholders);
+				Check("real-identity-roundtrip", allRoundTrip);
+				Check("real-negative-variant", hasNegativeVariant);
+				Check("real-missing-mod-absent", missingModAbsent);
+				Check("real-negative-rows-bounded", negativeRows < 100);
+				// #99 review fix: the hardcoded town subset read
+				// every other vanilla town NPC as Hostile (the UI
+				// would then send Hostile rules for them). Vanilla
+				// rows must keep the old probe classification.
+				bool vanillaTownOk = true;
+				var vanillaProbe = new NPC();
+				for (int i = 0; i < CreatureCatalog.Count; i++)
+				{
+					CatalogEntry townRow = CreatureCatalog.EntryAt(i);
+					if (townRow.ModName.Length > 0)
+						continue;
+					vanillaProbe.SetDefaults(townRow.Type);
+					CreatureCategory want;
+					if (vanillaProbe.townNPC)
+						want = CreatureCategory.Town;
+					else if (vanillaProbe.catchItem != 0 ||
+						vanillaProbe.friendly && vanillaProbe.lifeMax <= 5)
+						want = CreatureCategory.Critter;
+					else if (!vanillaProbe.friendly)
+						want = CreatureCategory.Hostile;
+					else
+						want = CreatureCategory.None;
+					if (townRow.Category != want)
+						vanillaTownOk = false;
+				}
+				Check("real-vanilla-town-critter", vanillaTownOk);
+				// Leave no catalog state behind: the rig runs on
+				// a dedicated server, where the real client never
+				// builds this index (CatalogUI forbids it).
+				CreatureCatalog.Invalidate();
+				Check("real-catalog-left-unbuilt",
+					!CreatureCatalog.IsBuilt);
 			}
 			catch (Exception e)
 			{
