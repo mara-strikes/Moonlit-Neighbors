@@ -372,6 +372,15 @@ namespace MoonlitNeighbors.Common.Ledger
 			score = 0f;
 			if (!FactionAvailable(faction))
 				return false;
+			// No eligible recruits, no raid decision (#105): if every
+			// type in this faction pool is set to Vanilla, SpawnWave
+			// spawns nothing. Deciding anyway telegraphs a raid that
+			// never arrives, then StartRaid spends the global and
+			// per-faction cooldowns on an empty squad. Veto here so
+			// neither the telegraph nor the cooldown is consumed, and
+			// nightfall revalidation cancels the same way.
+			if (!PoolHasEligible(faction))
+				return false;
 			FactionMemory mem = ledger.Of(faction);
 			if (ledger.DayCount - mem.LastRaidDay < MinGap(config))
 				return false;
@@ -507,8 +516,24 @@ namespace MoonlitNeighbors.Common.Ledger
 			return Math.Clamp(budget, 4, 90);
 		}
 
+		// True when at least one type in the faction pool is not
+		// released to Vanilla (#105). Internal so the release fixtures
+		// can prove the empty-pool veto without a live raid.
+		internal static bool PoolHasEligible(Faction faction)
+		{
+			var pool = EligiblePool(faction);
+			return pool.melee.Length > 0 || pool.ranged.Length > 0
+				|| pool.flyer.Length > 0;
+		}
+
 		private void StartRaid(MoonlitNeighborsServerConfig config, ThreatLedger ledger, Faction faction, EntryArc arc)
 		{
+			// Re-check at launch (#105): a policy change between the
+			// dusk telegraph and nightfall can empty the pool. Bail
+			// before RaidId, cooldowns, or any raid state is spent;
+			// the caller clears the schedule either way.
+			if (!PoolHasEligible(faction))
+				return;
 			int budget = RaidBudget(config, ledger, faction);
 			if (budget <= 0)
 				return;
@@ -556,6 +581,14 @@ namespace MoonlitNeighbors.Common.Ledger
 			waveTimer = 25; // ~12.5s before wave two, same as later waves
 			SpawnWave(ledger, faction, raidArc, AllocateWave(), withLeader: true);
 			wavesLeft--;
+			// Empty first wave (#105): the pool emptied, or every spawn
+			// failed, after the eligibility check above. End now
+			// without payout instead of idling as an active raid with
+			// no squad until dawn forces a retreat nobody can see.
+			// Cooldowns stamped above stay spent: a raid really was
+			// launched and telegraphed at this point.
+			if (squadSpawned == 0)
+				EndRaid(ledger);
 		}
 
 		// This wave's share of the remaining snapshotted budget.

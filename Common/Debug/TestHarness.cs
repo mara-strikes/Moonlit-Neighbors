@@ -312,6 +312,21 @@ namespace MoonlitNeighbors.Common.Debug
 				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
 				Check("recruit-cleared", !AiPolicy.TypeSetToVanilla(slime));
 
+				// #105: a faction whose whole pool is released to
+				// Vanilla must report no eligible recruits, so no raid
+				// is telegraphed or launched for it. Default state is
+				// eligible; an All-Vanilla rule empties every pool;
+				// clearing restores eligibility.
+				Check("raid-pool-default-eligible",
+					RaidSystem.PoolHasEligible(Faction.Wilds));
+				AiSettingsSystem.SetWorldAll(HostileSetting.Vanilla);
+				Check("raid-pool-all-vanilla-empty",
+					!RaidSystem.PoolHasEligible(Faction.Wilds) &&
+					!RaidSystem.PoolHasEligible(Faction.Jungle));
+				AiSettingsSystem.SetWorldAll(HostileSetting.Inherit);
+				Check("raid-pool-restored",
+					RaidSystem.PoolHasEligible(Faction.Wilds));
+
 				// Friendly: default is the designed behaviour.
 				Check("town-default-full",
 					FriendlyPolicy.EffectiveTownFor(guide) ==
