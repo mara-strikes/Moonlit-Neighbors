@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using MoonlitNeighbors.Common.Ambient;
+using MoonlitNeighbors.Common.Ledger;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.Systems;
 using Terraria;
@@ -65,10 +66,10 @@ namespace MoonlitNeighbors.Common.UI
 			open = true;
 		}
 
-		public void OpenForType(int type)
+		public void OpenForType(int type, int inspectedSlot = -1)
 		{
 			Open();
-			state?.SelectType(type);
+			state?.SelectType(type, inspectedSlot);
 		}
 
 		public void Close()
@@ -128,7 +129,7 @@ namespace MoonlitNeighbors.Common.UI
 			if (best == null)
 				return;
 			RecentCreatures.Record(best.type, true, (int)Main.GameUpdateCount);
-			OpenForType(best.type);
+			OpenForType(best.type, best.whoAmI);
 		}
 
 		public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -264,6 +265,202 @@ namespace MoonlitNeighbors.Common.UI
 		public static void NoteScan() => Scans++;
 	}
 
+	// What the panel shows for one hostile type (#100): the
+	// explicit type rule at the selected scope (the editable
+	// value), the runtime resolver's verdict, and whether that
+	// verdict came from a live inspected instance or from the
+	// type preview. The policy part always comes out of
+	// AiPolicy.Resolve - the one resolver runtime uses - so
+	// panel and runtime cannot disagree about layers, groups,
+	// caps or safety exclusions.
+	public struct CatalogHostileDisplay
+	{
+		public int ExplicitAtScope;
+		public EffectivePolicy Policy;
+		public bool IsInstance;
+	}
+
+	// Friendly equivalent (#100). Friendly runtime layering is
+	// deliberately NOT the hostile layer-first walk:
+	// EffectiveTownFor/EffectiveCritterFor take the first
+	// non-Inherit type rule (Session > World > Server), then
+	// the first non-Inherit All (Session > World > Server),
+	// then the designed default. This resolver mirrors that
+	// walk exactly and reports which step won.
+	public struct CatalogFriendlyDisplay
+	{
+		public int ExplicitAtScope;
+		public int EffectiveSetting;
+		public PolicyLayer Layer;
+		public PolicySourceKind SourceKind;
+	}
+
+	public static class CatalogDisplayResolver
+	{
+		private struct PreviewEntry
+		{
+			public int Revision;
+			public EffectivePolicy Policy;
+		}
+
+		// Type previews only (visible rows rebind), stamped with
+		// the policy revision so any accepted rule change
+		// invalidates them. Bounded by types actually shown.
+		private static readonly System.Collections.Generic.Dictionary<int, PreviewEntry> PreviewCache =
+			new System.Collections.Generic.Dictionary<int, PreviewEntry>();
+
+		// The explicit value stored at one scope for one type:
+		// exactly what a write at that scope would replace, and
+		// what pending edits are seeded from (#100). Group and
+		// All rules are not stored per type, so they never
+		// masquerade as an explicit per-type value.
+		public static int ExplicitAtScope(int type, CreatureCategory category, AiScope scope)
+		{
+			AiRuleKind kind = (category & CreatureCategory.Town) != 0
+				? AiRuleKind.Town
+				: (category & CreatureCategory.Critter) != 0
+					? AiRuleKind.Critter
+					: AiRuleKind.Hostile;
+			return AiMutation.CurrentSetting(type, kind, scope);
+		}
+
+		// Pure hostile display core: same inputs runtime hands
+		// AiPolicy.Resolve, so fixtures can drive it with
+		// synthetic traits and no NPC instance.
+		public static CatalogHostileDisplay ResolveHostile(int type, AiScope scope,
+			int aiStyle, EnemyTraits traits, Intelligence nativeTier,
+			bool isLeader, bool fromInstance) => new CatalogHostileDisplay
+		{
+			ExplicitAtScope = ExplicitAtScope(type, CreatureCategory.Hostile, scope),
+			Policy = AiPolicy.Resolve(type, aiStyle, traits, nativeTier,
+				isLeader, HostileSetting.Inherit),
+			IsInstance = fromInstance
+		};
+
+		// Type-template preview: a throwaway NPC at defaults,
+		// classified exactly like CreatureCatalog.Build does.
+		// Group rules and capability caps therefore see the
+		// type's traits, but instance-only state (leader marks,
+		// scaled life, event flips) is absent by construction -
+		// callers must label this as a preview (#100).
+		public static EffectivePolicy HostilePreviewPolicy(int type)
+		{
+			if (PreviewCache.TryGetValue(type, out PreviewEntry cached) &&
+				cached.Revision == AiPolicy.Revision)
+				return cached.Policy;
+			var probe = new NPC();
+			probe.SetDefaults(type);
+			EnemyTraits traits = TraitClassifier.Classify(probe);
+			EffectivePolicy policy = AiPolicy.Resolve(type, probe.aiStyle,
+				traits, Behaviour.NativeTierFor(probe, traits), false,
+				HostileSetting.Inherit);
+			PreviewCache[type] = new PreviewEntry
+			{
+				Revision = AiPolicy.Revision,
+				Policy = policy
+			};
+			return policy;
+		}
+
+		public static CatalogFriendlyDisplay ResolveFriendly(int type, AiScope scope, bool town)
+		{
+			int explicitAtScope = AiMutation.CurrentSetting(type,
+				town ? AiRuleKind.Town : AiRuleKind.Critter, scope);
+			for (int layerIndex = 2; layerIndex >= 0; layerIndex--)
+			{
+				int value = town
+					? (int)FriendlyPolicy.TownTypeRule(layerIndex, type)
+					: (int)FriendlyPolicy.CritterTypeRule(layerIndex, type);
+				if (value != 0)
+				{
+					return new CatalogFriendlyDisplay
+					{
+						ExplicitAtScope = explicitAtScope,
+						EffectiveSetting = value,
+						Layer = LayerOfIndex(layerIndex),
+						SourceKind = PolicySourceKind.Type
+					};
+				}
+			}
+			int sessionAll = town
+				? (int)FriendlyPolicy.SessionTownAll
+				: (int)FriendlyPolicy.SessionCritterAll;
+			if (sessionAll != 0)
+				return FriendlyAll(explicitAtScope, sessionAll, PolicyLayer.Session);
+			int worldAll = town
+				? (int)FriendlyPolicy.WorldTownAll
+				: (int)FriendlyPolicy.WorldCritterAll;
+			if (worldAll != 0)
+				return FriendlyAll(explicitAtScope, worldAll, PolicyLayer.World);
+			int serverAll = town
+				? (int)FriendlyPolicy.ServerTownAll
+				: (int)FriendlyPolicy.ServerCritterAll;
+			if (serverAll != 0)
+				return FriendlyAll(explicitAtScope, serverAll, PolicyLayer.Server);
+			return new CatalogFriendlyDisplay
+			{
+				ExplicitAtScope = explicitAtScope,
+				EffectiveSetting = town
+					? (int)TownSetting.FullReactions
+					: (int)CritterSetting.FullReactions,
+				Layer = PolicyLayer.None,
+				SourceKind = PolicySourceKind.Inherited
+			};
+		}
+
+		private static CatalogFriendlyDisplay FriendlyAll(int explicitAtScope,
+			int value, PolicyLayer layer) => new CatalogFriendlyDisplay
+		{
+			ExplicitAtScope = explicitAtScope,
+			EffectiveSetting = value,
+			Layer = layer,
+			SourceKind = PolicySourceKind.All
+		};
+
+		private static PolicyLayer LayerOfIndex(int layerIndex) =>
+			layerIndex == 2 ? PolicyLayer.Session
+			: layerIndex == 1 ? PolicyLayer.World
+			: PolicyLayer.Server;
+
+		// Apply stays disabled until the pending value actually
+		// differs from what is stored at the selected scope
+		// (#100): seeding from the explicit value, then treating
+		// an unchanged pending as no edit, means browsing,
+		// selecting and scope-switching can never write.
+		public static bool IsDeliberateEdit(int pending, int explicitAtScope) =>
+			pending != explicitAtScope;
+
+		// Setting rows: hostile has five choices; town and
+		// critter have four. The fifth button must never be an
+		// active blank choice for those roles (#100).
+		public static int VisibleSettingCount(int categoryKey) =>
+			categoryKey == 0 ? 5 : 4;
+
+		public static int ClampPending(int pending, int categoryKey) =>
+			pending >= 0 && pending < VisibleSettingCount(categoryKey)
+				? pending : 0;
+
+		// A captured inspected slot stays valid only while that
+		// slot still holds a live NPC of the captured type. On
+		// despawn or reuse the panel falls back to the labelled
+		// type preview instead of showing stale instance data.
+		public static bool IsInspectedValid(int slot, int type)
+		{
+			if (slot < 0 || Main.npc == null || slot >= Main.maxNPCs)
+				return false;
+			NPC npc = Main.npc[slot];
+			return npc != null && npc.active && npc.type == type;
+		}
+
+		// Same leader test EnsureTier resolves with (#100):
+		// the leader floor is part of the runtime verdict, so
+		// an inspected leader's panel tier includes it.
+		public static bool IsLeaderInstance(NPC npc) =>
+			npc != null &&
+			(npc.GetGlobalNPC<MoraleGlobalNPC>().IsLeader ||
+				 npc.GetGlobalNPC<RaidNPC>().IsLeader);
+	}
+
 	public class CatalogUIState : UIState
 	{
 		private const int VisibleRows = 12;
@@ -295,7 +492,16 @@ namespace MoonlitNeighbors.Common.UI
 		private bool hasSelection;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
+		// The inspected instance slot captured by the inspect
+		// keypress (#100); -1 = plain type preview. Validated
+		// against the live slot before every use.
+		private int inspectedSlot = -1;
+		// The explicit value pending was last seeded from:
+		// an unedited pending tracks external rule changes,
+		// a deliberate edit is never silently re-seeded (#100).
+		private int pendingBaseline;
 		private int lastRevision = -1;
+		private string shownApplyText;
 		private readonly List<int> results = new List<int>();
 		private KeyboardState previousKeys;
 		// #102 refresh bookkeeping: what the panel last rendered.
@@ -403,11 +609,13 @@ namespace MoonlitNeighbors.Common.UI
 				rows[i] = row;
 			}
 
+			// Two detail lines (effect/inherited) plus the
+			// clamp/preview line need room above the action rows.
 			detail = new UIText("", 0.85f);
 			detail.Left.Set(12f, 0f);
-			detail.Top.Set(374f, 0f);
+			detail.Top.Set(360f, 0f);
 			detail.Width.Set(530f, 0f);
-			detail.Height.Set(44f, 0f);
+			detail.Height.Set(58f, 0f);
 			panel.Append(detail);
 
 			for (int i = 0; i < settingButtons.Length; i++)
@@ -418,17 +626,13 @@ namespace MoonlitNeighbors.Common.UI
 				button.Top.Set(420f, 0f);
 				button.Width.Set(62f, 0f);
 				button.Height.Set(26f, 0f);
-				button.OnLeftClick += (evt, el) => pendingSetting = captured;
+				button.OnLeftClick += (evt, el) => SetPending(captured);
 				panel.Append(button);
 				settingButtons[i] = button;
 			}
 
-			scopeButton = MakeButton(346f, Loc.T("BrowserScope", Loc.T("BrowserScopeSession")), (evt, el) =>
-			{
-				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
-				RefreshPlan(CatalogRefreshPlan.RefreshDetail);
-			});
-			applyButton = MakeButton(346f + 66f, Loc.T("BrowserApply"), (evt, el) => ApplyPending());
+			scopeButton = MakeButton(346f, Loc.T("BrowserScope", Loc.T("BrowserScopeSession")), (evt, el) => SwitchScope());
+			applyButton = MakeButton(346f + 66f, Loc.T("BrowserApplyDisabled"), (evt, el) => ApplyPending());
 			undoButton = MakeButton(12f, Loc.T("BrowserUndo"), (evt, el) =>
 			{
 				AiMutationSystem.SendUndo();
@@ -437,7 +641,10 @@ namespace MoonlitNeighbors.Common.UI
 			});
 			resetButton = MakeButton(78f, Loc.T("BrowserReset"), (evt, el) =>
 			{
-				pendingSetting = 0;
+				// Reset arms Inherit; the ordinary Apply writes it
+				// (the deliberate-edit guard decides whether
+				// anything is stored here to clear).
+				SetPending(0);
 				ApplyPending();
 			});
 			copyButton = MakeButton(144f, Loc.T("BrowserCopy"), (evt, el) =>
@@ -519,7 +726,10 @@ namespace MoonlitNeighbors.Common.UI
 			if (scopeButton != null)
 				SetScopeButtonText();
 			if (applyButton != null)
-				applyButton.SetText(Loc.T("BrowserApply"));
+			{
+				shownApplyText = null;
+				SyncApplyButton();
+			}
 			if (undoButton != null)
 				undoButton.SetText(Loc.T("BrowserUndo"));
 			if (resetButton != null)
@@ -727,43 +937,220 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
+		// Row/detail summaries route through the shared display
+		// resolver (#100), never a panel-local layer walk.
 		private string EffectiveSummary(CatalogEntry e)
 		{
-			if ((e.Category & CreatureCategory.Town) != 0)
-				return "Town: " + FriendlyPolicy.EffectiveTownFor(e.Type);
-			if ((e.Category & CreatureCategory.Critter) != 0)
-				return "Critter: " + FriendlyPolicy.EffectiveCritterFor(e.Type);
-			HostileSetting s = WinningHostile(e.Type);
-			return s == HostileSetting.Inherit
-				? "As designed" : s.ToString();
+			CatalogHostileDisplay? hostile = ResolveHostileDisplay(e);
+			if (hostile != null)
+			{
+				EffectivePolicy p = hostile.Value.Policy;
+				if (p.Released)
+					return SettingName(0, (int)HostileSetting.Vanilla);
+				return p.Requested == HostileSetting.Inherit
+					? Loc.T("BrowserAsDesigned")
+					: SettingName(0, (int)p.Requested);
+			}
+			CatalogFriendlyDisplay friendly = CatalogDisplayResolver.ResolveFriendly(
+				e.Type, scope, (e.Category & CreatureCategory.Town) != 0);
+			return SettingName(SettingRowIndex(e.Category),
+				friendly.EffectiveSetting);
 		}
 
-		private static HostileSetting WinningHostile(int type)
+		// A safety exclusion or a capability cap means the
+		// requested tier is not what
+		// runs, and the panel says so instead of hiding it.
+		private static string ClampSummary(EffectivePolicy p)
 		{
-			HostileSetting s = AiPolicy.Session.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.World.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.Server.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			if (AiPolicy.Session.All != HostileSetting.Inherit)
-				return AiPolicy.Session.All;
-			if (AiPolicy.World.All != HostileSetting.Inherit)
-				return AiPolicy.World.All;
-			return AiPolicy.Server.All;
+			if (p.Clamp == PolicyClamp.None)
+				return "";
+			if (p.Released && p.Requested == HostileSetting.Vanilla)
+				return Loc.T("BrowserClampVanilla");
+			return p.Clamp switch
+			{
+				PolicyClamp.Exempt => Loc.T("BrowserClampExempt"),
+				PolicyClamp.Passive => Loc.T("BrowserClampPassive"),
+				PolicyClamp.AmbientOnlyCap => Loc.T("BrowserClampAmbient"),
+				PolicyClamp.SlimeFamily => Loc.T("BrowserClampSlime"),
+				PolicyClamp.CapabilityCap => Loc.T("BrowserClampCapability"),
+				PolicyClamp.PlayerCap => Loc.T("BrowserClampPlayer"),
+				_ => ""
+			};
+		}
+
+		private static string SourceSummary(EffectivePolicy p)
+		{
+			string layer = p.Layer switch
+			{
+				PolicyLayer.Session => Loc.T("BrowserSourceSession"),
+				PolicyLayer.World => Loc.T("BrowserSourceWorld"),
+				PolicyLayer.Server => Loc.T("BrowserSourceServer"),
+				_ => Loc.T("BrowserSourceInherited")
+			};
+			string kind = p.SourceKind switch
+			{
+				PolicySourceKind.Type => Loc.T("BrowserSourceType"),
+				PolicySourceKind.Group => Loc.T("BrowserSourceGroup"),
+				PolicySourceKind.All => Loc.T("BrowserSourceAll"),
+				_ => Loc.T("BrowserSourceInherited")
+			};
+			return Loc.T("BrowserSourceLine", layer, kind);
+		}
+
+		private string SettingName(int categoryKey, int setting)
+		{
+			EnsureStaticLabels();
+			return Loc.T(SettingKeys(categoryKey, setting));
+		}
+
+		private static string SettingKeys(int categoryKey, int setting)
+		{
+			if (categoryKey == 1)
+			{
+				return setting switch
+				{
+					1 => "BrowserSettingVanilla",
+					2 => "BrowserSettingShelter",
+					3 => "BrowserSettingFull",
+					_ => "BrowserSettingInherit"
+				};
+			}
+			if (categoryKey == 2)
+			{
+				return setting switch
+				{
+					1 => "BrowserSettingVanilla",
+					2 => "BrowserSettingWarn",
+					3 => "BrowserSettingFull",
+					_ => "BrowserSettingInherit"
+				};
+			}
+			return setting switch
+			{
+				1 => "BrowserSettingVanilla",
+				2 => "BrowserSettingInstinct",
+				3 => "BrowserSettingCunning",
+				4 => "BrowserSettingTact",
+				_ => "BrowserSettingInherit"
+			};
+		}
+
+		// The one hostile display path (#100). The selected
+		// entry uses its inspected instance while that slot is
+		// still valid; every other row is the labelled type
+		// preview. Traits vary by instance (segment/event
+		// flips, leader marks, scaled life), so only the
+		// inspected instance gets instance data.
+		private CatalogHostileDisplay? ResolveHostileDisplay(CatalogEntry e)
+		{
+			if ((e.Category & CreatureCategory.Town) != 0 ||
+				(e.Category & CreatureCategory.Critter) != 0)
+				return null;
+			if (hasSelection && e.Type == selectedType &&
+				CatalogDisplayResolver.IsInspectedValid(inspectedSlot, e.Type))
+			{
+				NPC npc = Main.npc[inspectedSlot];
+				EnemyTraits traits = TraitClassifier.Classify(npc);
+				return CatalogDisplayResolver.ResolveHostile(e.Type, scope,
+					npc.aiStyle, traits, Behaviour.NativeTierFor(npc, traits),
+					CatalogDisplayResolver.IsLeaderInstance(npc), true);
+			}
+			// Rows rebind only on policy/revision changes, and
+			// the preview is cached per revision, so this stays
+			// a cheap table lookup outside the cache miss.
+			EffectivePolicy preview = CatalogDisplayResolver.HostilePreviewPolicy(e.Type);
+			return new CatalogHostileDisplay
+			{
+				ExplicitAtScope = CatalogDisplayResolver.ExplicitAtScope(
+					e.Type, CreatureCategory.Hostile, scope),
+				Policy = preview,
+				IsInstance = false
+			};
 		}
 
 		private CreatureCategory CategoryOf(int type) =>
 			CreatureCatalog.TryEntryOfType(type, out CatalogEntry e)
 				? e.Category : CreatureCategory.None;
 
-		public void SelectType(int type)
+		public void SelectType(int type, int slot = -1)
 		{
 			if (CreatureCatalog.TryIndexOfType(type, out int i))
-				SelectEntry(i);
+				SelectEntry(i, slot);
+		}
+
+		// The explicit value stored at the selected scope for
+		// the selected creature (0 when nothing is selected).
+		private int CurrentExplicitAtScope()
+		{
+			if (!hasSelection)
+				return 0;
+			return CatalogDisplayResolver.ExplicitAtScope(selectedType,
+				CategoryOf(selectedType), scope);
+		}
+
+		private void ReloadPendingFromScope()
+		{
+			pendingSetting = ClampPendingToVisible(CurrentExplicitAtScope());
+			pendingBaseline = pendingSetting;
+		}
+
+		// An unedited pending follows external changes to the
+		// stored rule (another editor, a delta packet); only a
+		// deliberate edit sticks until applied or re-seeded.
+		private void SyncPendingBaseline()
+		{
+			if (!hasSelection)
+				return;
+			int current = ClampPendingToVisible(CurrentExplicitAtScope());
+			if (pendingSetting == pendingBaseline && pendingBaseline != current)
+				pendingSetting = current;
+			if (pendingSetting == current)
+				pendingBaseline = current;
+		}
+
+		private int ClampPendingToVisible(int value)
+		{
+			if (!hasSelection)
+				return 0;
+			return CatalogDisplayResolver.ClampPending(value,
+				SettingRowIndex(CategoryOf(selectedType)));
+		}
+
+		private void SetPending(int value)
+		{
+			pendingSetting = ClampPendingToVisible(value);
+			SyncApplyButton();
+		}
+
+		private void SwitchScope()
+		{
+			scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
+			// Scope change reloads that scope's explicit setting
+			// (#100): the other scope's pending never carries
+			// over, and switching back and forth writes nothing.
+			ReloadPendingFromScope();
+			SyncApplyButton();
+			RefreshPlan(CatalogRefreshPlan.RefreshDetail);
+		}
+
+		private void SyncApplyButton()
+		{
+			if (applyButton == null)
+				return;
+			bool enabled = hasSelection &&
+				CatalogDisplayResolver.IsDeliberateEdit(pendingSetting,
+					CurrentExplicitAtScope());
+			string text = enabled
+				? Loc.T("BrowserApply")
+				: Loc.T("BrowserApplyDisabled");
+			if (shownApplyText != text)
+			{
+				shownApplyText = text;
+				applyButton.SetText(text);
+			}
+			applyButton.BackgroundColor = enabled
+				? new Color(70, 90, 140, 220)
+				: new Color(30, 34, 48, 120);
 		}
 
 		internal static CatalogRefreshState BuildRefreshStateForTest(
@@ -822,22 +1209,23 @@ namespace MoonlitNeighbors.Common.UI
 				TotalRowRebinds + CatalogRebindCounter.RowRebinds,
 				TotalFullScans + CatalogRebindCounter.Scans);
 
-		private void SelectEntry(int entryIndex)
+		private void SelectEntry(int entryIndex, int slot = -1)
 		{
 			CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
+			bool sameType = hasSelection && selectedType == e.Type;
 			selectedType = e.Type;
 			hasSelection = true;
-			pendingSetting = (int)WinningForCategory(e);
+			inspectedSlot = slot;
+			// Seed pending from the explicit value at the
+			// selected scope (#100), never the effective result:
+			// inherited/group/All values are displayed, not
+			// silently stored at the selected scope on Apply.
+			// Re-selecting the same type (e.g. re-inspecting)
+			// keeps a deliberate pending edit.
+			if (!sameType)
+				ReloadPendingFromScope();
+			SyncApplyButton();
 			RefreshPlan(CatalogRefreshPlan.RefreshDetail | CatalogRefreshPlan.RebindRows);
-		}
-
-		private int WinningForCategory(CatalogEntry e)
-		{
-			if ((e.Category & CreatureCategory.Town) != 0)
-				return (int)FriendlyPolicy.EffectiveTownFor(e.Type);
-			if ((e.Category & CreatureCategory.Critter) != 0)
-				return (int)FriendlyPolicy.EffectiveCritterFor(e.Type);
-			return (int)WinningHostile(e.Type);
 		}
 
 		private void RefreshDetail()
@@ -858,17 +1246,70 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			else
 			{
-				string source = AiPolicy.TypeSetToVanilla(e.Type)
-					? Loc.T("BrowserVanillaNote") : "";
+				categoryKey = SettingRowIndex(e.Category);
 				string scopeName = scope == AiScope.Session
 					? Loc.T("BrowserScopeSession")
 					: Loc.T("BrowserScopeWorld");
-				string nowScope = Loc.T("BrowserNowScope",
-					EffectiveSummary(e), scopeName, source);
 				string names = e.DisplayName + " (" + e.InternalName + ")" +
 					(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)");
-				text = names + nowScope;
-				categoryKey = SettingRowIndex(e.Category);
+				int categoryKeyForNames = categoryKey;
+				string explicitSetting = SettingName(
+					categoryKeyForNames,
+					CatalogDisplayResolver.ExplicitAtScope(e.Type, e.Category, scope));
+				CatalogHostileDisplay? hostile = ResolveHostileDisplay(e);
+				string effective;
+				string sourceLine;
+				string clampLine;
+				string contextLine;
+				if (hostile != null)
+				{
+					EffectivePolicy p = hostile.Value.Policy;
+					// Released reads as Vanilla here; a safety
+					// exclusion (boss/passive) is distinguished by
+					// the clamp line below, not by this label.
+					string effectiveTier = p.Released
+						? SettingName(0, (int)HostileSetting.Vanilla)
+						: p.Requested == HostileSetting.Inherit
+							? Loc.T("BrowserAsDesigned")
+							: SettingName(0, (int)p.Requested);
+					effective = effectiveTier;
+					sourceLine = SourceSummary(p);
+					clampLine = ClampSummary(p);
+					contextLine = hostile.Value.IsInstance
+						? Loc.T("BrowserInspectedNote")
+						: Loc.T("BrowserPreviewNote");
+				}
+				else
+				{
+					bool town = (e.Category & CreatureCategory.Town) != 0;
+					CatalogFriendlyDisplay friendly =
+						CatalogDisplayResolver.ResolveFriendly(e.Type, scope, town);
+					effective = SettingName(categoryKeyForNames,
+						friendly.EffectiveSetting);
+					string layer = friendly.Layer switch
+					{
+						PolicyLayer.Session => Loc.T("BrowserSourceSession"),
+						PolicyLayer.World => Loc.T("BrowserSourceWorld"),
+						PolicyLayer.Server => Loc.T("BrowserSourceServer"),
+						_ => Loc.T("BrowserSourceInherited")
+					};
+					string kind = friendly.SourceKind switch
+					{
+						PolicySourceKind.Type => Loc.T("BrowserSourceType"),
+						PolicySourceKind.All => Loc.T("BrowserSourceAll"),
+						_ => Loc.T("BrowserSourceInherited")
+					};
+					sourceLine = Loc.T("BrowserSourceLine", layer, kind);
+					clampLine = "";
+					contextLine = Loc.T("BrowserPreviewNote");
+				}
+				string vanillaNote = AiPolicy.TypeSetToVanilla(e.Type) &&
+					(e.Category & CreatureCategory.Hostile) != 0 &&
+					categoryKeyForNames == 0
+					? Loc.T("BrowserVanillaNote") : "";
+				string lines = Loc.T("BrowserNowScope", effective, scopeName,
+					explicitSetting, sourceLine, clampLine, contextLine, vanillaNote);
+				text = names + lines;
 			}
 			if (renderedDetailText != text)
 			{
@@ -880,6 +1321,8 @@ namespace MoonlitNeighbors.Common.UI
 				}
 			}
 			SetScopeButtonText();
+			SyncPendingBaseline();
+			SyncApplyButton();
 			if (renderedSettingCategory != categoryKey)
 			{
 				renderedSettingCategory = categoryKey;
@@ -900,13 +1343,21 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			EnsureStaticLabels();
 			string[] labels = settingLabelRows[rowIndex];
+			int visible = CatalogDisplayResolver.VisibleSettingCount(rowIndex);
 			for (int i = 0; i < settingButtons.Length; i++)
 			{
-				if (shownSettingText[i] != labels[i])
+				string text = i < visible ? labels[i] : "";
+				if (shownSettingText[i] != text)
 				{
-					shownSettingText[i] = labels[i];
-					settingButtons[i].SetText(labels[i]);
+					shownSettingText[i] = text;
+					settingButtons[i].SetText(text);
 				}
+				// No active blank fifth choice for town/critter
+				// (#100): dim it and ignore its clicks via the
+				// pending clamp, so even a stray click is inert.
+				settingButtons[i].BackgroundColor = i < visible
+					? new Color(70, 90, 140, 220)
+					: new Color(30, 34, 48, 60);
 			}
 		}
 
@@ -914,6 +1365,17 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (!hasSelection)
 				return;
+			// Deliberate-edit guard (#100): with no edit at the
+			// selected scope there is nothing to write - browsing,
+			// selecting and scope-switching never mutate rules.
+			// Reset (pending = Inherit) is a deliberate edit only
+			// when this scope stores a value to clear.
+			if (!CatalogDisplayResolver.IsDeliberateEdit(pendingSetting,
+					CurrentExplicitAtScope()))
+			{
+				SyncApplyButton();
+				return;
+			}
 			CreatureCategory category = CategoryOf(selectedType);
 			AiRuleKind kind = (category & CreatureCategory.Town) != 0
 				? AiRuleKind.Town
@@ -932,10 +1394,19 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
 				SetStatus(Loc.T("BrowserApplyResult", result));
+				// A send that lands makes pending the new baseline:
+				// the stored rule is what pending now matches.
+				if (result == MutationResult.Applied)
+				{
+					pendingBaseline = pendingSetting;
+					SyncApplyButton();
+				}
 			}
 			else
 			{
 				AiMutationSystem.SendApply(request);
+				pendingBaseline = pendingSetting;
+				SyncApplyButton();
 				SetStatus(Loc.T("BrowserApplySent"));
 			}
 			lastRevision = -1;

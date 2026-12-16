@@ -394,7 +394,246 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("MUTATIONFIXTURE EXCEPTION: " + e);
 			}
 			Log($"MUTATIONFIXTURE DONE pass={pass} fail={fail}");
+			RunCatalogDisplayFixtures();
 			RunCatalogFixtures();
+		}
+
+		// #100 fixtures: the panel's shared display resolver
+		// must agree with AiPolicy.Resolve (the runtime
+		// resolver) on the reported conflict, a session
+		// override, a protected boss, inherited friendly
+		// settings, world -> session -> world with no write,
+		// and clearing an exception. Pure resolver calls with
+		// synthetic traits, like RunPolicyFixtures; layers are
+		// restored afterwards.
+		private static void RunCatalogDisplayFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGFIXTURE FAIL {name}"); }
+			}
+			EnemyTraits Fighter() => new EnemyTraits
+			{
+				Movement = MovementFamily.Ground,
+				Attack = AttackStyle.Contact,
+				Handling = Handling.Steerable,
+				Humanoid = true, LifeMax = 200, Damage = 20
+			};
+			try
+			{
+				const int type = 42;
+				// Reported conflict: world All = Vanilla, server
+				// type = Cunning. Runtime walks layer-first
+				// (Session > World > Server), so the world All
+				// wins and the creature is released. The old
+				// panel-local walk checked every type rule
+				// first and reported Cunning.
+				AiSettingsSystem.SetWorldAll(HostileSetting.Vanilla);
+				AiPolicy.Server.Compile(100, new[] { type },
+					new[] { HostileSetting.Cunning });
+				var display = CatalogDisplayResolver.ResolveHostile(type,
+					AiScope.Session, 0, Fighter(), Intelligence.Cunning,
+					false, false);
+				var runtime = AiPolicy.Resolve(type, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("conflict-panel-is-runtime",
+					display.Policy.Layer == runtime.Layer &&
+					display.Policy.SourceKind == runtime.SourceKind &&
+					display.Policy.Requested == runtime.Requested &&
+					display.Policy.Tier == runtime.Tier &&
+					display.Policy.Released == runtime.Released);
+				Check("conflict-world-all-wins",
+					display.Policy.Released &&
+					display.Policy.Requested == HostileSetting.Vanilla &&
+					display.Policy.Layer == PolicyLayer.World &&
+					display.Policy.SourceKind == PolicySourceKind.All);
+				// Explicit-at-scope stays separate from the
+				// effective verdict: nothing is stored at the
+				// session scope for this type.
+				Check("conflict-explicit-separate",
+					display.ExplicitAtScope == (int)HostileSetting.Inherit &&
+					CatalogDisplayResolver.ExplicitAtScope(type,
+						CreatureCategory.Hostile, AiScope.World) ==
+						(int)HostileSetting.Inherit);
+				AiSettingsSystem.SetWorldAll(HostileSetting.Inherit);
+				AiPolicy.Server.Compile(100, null, null);
+
+				// Session override: a session type rule beats a
+				// world All, and the panel shows exactly that from
+				// the same resolver.
+				AiSettingsSystem.SetWorldAll(HostileSetting.Vanilla);
+				AiSettingsSystem.SetSessionTypeRule(type, HostileSetting.Cunning);
+				int revBeforeSession = AiPolicy.Revision;
+				display = CatalogDisplayResolver.ResolveHostile(type,
+					AiScope.Session, 0, Fighter(), Intelligence.Cunning,
+					false, false);
+				runtime = AiPolicy.Resolve(type, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("session-override-agrees",
+					!display.Policy.Released &&
+					display.Policy.Requested == HostileSetting.Cunning &&
+					display.Policy.Layer == PolicyLayer.Session &&
+					display.Policy.SourceKind == PolicySourceKind.Type &&
+					display.Policy.Tier == runtime.Tier &&
+					display.Policy.Layer == runtime.Layer);
+				Check("session-explicit-at-session",
+					display.ExplicitAtScope == (int)HostileSetting.Cunning &&
+					CatalogDisplayResolver.ExplicitAtScope(type,
+						CreatureCategory.Hostile, AiScope.World) ==
+						(int)HostileSetting.Inherit);
+				AiSettingsSystem.ClearSession();
+				AiSettingsSystem.SetWorldAll(HostileSetting.Inherit);
+				Check("session-cleared-revision-bumped",
+					AiPolicy.Revision > revBeforeSession &&
+					AiPolicy.Session.ForType(type) == HostileSetting.Inherit);
+
+				// Protected boss: a Tactician type rule cannot
+				// beat the safety exclusion, and the panel must
+				// report the clamp rather than the request.
+				var boss = Fighter(); boss.Handling = Handling.Exempt;
+				AiPolicy.Server.Compile(100, new[] { type },
+					new[] { HostileSetting.Tactician });
+				display = CatalogDisplayResolver.ResolveHostile(type,
+					AiScope.World, 0, boss, Intelligence.Cunning, true, false);
+				runtime = AiPolicy.Resolve(type, 0, boss,
+					Intelligence.Cunning, true, HostileSetting.Inherit);
+				Check("boss-clamp-agrees",
+					display.Policy.Released &&
+					display.Policy.Clamp == PolicyClamp.Exempt &&
+					display.Policy.Clamp == runtime.Clamp &&
+					display.Policy.Tier == runtime.Tier &&
+					display.Policy.Released == runtime.Released);
+				AiPolicy.Server.Compile(100, null, null);
+
+				// Inherited friendly: no type rule and no All
+				// anywhere resolves to the designed default, and
+				// the friendly display mirrors the runtime walk
+				// (type first, then All) exactly.
+				int guide = Terraria.ID.NPCID.Guide;
+				var friendly = CatalogDisplayResolver.ResolveFriendly(
+					guide, AiScope.Session, true);
+				Check("friendly-inherited-default",
+					friendly.EffectiveSetting == (int)TownSetting.FullReactions &&
+					friendly.EffectiveSetting ==
+						(int)FriendlyPolicy.EffectiveTownFor(guide) &&
+					friendly.Layer == PolicyLayer.None &&
+					friendly.SourceKind == PolicySourceKind.Inherited &&
+					friendly.ExplicitAtScope == (int)TownSetting.Inherit);
+				FriendlyPolicy.WorldTownAll = TownSetting.ShelterOnly;
+				friendly = CatalogDisplayResolver.ResolveFriendly(
+					guide, AiScope.Session, true);
+				Check("friendly-world-all",
+					friendly.EffectiveSetting == (int)TownSetting.ShelterOnly &&
+					friendly.EffectiveSetting ==
+						(int)FriendlyPolicy.EffectiveTownFor(guide) &&
+					friendly.Layer == PolicyLayer.World &&
+					friendly.SourceKind == PolicySourceKind.All);
+				AiSettingsSystem.SetWorldTownTypeRule(guide, TownSetting.Vanilla);
+				friendly = CatalogDisplayResolver.ResolveFriendly(
+					guide, AiScope.World, true);
+				Check("friendly-type-beats-all",
+					friendly.EffectiveSetting == (int)TownSetting.Vanilla &&
+					friendly.EffectiveSetting ==
+						(int)FriendlyPolicy.EffectiveTownFor(guide) &&
+					friendly.SourceKind == PolicySourceKind.Type &&
+					friendly.ExplicitAtScope == (int)TownSetting.Vanilla &&
+					CatalogDisplayResolver.ExplicitAtScope(guide,
+						CreatureCategory.Town, AiScope.Session) ==
+						(int)TownSetting.Inherit);
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+
+				// World -> session -> world with no write: the
+				// pending value is re-seeded from each scope's
+				// explicit rule, unchanged pending is never a
+				// deliberate edit, and the revision never moves.
+				// A real type is needed here: world rules persist
+				// by stable identity, which synthetic id 42 lacks.
+				int real = Terraria.ID.NPCID.CaveBat;
+				AiSettingsSystem.SetWorldTypeRule(real, HostileSetting.Instinct);
+				int revisionAtStart = AiPolicy.Revision;
+				int pendingWorld = CatalogDisplayResolver.ExplicitAtScope(
+					real, CreatureCategory.Hostile, AiScope.World);
+				Check("scope-walk-world-pending",
+					pendingWorld == (int)HostileSetting.Instinct &&
+					!CatalogDisplayResolver.IsDeliberateEdit(pendingWorld,
+						CatalogDisplayResolver.ExplicitAtScope(real,
+							CreatureCategory.Hostile, AiScope.World)));
+				int pendingSession = CatalogDisplayResolver.ExplicitAtScope(
+					real, CreatureCategory.Hostile, AiScope.Session);
+				Check("scope-walk-session-pending",
+					pendingSession == (int)HostileSetting.Inherit &&
+					!CatalogDisplayResolver.IsDeliberateEdit(pendingSession,
+						CatalogDisplayResolver.ExplicitAtScope(real,
+							CreatureCategory.Hostile, AiScope.Session)));
+				int pendingBack = CatalogDisplayResolver.ExplicitAtScope(
+					real, CreatureCategory.Hostile, AiScope.World);
+				Check("scope-walk-no-write",
+					pendingBack == (int)HostileSetting.Instinct &&
+					AiPolicy.Revision == revisionAtStart &&
+					AiPolicy.World.ForType(real) == HostileSetting.Instinct &&
+					AiPolicy.Session.ForType(real) == HostileSetting.Inherit);
+				// A deliberate edit differs, and re-picking the
+				// stored value is not an edit.
+				Check("deliberate-edit-differs",
+					CatalogDisplayResolver.IsDeliberateEdit(
+						(int)HostileSetting.Cunning, pendingWorld) &&
+					!CatalogDisplayResolver.IsDeliberateEdit(pendingWorld, pendingWorld));
+
+				// Clearing an exception: Inherit at the session
+				// scope removes the session rule (the underlying
+				// world rule shows through again), and Inherit at
+				// the world scope removes the stored rule.
+				AiSettingsSystem.SetSessionTypeRule(real, HostileSetting.Tactician);
+				Check("exception-applies",
+					CatalogDisplayResolver.ExplicitAtScope(real,
+						CreatureCategory.Hostile, AiScope.Session) ==
+						(int)HostileSetting.Tactician);
+				AiSettingsSystem.SetSessionTypeRule(real, HostileSetting.Inherit);
+				Check("exception-cleared",
+					CatalogDisplayResolver.ExplicitAtScope(real,
+						CreatureCategory.Hostile, AiScope.Session) ==
+						(int)HostileSetting.Inherit &&
+					AiPolicy.Session.ForType(real) == HostileSetting.Inherit &&
+					AiPolicy.World.ForType(real) == HostileSetting.Instinct);
+				AiSettingsSystem.SetWorldTypeRule(real, HostileSetting.Inherit);
+				Check("world-exception-cleared",
+					CatalogDisplayResolver.ExplicitAtScope(real,
+						CreatureCategory.Hostile, AiScope.World) ==
+						(int)HostileSetting.Inherit &&
+					AiSettingsSystem.WorldRuleCount == 0);
+
+				// No active blank fifth choice for friendly roles,
+				// and out-of-range pending clamps to Inherit.
+				Check("friendly-fifth-hidden",
+					CatalogDisplayResolver.VisibleSettingCount(0) == 5 &&
+					CatalogDisplayResolver.VisibleSettingCount(1) == 4 &&
+					CatalogDisplayResolver.VisibleSettingCount(2) == 4 &&
+					CatalogDisplayResolver.ClampPending(4, 1) == 0 &&
+					CatalogDisplayResolver.ClampPending(4, 0) == 4 &&
+					CatalogDisplayResolver.ClampPending(-1, 0) == 0);
+
+				// Inspected-slot validity: only the same live
+				// slot of the same type counts.
+				Check("inspected-slot-invalid",
+					!CatalogDisplayResolver.IsInspectedValid(-1, type) &&
+					!CatalogDisplayResolver.IsInspectedValid(99999, type));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"CATALOGFIXTURE EXCEPTION display: {e}");
+			}
+			finally
+			{
+				AiPolicy.Server.Clear();
+				AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				AiPolicy.BumpRevision();
+			}
+			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// #78/#79/#80 fixtures: catalog filtering at 1k and 10k
@@ -487,7 +726,9 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++;
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
-			RunBrowserPerfFixtures(ref pass, ref fail);
+			var perf = RunBrowserPerfFixtures();
+			pass += perf.pass;
+			fail += perf.fail;
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
 		}
 
@@ -498,8 +739,11 @@ namespace MoonlitNeighbors.Common.Debug
 		// string-filter test alone misses this path: the planner
 		// and its counters are what is exercised here, because
 		// no UIState can be constructed on the dedicated server.
-		private static void RunBrowserPerfFixtures(ref int pass, ref int fail)
+		// Returns counts rather than ref parameters: a local
+		// function may not capture ref/out parameters (CS1628).
+		private static (int pass, int fail) RunBrowserPerfFixtures()
 		{
+			int pass = 0, fail = 0;
 			void Check(string name, bool ok)
 			{
 				if (ok) { pass++; Log($"CATALOGFIXTURE PASS {name}"); }
@@ -632,7 +876,7 @@ namespace MoonlitNeighbors.Common.Debug
 					Array.Sort(samples);
 					double tickUs = 1_000_000.0 /
 						System.Diagnostics.Stopwatch.Frequency;
-					int p99 = samples[Math.Min(reps - 1,
+					long p99 = samples[Math.Min(reps - 1,
 						(int)Math.Ceiling(reps * 0.99) - 1)];
 					Log($"CATALOGFIXTURE measure={label} reps={reps} " +
 						$"p50Us={samples[reps / 2] * tickUs:F1} " +
@@ -645,6 +889,7 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++;
 				Log($"CATALOGFIXTURE EXCEPTION browser-perf: {e}");
 			}
+			return (pass, fail);
 		}
 
 		private static void Step(int ticks)
