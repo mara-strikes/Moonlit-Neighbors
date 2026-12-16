@@ -197,6 +197,7 @@ namespace MoonlitNeighbors.Common.UI
 		private bool filterChanged;
 		private int scroll;
 		private int selectedType;
+		private int selectedEntryIndex = -1;
 		private bool hasSelection;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
@@ -209,9 +210,25 @@ namespace MoonlitNeighbors.Common.UI
 		private string lastQuery;
 		private readonly List<int> results = new List<int>();
 		private KeyboardState previousKeys;
+		private int lastRowScroll = -1;
+		private int lastRowSelected = -1;
+		private int lastRowRevision = -1;
+		private string lastRowQuery;
+		private int lastDetailSelected = -1;
+		private int lastDetailRevision = -1;
+		private AiScope lastDetailScope = AiScope.Session;
+		private string lastDetailQuery;
+		private bool lastDetailSearchFocused;
+		private string lastSearchText;
 
 		private static readonly string[] FilterNames =
 			{ "All", "Recent", "Changed", "Hostile", "Town", "Critter" };
+		private static readonly string[] TownSettingLabels =
+			{ "Inherit", "Vanilla", "Shelter", "Full", "" };
+		private static readonly string[] CritterSettingLabels =
+			{ "Inherit", "Vanilla", "Warn", "Full", "" };
+		private static readonly string[] HostileSettingLabels =
+			{ "Inherit", "Vanilla", "Instinct", "Cunning", "Tact." };
 
 		public void ResetWorldBoundary()
 		{
@@ -222,6 +239,7 @@ namespace MoonlitNeighbors.Common.UI
 			filterChanged = false;
 			scroll = 0;
 			selectedType = 0;
+			selectedEntryIndex = -1;
 			hasSelection = false;
 			scope = AiScope.Session;
 			pendingSetting = 0;
@@ -391,23 +409,59 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			if (scroll > Math.Max(0, results.Count - 1))
 				scroll = Math.Max(0, results.Count - 1);
-			for (int i = 0; i < VisibleRows; i++)
+
+			int renderedSelected = hasSelection ? selectedType : -1;
+			bool rowDirty = force ||
+				lastRowScroll != scroll ||
+				lastRowSelected != renderedSelected ||
+				lastRowRevision != AiPolicy.Revision ||
+				lastRowQuery != query ||
+				dirty;
+			if (rowDirty)
 			{
-				int resultIndex = scroll + i;
-				if (resultIndex < results.Count)
+				for (int i = 0; i < VisibleRows; i++)
 				{
-					int entryIndex = results[resultIndex];
-					CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
-					rows[i].SetEntry(entryIndex,
-						e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
-						"  -  " + EffectiveSummary(e));
-					rows[i].Selected = hasSelection && e.Type == selectedType;
+					int resultIndex = scroll + i;
+					if (resultIndex < results.Count)
+					{
+						int entryIndex = results[resultIndex];
+						CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
+						rows[i].SetEntry(entryIndex,
+							e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
+							"  -  " + EffectiveSummary(e));
+						rows[i].Selected = hasSelection && e.Type == selectedType;
+					}
+					else
+						rows[i].SetEntry(-1, "");
 				}
-				else
-					rows[i].SetEntry(-1, "");
+				lastRowScroll = scroll;
+				lastRowSelected = renderedSelected;
+				lastRowRevision = AiPolicy.Revision;
+				lastRowQuery = query;
 			}
-			searchBox.SetText("Search: " + query + (SearchFocused ? "|" : ""));
-			RefreshDetail();
+
+			string searchText = "Search: " + query + (SearchFocused ? "|" : "");
+			if (lastSearchText != searchText)
+			{
+				lastSearchText = searchText;
+				searchBox.SetText(searchText);
+			}
+
+			bool detailDirty = force ||
+				lastDetailSelected != renderedSelected ||
+				lastDetailRevision != AiPolicy.Revision ||
+				lastDetailScope != scope ||
+				lastDetailQuery != query ||
+				lastDetailSearchFocused != SearchFocused;
+			if (detailDirty)
+			{
+				lastDetailSelected = renderedSelected;
+				lastDetailRevision = AiPolicy.Revision;
+				lastDetailScope = scope;
+				lastDetailQuery = query;
+				lastDetailSearchFocused = SearchFocused;
+				RefreshDetail();
+			}
 		}
 
 		private string EffectiveSummary(CatalogEntry e)
@@ -485,6 +539,7 @@ namespace MoonlitNeighbors.Common.UI
 			ClearPendingPaste();
 			CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
 			selectedType = e.Type;
+			selectedEntryIndex = entryIndex;
 			hasSelection = true;
 			pendingSetting = (int)WinningForCategory(e);
 			RefreshDetail();
@@ -509,19 +564,11 @@ namespace MoonlitNeighbors.Common.UI
 				SetSettingButtons(CreatureCategory.None, null);
 				return;
 			}
-			CatalogEntry e = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				if (CreatureCatalog.EntryAt(i).Type == selectedType)
-				{
-					e = CreatureCatalog.EntryAt(i);
-					found = true;
-					break;
-				}
-			}
-			if (!found)
+			if (selectedEntryIndex < 0 ||
+				selectedEntryIndex >= CreatureCatalog.Count ||
+				CreatureCatalog.EntryAt(selectedEntryIndex).Type != selectedType)
 				return;
+			CatalogEntry e = CreatureCatalog.EntryAt(selectedEntryIndex);
 			string source = AiPolicy.TypeSetToVanilla(e.Type)
 				? " Set to Vanilla: it will not be recruited for raids or probes."
 				: "";
@@ -567,11 +614,11 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			string[] labels;
 			if ((category & CreatureCategory.Town) != 0)
-				labels = new[] { "Inherit", "Vanilla", "Shelter", "Full", "" };
+				labels = TownSettingLabels;
 			else if ((category & CreatureCategory.Critter) != 0)
-				labels = new[] { "Inherit", "Vanilla", "Warn", "Full", "" };
+				labels = CritterSettingLabels;
 			else
-				labels = new[] { "Inherit", "Vanilla", "Instinct", "Cunning", "Tact." };
+				labels = HostileSettingLabels;
 			for (int i = 0; i < settingButtons.Length; i++)
 				settingButtons[i].SetText(labels[i]);
 		}
