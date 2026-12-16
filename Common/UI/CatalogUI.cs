@@ -8,6 +8,7 @@ using MoonlitNeighbors.Common.Systems;
 using Terraria;
 using Terraria.GameContent.UI.Elements;
 using Terraria.ID;
+using Terraria.Localization;
 using Terraria.ModLoader;
 using Terraria.UI;
 
@@ -148,6 +149,121 @@ namespace MoonlitNeighbors.Common.UI
 		}
 	}
 
+	[Flags]
+	public enum CatalogRefreshPlan
+	{
+		None = 0,
+		Refilter = 1,
+		RebindRows = 2,
+		RefreshDetail = 4,
+		SyncSearch = 8,
+		All = Refilter | RebindRows | RefreshDetail | SyncSearch
+	}
+
+	// Immutable snapshot of everything that can dirty the
+	// browser (#102). The planner diffs two snapshots; an
+	// equal pair plans nothing and costs no scans.
+	public struct CatalogRefreshState : IEquatable<CatalogRefreshState>
+	{
+		public int PolicyRevision;
+		public int RecentRevision;
+		public int CatalogVersion;
+		public string Query;
+		public int Scroll;
+		public int SelectedType;
+		public bool HasSelection;
+		public AiScope Scope;
+		public bool Focused;
+		public string Language;
+
+		public bool Equals(CatalogRefreshState other) =>
+			PolicyRevision == other.PolicyRevision &&
+			RecentRevision == other.RecentRevision &&
+			CatalogVersion == other.CatalogVersion &&
+			string.Equals(Query, other.Query, StringComparison.Ordinal) &&
+			Scroll == other.Scroll &&
+			SelectedType == other.SelectedType &&
+			HasSelection == other.HasSelection &&
+			Scope == other.Scope &&
+			Focused == other.Focused &&
+			string.Equals(Language, other.Language, StringComparison.Ordinal);
+
+		public override bool Equals(object obj) =>
+			obj is CatalogRefreshState other && Equals(other);
+
+		public override int GetHashCode() =>
+			PolicyRevision ^ RecentRevision ^ CatalogVersion ^
+			Scroll ^ SelectedType ^ (int)Scope;
+
+		public static bool operator ==(CatalogRefreshState a,
+			CatalogRefreshState b) => a.Equals(b);
+
+		public static bool operator !=(CatalogRefreshState a,
+			CatalogRefreshState b) => !a.Equals(b);
+	}
+
+	// Pure diff -> work decision (#102). Kept UI-free so the
+	// rig fixture can drive 600 idle frames on a dedicated
+	// server where no UIState can be built: equal snapshots
+	// plan None, and only the named change plans its slice.
+	public static class CatalogPlanner
+	{
+		public static CatalogRefreshPlan Plan(
+			CatalogRefreshState now, CatalogRefreshState before)
+		{
+			var plan = CatalogRefreshPlan.None;
+			bool refilter = now.PolicyRevision != before.PolicyRevision ||
+				now.RecentRevision != before.RecentRevision ||
+				now.CatalogVersion != before.CatalogVersion ||
+				!string.Equals(now.Query, before.Query,
+					StringComparison.Ordinal);
+			if (refilter)
+				plan |= CatalogRefreshPlan.Refilter |
+					CatalogRefreshPlan.RebindRows |
+					CatalogRefreshPlan.RefreshDetail;
+			if (now.Scroll != before.Scroll ||
+				now.SelectedType != before.SelectedType ||
+				now.HasSelection != before.HasSelection ||
+				now.CatalogVersion != before.CatalogVersion ||
+				!string.Equals(now.Language, before.Language,
+					StringComparison.Ordinal))
+				plan |= CatalogRefreshPlan.RebindRows;
+			if (now.SelectedType != before.SelectedType ||
+				now.HasSelection != before.HasSelection ||
+				now.Scope != before.Scope ||
+				now.CatalogVersion != before.CatalogVersion ||
+				!string.Equals(now.Language, before.Language,
+					StringComparison.Ordinal))
+				plan |= CatalogRefreshPlan.RefreshDetail;
+			if (now.Focused != before.Focused ||
+				!string.Equals(now.Query, before.Query,
+					StringComparison.Ordinal) ||
+				!string.Equals(now.Language, before.Language,
+					StringComparison.Ordinal))
+				plan |= CatalogRefreshPlan.SyncSearch;
+			return plan;
+		}
+	}
+
+	// Counters for the planner path used by the rig fixture.
+	public static class CatalogRebindCounter
+	{
+		public static int Refilters;
+		public static int RowRebinds;
+		public static int Scans;
+
+		public static void Reset()
+		{
+			Refilters = 0;
+			RowRebinds = 0;
+			Scans = 0;
+		}
+
+		public static void NoteRefilter() => Refilters++;
+		public static void NoteRowRebind() => RowRebinds++;
+		public static void NoteScan() => Scans++;
+	}
+
 	public class CatalogUIState : UIState
 	{
 		private const int VisibleRows = 12;
@@ -180,12 +296,60 @@ namespace MoonlitNeighbors.Common.UI
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
 		private int lastRevision = -1;
-		private string lastQuery;
 		private readonly List<int> results = new List<int>();
 		private KeyboardState previousKeys;
+		// #102 refresh bookkeeping: what the panel last rendered.
+		// Refresh(false) rebinds a slice only when one of these
+		// actually changed, so an idle frame costs a handful of
+		// integer/string compares and nothing else.
+		private int renderedScroll = int.MinValue;
+		private int renderedSelectedType;
+		private bool renderedHasSelection;
+		// (lastPlanState carries the rendered revisions.)
+		private int renderedRecentRevision = int.MinValue;
+		private int renderedCatalogVersion = int.MinValue;
+		private string renderedQuery;
+		private AiScope renderedScope;
+		private string renderedLanguage;
+		private string renderedDetailText;
+		private int renderedSettingCategory = int.MinValue;
+		// Last text handed to each element; SetText is skipped
+		// when unchanged, so re-setting a button never forces
+		// a re-layout or allocates (#102).
+		private string shownSearchText;
+		private string shownDetailText;
+		private string shownScopeText;
+		// Diagnostic counters are reset by the harness only;
+		// in play they just grow (ints, no allocation).
+		private string shownStatusText;
+		private CatalogRefreshState lastPlanState;
+		private bool lastFocused;
+		private readonly string[] shownSettingText =
+			new string[5];
+		// Cumulative counters for the harness/diagnostics (#102).
+		public static int TotalRefilters;
+		public static int TotalRowRebinds;
+		public static int TotalFullScans;
+		public static void ResetPerfCounters()
+		{
+			TotalRefilters = 0;
+			TotalRowRebinds = 0;
+			TotalFullScans = 0;
+		}
 
-		private static readonly string[] FilterNames =
-			{ "All", "Recent", "Changed", "Hostile", "Town", "Critter" };
+		private static readonly string[] FilterKeys =
+		{
+			"BrowserFilterAll", "BrowserFilterRecent",
+			"BrowserFilterChanged", "BrowserFilterHostile",
+			"BrowserFilterTown", "BrowserFilterCritter"
+		};
+
+		// Static label sets resolved once per language (#102):
+		// three setting-button rows, built lazily in
+		// EnsureStaticLabels and never rebuilt per frame/click.
+		private readonly string[][] settingLabelRows =
+			new string[3][];
+		private string staticLanguage;
 
 		public override void OnInitialize()
 		{
@@ -196,12 +360,13 @@ namespace MoonlitNeighbors.Common.UI
 			panel.VAlign = 0.5f;
 			Append(panel);
 
-			title = new UIText("Creature AI", 1.1f);
+			title = new UIText(Loc.T("BrowserTitle"), 1.1f);
 			title.Left.Set(12f, 0f);
 			title.Top.Set(8f, 0f);
 			panel.Append(title);
 
-			searchBox = new UITextPanel<string>("Search: ", 0.9f);
+			searchBox = new UITextPanel<string>(Loc.T("BrowserSearch"), 0.9f);
+			shownSearchText = Loc.T("BrowserSearch");
 			searchBox.Left.Set(12f, 0f);
 			searchBox.Top.Set(38f, 0f);
 			searchBox.Width.Set(530f, 0f);
@@ -212,7 +377,7 @@ namespace MoonlitNeighbors.Common.UI
 			for (int i = 0; i < filterButtons.Length; i++)
 			{
 				int captured = i;
-				var button = new UITextPanel<string>(FilterNames[i], 0.8f);
+				var button = new UITextPanel<string>(Loc.T(FilterKeys[i]), 0.8f);
 				button.Left.Set(12f + i * 88f, 0f);
 				button.Top.Set(74f, 0f);
 				button.Width.Set(82f, 0f);
@@ -258,36 +423,39 @@ namespace MoonlitNeighbors.Common.UI
 				settingButtons[i] = button;
 			}
 
-			scopeButton = MakeButton(346f, "Scope: Session", (evt, el) =>
+			scopeButton = MakeButton(346f, Loc.T("BrowserScope", Loc.T("BrowserScopeSession")), (evt, el) =>
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
-				RefreshDetail();
+				RefreshPlan(CatalogRefreshPlan.RefreshDetail);
 			});
-			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
-			undoButton = MakeButton(12f, "Undo", (evt, el) =>
+			applyButton = MakeButton(346f + 66f, Loc.T("BrowserApply"), (evt, el) => ApplyPending());
+			undoButton = MakeButton(12f, Loc.T("BrowserUndo"), (evt, el) =>
 			{
 				AiMutationSystem.SendUndo();
-				SetStatus("Undo sent.");
+				SetStatus(Loc.T("BrowserUndoSent"));
 				lastRevision = -1;
 			});
-			resetButton = MakeButton(78f, "Reset", (evt, el) =>
+			resetButton = MakeButton(78f, Loc.T("BrowserReset"), (evt, el) =>
 			{
 				pendingSetting = 0;
 				ApplyPending();
 			});
-			copyButton = MakeButton(144f, "Copy", (evt, el) =>
+			copyButton = MakeButton(144f, Loc.T("BrowserCopy"), (evt, el) =>
 			{
 				if (!hasSelection)
 					return;
-				CatalogClipboard.CopyFrom(selectedType, CategoryOf(selectedType));
-				SetStatus("Copied this creature's behaviour settings.");
+				if (CreatureCatalog.TryEntryOfType(selectedType, out CatalogEntry copiedEntry))
+					CatalogClipboard.CopyFrom(selectedType, copiedEntry.Category);
+				SetStatus(Loc.T("BrowserCopied"));
 			});
-			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
+			pasteButton = MakeButton(210f, Loc.T("BrowserPaste"), (evt, el) => PasteToSelection());
 			// Action row sits under the setting row.
 			foreach (var b in new[] { undoButton, resetButton, copyButton, pasteButton })
 				b.Top.Set(452f, 0f);
 			scopeButton.Top.Set(452f, 0f);
 			applyButton.Top.Set(452f, 0f);
+
+			EnsureStaticLabels();
 
 			status = new UIText("", 0.8f);
 			status.Left.Set(12f, 0f);
@@ -308,10 +476,84 @@ namespace MoonlitNeighbors.Common.UI
 			return button;
 		}
 
+		// Resolves every static label once per language (#102).
+		// Called from OnInitialize and when the language changes;
+		// the arrays are reused, never allocated per frame.
+		private void EnsureStaticLabels()
+		{
+			string language = Language.ActiveCulture?.Name ?? "";
+			if (staticLanguage == language &&
+				settingLabelRows[0] != null)
+				return;
+			staticLanguage = language;
+			for (int r = 0; r < settingLabelRows.Length; r++)
+				if (settingLabelRows[r] == null)
+					settingLabelRows[r] = new string[5];
+			settingLabelRows[0][0] = Loc.T("BrowserSettingInherit");
+			settingLabelRows[0][1] = Loc.T("BrowserSettingVanilla");
+			settingLabelRows[0][2] = Loc.T("BrowserSettingInstinct");
+			settingLabelRows[0][3] = Loc.T("BrowserSettingCunning");
+			settingLabelRows[0][4] = Loc.T("BrowserSettingTact");
+			settingLabelRows[1][0] = Loc.T("BrowserSettingInherit");
+			settingLabelRows[1][1] = Loc.T("BrowserSettingVanilla");
+			settingLabelRows[1][2] = Loc.T("BrowserSettingShelter");
+			settingLabelRows[1][3] = Loc.T("BrowserSettingFull");
+			settingLabelRows[1][4] = "";
+			settingLabelRows[2][0] = Loc.T("BrowserSettingInherit");
+			settingLabelRows[2][1] = Loc.T("BrowserSettingVanilla");
+			settingLabelRows[2][2] = Loc.T("BrowserSettingWarn");
+			settingLabelRows[2][3] = Loc.T("BrowserSettingFull");
+			settingLabelRows[2][4] = "";
+			if (title != null)
+				title.SetText(Loc.T("BrowserTitle"));
+			if (searchBox != null)
+			{
+				shownSearchText = null;
+				SyncSearchBox();
+			}
+			if (filterButtons[0] != null)
+			{
+				for (int i = 0; i < filterButtons.Length; i++)
+					filterButtons[i].SetText(Loc.T(FilterKeys[i]));
+			}
+			if (scopeButton != null)
+				SetScopeButtonText();
+			if (applyButton != null)
+				applyButton.SetText(Loc.T("BrowserApply"));
+			if (undoButton != null)
+				undoButton.SetText(Loc.T("BrowserUndo"));
+			if (resetButton != null)
+				resetButton.SetText(Loc.T("BrowserReset"));
+			if (copyButton != null)
+				copyButton.SetText(Loc.T("BrowserCopy"));
+			if (pasteButton != null)
+				pasteButton.SetText(Loc.T("BrowserPaste"));
+			// Detail/setting labels derive from the static set:
+			// force one re-render against it.
+			renderedDetailText = null;
+			renderedSettingCategory = int.MinValue;
+		}
+
+		private void SetScopeButtonText()
+		{
+			string text = Loc.T("BrowserScope", scope == AiScope.Session
+				? Loc.T("BrowserScopeSession")
+				: Loc.T("BrowserScopeWorld"));
+			if (shownScopeText != text)
+			{
+				shownScopeText = text;
+				scopeButton.SetText(text);
+			}
+		}
+
 		private void SetFilter(int index)
 		{
 			SearchFocused = false;
+			lastPlanState = default;
 			filterRecent = index == 1;
+			// A language/content bump ahead of this click is
+			// already in lastPlanState via the next Refresh;
+			// the filter change itself refilters below.
 			filterChanged = index == 2;
 			filterCategory = index switch
 			{
@@ -322,24 +564,121 @@ namespace MoonlitNeighbors.Common.UI
 			};
 			scroll = 0;
 			lastRevision = -1;
+			// Filter changes refilter now; the next idle frame
+			// must not redo it (#102).
+			RefreshPlan(CatalogRefreshPlan.Refilter | CatalogRefreshPlan.RebindRows);
 		}
 
 		public void Refresh(bool force)
 		{
+			// Keeps the legacy open() call shape. force means
+			// "render everything now"; the planner still decides
+			// whether the underlying work is needed. An idle frame
+			// is a handful of compares in Plan() (#102).
+			RefreshPlan(force
+				? CatalogRefreshPlan.All : CatalogRefreshPlan.None);
+		}
+
+		public void RefreshPlan(CatalogRefreshPlan callerPlan)
+		{
 			if (!CreatureCatalog.IsBuilt)
 				return;
-			bool dirty = force || lastRevision != AiPolicy.Revision ||
-				lastQuery != query;
-			if (dirty)
+			EnsureStaticLabels();
+			string language = Language.ActiveCulture?.Name ?? "";
+			int policyRevision = AiPolicy.Revision;
+			int recentRevision = filterRecent
+				? RecentCreatures.Revision : renderedRecentRevision;
+			CatalogRefreshState state = BuildRefreshState(
+				policyRevision, recentRevision,
+				CreatureCatalog.Version, language);
+			CatalogRefreshPlan want = CatalogPlanner.Plan(
+				state, lastPlanState);
+			bool firstRender = renderedScroll == int.MinValue;
+			if (firstRender && want == CatalogRefreshPlan.None &&
+				callerPlan == CatalogRefreshPlan.None)
+				want = CatalogRefreshPlan.All;
+			if (callerPlan != CatalogRefreshPlan.None &&
+				!(firstRender && want == CatalogRefreshPlan.All))
 			{
+				// A caller-forced slice (e.g. a text edit) must
+				// not be skipped by the idle early-out below.
+				want |= callerPlan;
+			}
+			if (want == CatalogRefreshPlan.None &&
+				callerPlan == CatalogRefreshPlan.None &&
+				state.Scroll == renderedScroll &&
+				state.SelectedType == renderedSelectedType &&
+				state.HasSelection == renderedHasSelection &&
+				state.Query == renderedQuery &&
+				state.Focused == lastFocused &&
+				state.Scope == renderedScope)
+				return;
+			if ((want & CatalogRefreshPlan.Refilter) != 0)
+			{
+				TotalRefilters++;
+				CatalogRebindCounter.NoteRefilter();
 				CreatureCatalog.Filter(query, filterCategory,
 					filterChanged, filterRecent,
 					filterRecent ? RecentCreatures.Types : null, results);
-				lastRevision = AiPolicy.Revision;
-				lastQuery = query;
+				lastRevision = policyRevision;
+				// lastPlanState below records what was filtered.
 			}
-			if (scroll > Math.Max(0, results.Count - 1))
-				scroll = Math.Max(0, results.Count - 1);
+			int maxScroll = MaxScrollFor(results.Count, VisibleRows);
+			if (scroll > maxScroll)
+				scroll = maxScroll;
+			if (scroll < 0)
+				scroll = 0;
+			bool rowsDirty =
+				(want & CatalogRefreshPlan.RebindRows) != 0 ||
+				scroll != renderedScroll ||
+				selectedType != renderedSelectedType ||
+				hasSelection != renderedHasSelection ||
+				language != renderedLanguage;
+			if (rowsDirty)
+				RebindRows();
+			SyncSearchBox();
+			bool detailDirty =
+				(want & CatalogRefreshPlan.RefreshDetail) != 0 ||
+				selectedType != renderedSelectedType ||
+				hasSelection != renderedHasSelection ||
+				scope != renderedScope ||
+				language != renderedLanguage ||
+				(want & CatalogRefreshPlan.Refilter) != 0;
+			if (detailDirty)
+				RefreshDetail();
+			state = BuildRefreshState(policyRevision, recentRevision,
+				CreatureCatalog.Version, language);
+			state.Scroll = scroll;
+			lastPlanState = state;
+			renderedScroll = scroll;
+			renderedSelectedType = selectedType;
+			renderedHasSelection = hasSelection;
+			renderedRecentRevision = recentRevision;
+			renderedCatalogVersion = CreatureCatalog.Version;
+			renderedQuery = query;
+			renderedScope = scope;
+			renderedLanguage = language;
+			lastFocused = SearchFocused;
+		}
+
+		private CatalogRefreshState BuildRefreshState(
+			int policyRevision, int recentRevision,
+			int catalogVersion, string language) => new CatalogRefreshState
+		{
+			PolicyRevision = policyRevision,
+			RecentRevision = recentRevision,
+			CatalogVersion = catalogVersion,
+			Query = query,
+			Scroll = scroll,
+			SelectedType = selectedType,
+			HasSelection = hasSelection,
+			Scope = scope,
+			Focused = SearchFocused,
+			Language = language
+		};
+
+		private void RebindRows()
+		{
 			for (int i = 0; i < VisibleRows; i++)
 			{
 				int resultIndex = scroll + i;
@@ -347,16 +686,45 @@ namespace MoonlitNeighbors.Common.UI
 				{
 					int entryIndex = results[resultIndex];
 					CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
-					rows[i].SetEntry(entryIndex,
-						e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
-						"  -  " + EffectiveSummary(e));
-					rows[i].Selected = hasSelection && e.Type == selectedType;
+					string text = BuildRowText(e);
+					bool selected = hasSelection && e.Type == selectedType;
+					if (rows[i].EntryIndex != entryIndex ||
+						rows[i].ShownText() != text ||
+						rows[i].Selected != selected)
+					{
+						TotalRowRebinds++;
+						CatalogRebindCounter.NoteRowRebind();
+						rows[i].SetEntry(entryIndex, text);
+						rows[i].Selected = selected;
+					}
 				}
-				else
+				else if (rows[i].EntryIndex != -1 ||
+					rows[i].ShownText() != "")
+				{
+					TotalRowRebinds++;
+					CatalogRebindCounter.NoteRowRebind();
 					rows[i].SetEntry(-1, "");
+					rows[i].Selected = false;
+				}
 			}
-			searchBox.SetText("Search: " + query + (SearchFocused ? "|" : ""));
-			RefreshDetail();
+		}
+
+		private string BuildRowText(CatalogEntry e) =>
+			e.DisplayName +
+			(e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
+			"  -  " + EffectiveSummary(e);
+
+		private void SyncSearchBox()
+		{
+			if (searchBox == null)
+				return;
+			string text = Loc.T("BrowserSearch") + query +
+				(SearchFocused ? "|" : "");
+			if (shownSearchText != text)
+			{
+				shownSearchText = text;
+				searchBox.SetText(text);
+			}
 		}
 
 		private string EffectiveSummary(CatalogEntry e)
@@ -366,7 +734,8 @@ namespace MoonlitNeighbors.Common.UI
 			if ((e.Category & CreatureCategory.Critter) != 0)
 				return "Critter: " + FriendlyPolicy.EffectiveCritterFor(e.Type);
 			HostileSetting s = WinningHostile(e.Type);
-			return s == HostileSetting.Inherit ? "As designed" : s.ToString();
+			return s == HostileSetting.Inherit
+				? "As designed" : s.ToString();
 		}
 
 		private static HostileSetting WinningHostile(int type)
@@ -387,28 +756,71 @@ namespace MoonlitNeighbors.Common.UI
 			return AiPolicy.Server.All;
 		}
 
-		private CreatureCategory CategoryOf(int type)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry e = CreatureCatalog.EntryAt(i);
-				if (e.Type == type)
-					return e.Category;
-			}
-			return CreatureCategory.None;
-		}
+		private CreatureCategory CategoryOf(int type) =>
+			CreatureCatalog.TryEntryOfType(type, out CatalogEntry e)
+				? e.Category : CreatureCategory.None;
 
 		public void SelectType(int type)
 		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				if (CreatureCatalog.EntryAt(i).Type == type)
-				{
-					SelectEntry(i);
-					return;
-				}
-			}
+			if (CreatureCatalog.TryIndexOfType(type, out int i))
+				SelectEntry(i);
 		}
+
+		internal static CatalogRefreshState BuildRefreshStateForTest(
+			int policyRevision, int recentRevision,
+			int catalogVersion, string queryText,
+			int scrollPosition, int selectedTypeValue,
+			bool hasSelectionValue, AiScope scopeValue,
+			bool focused, string languageValue) =>
+			new CatalogRefreshState
+			{
+				PolicyRevision = policyRevision,
+				RecentRevision = recentRevision,
+				CatalogVersion = catalogVersion,
+				Query = queryText,
+				Scroll = scrollPosition,
+				SelectedType = selectedTypeValue,
+				HasSelection = hasSelectionValue,
+				Scope = scopeValue,
+				Focused = focused,
+				Language = languageValue
+			};
+
+		// Visible-row projection shared by the UI and the rig
+		// fixture (#102): entries at scroll..scroll+VisibleRows
+		// clamped to the result size. Pure arithmetic - the
+		// 600-idle-frame claim needs this even when no UIState
+		// can be constructed on the dedicated server.
+		public static int MaxScrollFor(int count, int visibleRows) =>
+			Math.Max(0, count - visibleRows);
+
+		public static int[] VisibleEntryIndices(
+			List<int> source, int scrollPosition, int visibleRows)
+		{
+			int max = MaxScrollFor(source.Count, visibleRows);
+			int start = Math.Min(Math.Max(scrollPosition, 0), max);
+			int take = Math.Min(visibleRows, source.Count - start);
+			if (take <= 0)
+				return new int[0];
+			var window = new int[take];
+			for (int i = 0; i < take; i++)
+				window[i] = source[start + i];
+			return window;
+		}
+
+		public static void ResetCountersForTest()
+		{
+			ResetPerfCounters();
+			CatalogRebindCounter.Reset();
+		}
+
+		// Diagnostics accessor for the rig (#102): refilters,
+		// row rebinds and full scans since the last reset.
+		public static (int refilters, int rowRebinds, int fullScans)
+			PerfSnapshotForTest() =>
+			(TotalRefilters + CatalogRebindCounter.Refilters,
+				TotalRowRebinds + CatalogRebindCounter.RowRebinds,
+				TotalFullScans + CatalogRebindCounter.Scans);
 
 		private void SelectEntry(int entryIndex)
 		{
@@ -416,7 +828,7 @@ namespace MoonlitNeighbors.Common.UI
 			selectedType = e.Type;
 			hasSelection = true;
 			pendingSetting = (int)WinningForCategory(e);
-			RefreshDetail();
+			RefreshPlan(CatalogRefreshPlan.RefreshDetail | CatalogRefreshPlan.RebindRows);
 		}
 
 		private int WinningForCategory(CatalogEntry e)
@@ -430,48 +842,72 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void RefreshDetail()
 		{
+			EnsureStaticLabels();
+			string text;
+			int categoryKey;
 			if (!hasSelection)
 			{
-				detail.SetText(results.Count == 0
-					? "No creatures match. Try clearing the search or filter."
-					: "Select a creature to see and change its behaviour.");
-				SetSettingButtons(CreatureCategory.None);
+				text = results.Count == 0
+					? Loc.T("BrowserNoMatch")
+					: Loc.T("BrowserSelectPrompt");
+				categoryKey = 0;
+			}
+			else if (!CreatureCatalog.TryEntryOfType(selectedType, out CatalogEntry e))
+			{
 				return;
 			}
-			CatalogEntry e = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
+			else
 			{
-				if (CreatureCatalog.EntryAt(i).Type == selectedType)
+				string source = AiPolicy.TypeSetToVanilla(e.Type)
+					? Loc.T("BrowserVanillaNote") : "";
+				string scopeName = scope == AiScope.Session
+					? Loc.T("BrowserScopeSession")
+					: Loc.T("BrowserScopeWorld");
+				string nowScope = Loc.T("BrowserNowScope",
+					EffectiveSummary(e), scopeName, source);
+				string names = e.DisplayName + " (" + e.InternalName + ")" +
+					(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)");
+				text = names + nowScope;
+				categoryKey = SettingRowIndex(e.Category);
+			}
+			if (renderedDetailText != text)
+			{
+				renderedDetailText = text;
+				if (shownDetailText != text)
 				{
-					e = CreatureCatalog.EntryAt(i);
-					found = true;
-					break;
+					shownDetailText = text;
+					detail.SetText(text);
 				}
 			}
-			if (!found)
-				return;
-			string source = AiPolicy.TypeSetToVanilla(e.Type)
-				? " Set to Vanilla: it will not be recruited for raids or probes."
-				: "";
-			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
-				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope + source);
-			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
-			SetSettingButtons(e.Category);
+			SetScopeButtonText();
+			if (renderedSettingCategory != categoryKey)
+			{
+				renderedSettingCategory = categoryKey;
+				SetSettingButtons(categoryKey);
+			}
 		}
 
-		private void SetSettingButtons(CreatureCategory category)
+		private static int SettingRowIndex(CreatureCategory category)
 		{
-			string[] labels;
 			if ((category & CreatureCategory.Town) != 0)
-				labels = new[] { "Inherit", "Vanilla", "Shelter", "Full", "" };
-			else if ((category & CreatureCategory.Critter) != 0)
-				labels = new[] { "Inherit", "Vanilla", "Warn", "Full", "" };
-			else
-				labels = new[] { "Inherit", "Vanilla", "Instinct", "Cunning", "Tact." };
+				return 1;
+			if ((category & CreatureCategory.Critter) != 0)
+				return 2;
+			return 0;
+		}
+
+		private void SetSettingButtons(int rowIndex)
+		{
+			EnsureStaticLabels();
+			string[] labels = settingLabelRows[rowIndex];
 			for (int i = 0; i < settingButtons.Length; i++)
-				settingButtons[i].SetText(labels[i]);
+			{
+				if (shownSettingText[i] != labels[i])
+				{
+					shownSettingText[i] = labels[i];
+					settingButtons[i].SetText(labels[i]);
+				}
+			}
 		}
 
 		private void ApplyPending()
@@ -495,12 +931,12 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
-				SetStatus("Apply: " + result);
+				SetStatus(Loc.T("BrowserApplyResult", result));
 			}
 			else
 			{
 				AiMutationSystem.SendApply(request);
-				SetStatus("Apply sent to the host.");
+				SetStatus(Loc.T("BrowserApplySent"));
 			}
 			lastRevision = -1;
 		}
@@ -509,7 +945,7 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (!hasSelection || !CatalogClipboard.Copied.Has)
 			{
-				SetStatus("Nothing copied yet.");
+				SetStatus(Loc.T("BrowserNothingToPaste"));
 				return;
 			}
 			var skipped = new List<int>();
@@ -520,14 +956,14 @@ namespace MoonlitNeighbors.Common.UI
 			if (batch == null)
 			{
 				SetStatus(skipped.Count > 0
-					? "Paste skipped: different role."
-					: "Nothing to paste for this creature.");
+					? Loc.T("BrowserPasteSkipped")
+					: Loc.T("BrowserPasteNothing"));
 				return;
 			}
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);
-				SetStatus("Paste: " + result);
+				SetStatus(Loc.T("BrowserPasteResult", result));
 			}
 			else
 			{
@@ -537,38 +973,58 @@ namespace MoonlitNeighbors.Common.UI
 				if (batch.Length == 1)
 				{
 					AiMutationSystem.SendApply(batch[0]);
-					SetStatus("Paste sent to the host.");
+					SetStatus(Loc.T("BrowserPasteSent"));
 				}
 				else
-					SetStatus("Multi-field paste is host/single-player only for now.");
+					SetStatus(Loc.T("BrowserPasteMultiOnly"));
 			}
 			lastRevision = -1;
 		}
 
-		private void SetStatus(string text) => status.SetText(text);
+		private void SetStatus(string text)
+		{
+			if (shownStatusText != text)
+			{
+				shownStatusText = text;
+				status.SetText(text);
+			}
+		}
 
 		public override void Update(GameTime gameTime)
 		{
 			base.Update(gameTime);
 			// Mouse wheel scrolling over the recycled row pool.
+			// Focus is preserved here: scrolling must not steal
+			// the search box (#102).
 			int wheel = Terraria.GameInput.PlayerInput.ScrollWheelDelta;
 			if (wheel != 0)
 			{
-				scroll -= Math.Sign(wheel);
-				if (scroll < 0)
-					scroll = 0;
+				int next = scroll - Math.Sign(wheel);
+				int maxScroll = MaxScrollFor(results.Count, VisibleRows);
+				if (next < 0)
+					next = 0;
+				if (next > maxScroll)
+					next = maxScroll;
+				if (next != scroll)
+					scroll = next;
 			}
-			KeyboardState keys = Keyboard.GetState();
+			bool focusChanged = false;
+			bool textChanged = false;
 			if (SearchFocused)
 			{
+				KeyboardState keys = Keyboard.GetState();
 				foreach (Keys key in keys.GetPressedKeys())
 				{
 					if (previousKeys.IsKeyDown(key))
 						continue;
+					string beforeKey = query;
 					if (key == Keys.Back && query.Length > 0)
 						query = query.Substring(0, query.Length - 1);
 					else if (key == Keys.Enter || key == Keys.Escape)
+					{
 						SearchFocused = false;
+						focusChanged = true;
+					}
 					else if (key == Keys.Space)
 						query += " ";
 					else if (key >= Keys.A && key <= Keys.Z)
@@ -577,12 +1033,30 @@ namespace MoonlitNeighbors.Common.UI
 						query += (char)('0' + (key - Keys.D0));
 					if (query.Length > 40)
 						query = query.Substring(0, 40);
+					if (query.Length == 0 && beforeKey.Length > 0)
+						textChanged = true;
+					if (query != beforeKey)
+						textChanged = true;
 				}
-				scroll = 0;
-				lastQuery = null;
+				previousKeys = keys;
 			}
-			previousKeys = keys;
-			Refresh(false);
+			else
+			{
+				previousKeys = Keyboard.GetState();
+			}
+			if (textChanged)
+			{
+				// Only an actual edit resets the walk position;
+				// an idle focused frame touches nothing (#102).
+				scroll = 0;
+				lastPlanState = default;
+			}
+			if (focusChanged)
+				SyncSearchBox();
+			CatalogRefreshPlan plan = CatalogRefreshPlan.None;
+			if (textChanged) plan |= CatalogRefreshPlan.Refilter;
+			if (focusChanged) plan |= CatalogRefreshPlan.SyncSearch;
+			RefreshPlan(plan);
 		}
 
 		private class RowElement : UIPanel
@@ -590,6 +1064,7 @@ namespace MoonlitNeighbors.Common.UI
 			public int EntryIndex = -1;
 			public bool Selected;
 			private readonly UIText label;
+			private string shownText = "";
 
 			public RowElement()
 			{
@@ -599,10 +1074,16 @@ namespace MoonlitNeighbors.Common.UI
 				Append(label);
 			}
 
+			public string ShownText() => shownText;
+
 			public void SetEntry(int entryIndex, string text)
 			{
 				EntryIndex = entryIndex;
-				label.SetText(text);
+				if (shownText != text)
+				{
+					shownText = text;
+					label.SetText(text);
+				}
 			}
 
 			public override void Draw(Microsoft.Xna.Framework.Graphics.SpriteBatch spriteBatch)

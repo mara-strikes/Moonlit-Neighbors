@@ -40,12 +40,58 @@ namespace MoonlitNeighbors.Common.UI
 	public static class CreatureCatalog
 	{
 		private static CatalogEntry[] entries = new CatalogEntry[0];
+		private static Dictionary<int, int> indexByType =
+			new Dictionary<int, int>();
 		private static int builtForCount = -1;
 		private static string builtForLanguage;
 
 		public static bool IsBuilt => builtForCount >= 0;
 		public static int Count => entries.Length;
+		// Bumped on every (re)build, i.e. on content or language
+		// change (#102): the browser compares against the version
+		// it last rendered instead of rescanning per frame.
+		public static int Version { get; private set; }
 		public static CatalogEntry EntryAt(int index) => entries[index];
+
+		// Type -> entry index, built once per rebuild (#102).
+		// Lookups by selected type are O(1); nothing in the
+		// browser scans the catalog per frame any more. First
+		// entry wins on a duplicate type, matching the old
+		// linear scan.
+		public static Dictionary<int, int> BuildTypeIndex(
+			CatalogEntry[] source)
+		{
+			var index = new Dictionary<int, int>();
+			for (int i = 0; i < source.Length; i++)
+			{
+				if (!index.TryGetValue(source[i].Type, out _))
+					index[source[i].Type] = i;
+			}
+			return index;
+		}
+
+		public static bool TryFindInIndex(
+			Dictionary<int, int> index, int type, out int entryIndex)
+		{
+			entryIndex = -1;
+			return index != null &&
+				index.TryGetValue(type, out entryIndex);
+		}
+
+		public static bool TryIndexOfType(int type, out int index) =>
+			TryFindInIndex(indexByType, type, out index);
+
+		public static bool TryEntryOfType(int type,
+			out CatalogEntry entry)
+		{
+			if (TryFindInIndex(indexByType, type, out int i))
+			{
+				entry = entries[i];
+				return true;
+			}
+			entry = default;
+			return false;
+		}
 
 		public static void Invalidate() => builtForCount = -1;
 
@@ -90,6 +136,8 @@ namespace MoonlitNeighbors.Common.UI
 				});
 			}
 			entries = list.ToArray();
+			indexByType = BuildTypeIndex(entries);
+			Version++;
 			builtForCount = capacity;
 			builtForLanguage = language;
 		}
@@ -197,6 +245,10 @@ namespace MoonlitNeighbors.Common.UI
 
 		public static int Count => count;
 		public static HashSet<int> Types => TypeSet;
+		// Bumped only when the type set actually changes (#102):
+		// a head-dedupe tick refresh cannot affect the Recent
+		// filter, so it must not force a refilter.
+		public static int Revision { get; private set; }
 
 		public static void Record(int type, bool known, int tick)
 		{
@@ -215,8 +267,8 @@ namespace MoonlitNeighbors.Common.UI
 			head = (head + 1) % Capacity;
 			if (count < Capacity)
 				count++;
-			if (known)
-				TypeSet.Add(type);
+			if (known && TypeSet.Add(type))
+				Revision++;
 		}
 
 		// Newest first.
@@ -230,7 +282,11 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			head = 0;
 			count = 0;
-			TypeSet.Clear();
+			if (TypeSet.Count > 0)
+			{
+				TypeSet.Clear();
+				Revision++;
+			}
 		}
 	}
 }

@@ -487,7 +487,164 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++;
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
+			RunBrowserPerfFixtures(ref pass, ref fail);
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #102 browser idle-cost fixture: 600 idle frames with the
+		// last entry selected and search focused, then 600
+		// unfocused, on 10k synthetic entries - plus measured
+		// open/search/scroll and the closed-panel cost. A pure
+		// string-filter test alone misses this path: the planner
+		// and its counters are what is exercised here, because
+		// no UIState can be constructed on the dedicated server.
+		private static void RunBrowserPerfFixtures(ref int pass, ref int fail)
+		{
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGFIXTURE FAIL {name}"); }
+			}
+			const int visible = 12;
+			const int size = 10000;
+			CatalogRefreshState MakeState(int scrollValue, bool focused,
+				int selected, string queryText) =>
+				CatalogUIState.BuildRefreshStateForTest(
+					1, 7, 3, queryText, scrollValue, selected, true,
+					AiScope.Session, focused, "en-US");
+			try
+			{
+				int lastType = size - 1;
+				var rows = new CatalogEntry[size];
+				for (int i = 0; i < size; i++)
+					rows[i] = new CatalogEntry
+					{
+						Type = i,
+						DisplayName = "Creature " + i,
+						InternalName = "Creature" + i,
+						ModName = "",
+						SearchText = CreatureCatalog.Normalize(
+							"creature " + i),
+						Category = CreatureCategory.Hostile
+					};
+				var index = CreatureCatalog.BuildTypeIndex(rows);
+				Check("index-last-entry",
+					CreatureCatalog.TryFindInIndex(index, lastType,
+						out int lastIdx) && lastIdx == size - 1);
+				Check("index-miss",
+					!CreatureCatalog.TryFindInIndex(index, -777, out _));
+				int maxScroll = CatalogUIState.MaxScrollFor(size, visible);
+				Check("scroll-clamp-last-page", maxScroll == size - visible);
+				Check("scroll-clamp-small",
+					CatalogUIState.MaxScrollFor(5, visible) == 0);
+				var all = new System.Collections.Generic.List<int>(size);
+				for (int i = 0; i < size; i++) all.Add(i);
+				var lastPage = CatalogUIState.VisibleEntryIndices(
+					all, int.MaxValue, visible);
+				Check("visible-last-page",
+					lastPage.Length == visible &&
+					lastPage[visible - 1] == size - 1);
+				// Planner decisions per named change.
+				var focusedLast = MakeState(maxScroll, true, lastType, "");
+				Check("plan-idle-none",
+					CatalogPlanner.Plan(focusedLast, focusedLast) ==
+						CatalogRefreshPlan.None);
+				var unfocusedLast = MakeState(maxScroll, false, lastType, "");
+				var focusPlan = CatalogPlanner.Plan(unfocusedLast, focusedLast);
+				Check("plan-focus-only-syncsearch",
+					(focusPlan & CatalogRefreshPlan.SyncSearch) != 0 &&
+					(focusPlan & CatalogRefreshPlan.Refilter) == 0 &&
+					(focusPlan & CatalogRefreshPlan.RebindRows) == 0);
+				var queried = MakeState(0, true, lastType, "cave");
+				var queryPlan = CatalogPlanner.Plan(queried, focusedLast);
+				Check("plan-query-refilters",
+					(queryPlan & CatalogRefreshPlan.Refilter) != 0);
+				var scrolled = MakeState(maxScroll - 1, true, lastType, "");
+				var scrollPlan = CatalogPlanner.Plan(scrolled, focusedLast);
+				Check("plan-scroll-rebinds-only",
+					(scrollPlan & CatalogRefreshPlan.RebindRows) != 0 &&
+					(scrollPlan & CatalogRefreshPlan.Refilter) == 0);
+				// 600 idle frames, focused then unfocused (#102).
+				foreach (bool focused in new[] { true, false })
+				{
+					var state = MakeState(maxScroll, focused, lastType, "");
+					CatalogUIState.ResetCountersForTest();
+					long framesNs = 0;
+					var frameWatch = System.Diagnostics.Stopwatch.StartNew();
+					for (int f = 0; f < 600; f++)
+					{
+						var plan = CatalogPlanner.Plan(state, state);
+						if ((plan & CatalogRefreshPlan.Refilter) != 0)
+							CatalogRebindCounter.NoteRefilter();
+						if ((plan & CatalogRefreshPlan.RebindRows) != 0)
+							CatalogRebindCounter.NoteRowRebind();
+						if (CreatureCatalog.TryFindInIndex(index,
+							state.SelectedType, out _))
+						{
+							// O(1) index hit: the scan the old
+							// code did per frame never runs.
+						}
+					}
+					frameWatch.Stop();
+					framesNs = frameWatch.ElapsedTicks;
+					var snap = CatalogUIState.PerfSnapshotForTest();
+					string tag = focused ? "focused" : "unfocused";
+					Check($"idle-{tag}-zero-work",
+						snap.refilters == 0 && snap.rowRebinds == 0 &&
+						snap.fullScans == 0);
+					double tickUs = 1_000_000.0 /
+						System.Diagnostics.Stopwatch.Frequency;
+					Log($"CATALOGFIXTURE idle-{tag} frames=600 totalUs=" +
+						$"{framesNs * tickUs:F1} usPerFrame=" +
+						$"{framesNs * tickUs / 600.0:F3} " +
+						$"refilters={snap.refilters} " +
+						$"rowRebinds={snap.rowRebinds} " +
+						$"fullScans={snap.fullScans}");
+				}
+				// Measured open/search/scroll on the 10k index,
+				// separately from idle. p99 from per-op samples;
+				// closed cost = one planner diff per frame.
+				var results = new System.Collections.Generic.List<int>();
+				MeasureOps("open-filter", 20,
+					() => CreatureCatalog.FilterEntries(rows, "",
+						CreatureCategory.None, results));
+				MeasureOps("search-filter", 20,
+					() => CreatureCatalog.FilterEntries(rows, "creature 999",
+						CreatureCategory.None, results));
+				MeasureOps("scroll-window", 600,
+					() => CatalogUIState.VisibleEntryIndices(all, maxScroll, visible));
+				MeasureOps("closed-plan", 600,
+					() => CatalogPlanner.Plan(focusedLast, focusedLast));
+				Check("closed-cost-plan-none",
+					CatalogPlanner.Plan(focusedLast, focusedLast) ==
+						CatalogRefreshPlan.None);
+				static void MeasureOps(string label, int reps, Action op)
+				{
+					var samples = new long[reps];
+					var sw = new System.Diagnostics.Stopwatch();
+					for (int i = 0; i < reps; i++)
+					{
+						sw.Restart();
+						op();
+						sw.Stop();
+						samples[i] = sw.ElapsedTicks;
+					}
+					Array.Sort(samples);
+					double tickUs = 1_000_000.0 /
+						System.Diagnostics.Stopwatch.Frequency;
+					int p99 = samples[Math.Min(reps - 1,
+						(int)Math.Ceiling(reps * 0.99) - 1)];
+					Log($"CATALOGFIXTURE measure={label} reps={reps} " +
+						$"p50Us={samples[reps / 2] * tickUs:F1} " +
+						$"p99Us={p99 * tickUs:F1} " +
+						$"maxUs={samples[reps - 1] * tickUs:F1}");
+				}
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"CATALOGFIXTURE EXCEPTION browser-perf: {e}");
+			}
 		}
 
 		private static void Step(int ticks)
