@@ -43,6 +43,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		Exempt,        // boss / friendly / town / critter: hands off
 		Passive,       // passive attack style: nothing to steer
 		AmbientOnlyCap, // unknown / unsupported: at most Instinct
+		AuthorOptOut,   // content author called OptOut (#171): hard hands-off
 		SlimeFamily,   // slime aiStyle or tiny body: at most Instinct
 		CapabilityCap, // deliberate promotion beyond compatible traits
 		PlayerCap      // explicit player cap, applied after leader floor
@@ -236,12 +237,16 @@ namespace MoonlitNeighbors.Common.NPCs
 			};
 
 			// Final safety exclusions always win, over every
-			// layer and over the leader floor.
-			if (traits.Handling == Handling.Exempt)
+			// layer and over the leader floor. The opt-out check is
+			// not left to Classify's Handling pin alone: a traits
+			// snapshot built any other way (fixture, cached copy)
+			// must not be able to promote an opted-out type.
+			if (traits.Handling == Handling.Exempt || traits.IsOptedOut)
 			{
 				result.Tier = Intelligence.Dumb;
 				result.Released = true;
-				result.Clamp = PolicyClamp.Exempt;
+				result.Clamp = traits.IsOptedOut
+					? PolicyClamp.AuthorOptOut : PolicyClamp.Exempt;
 				return result;
 			}
 			if (traits.Attack == AttackStyle.Passive)
@@ -366,6 +371,14 @@ namespace MoonlitNeighbors.Common.NPCs
 		// moment it spawns, it is just not pre-filtered.
 		public static bool TypeSetToVanilla(int npcType)
 		{
+			// Author opt-out (#171) is a hand-off before any user
+			// layer is consulted: recruitment pools and probes
+			// never pick an opted-out type, whatever a session,
+			// world or server rule says about it. Ordinary user
+			// Vanilla choices stay separate below and neither
+			// create nor clear the author's hard opt-out.
+			if (TraitClassifier.IsOptedOut(npcType))
+				return true;
 			if (LayerDecides(Session, npcType))
 				return LayerVanillaValue(Session, npcType);
 			if (LayerDecides(World, npcType))

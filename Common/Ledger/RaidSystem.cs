@@ -1101,7 +1101,8 @@ namespace MoonlitNeighbors.Common.Ledger
 			// once through the existing bounded retreat path: no
 			// kill credit, no escape report, no stuck wave. The
 			// NPC keeps its HP and position; only the role ends.
-			if (!releaseSettled && AiPolicy.TypeSetToVanilla(npc.type))
+			if (!releaseSettled && (AiPolicy.TypeSetToVanilla(npc.type) ||
+				TraitClassifier.IsOptedOut(npc.type)))
 			{
 				releaseSettled = true;
 				Retreating = true;

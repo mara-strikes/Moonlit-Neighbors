@@ -207,7 +207,221 @@ namespace MoonlitNeighbors.Common.Debug
 				AiPolicy.BumpRevision();
 			}
 			Log($"POLICYFIXTURE DONE pass={pass} fail={fail}");
+			RunOptOutFixture();
 			RunSettingsFixtures();
+		}
+
+		// #171 OptOut fixture: a mod author's hard opt-out must
+		// survive both registration orders, cache warm-up, a
+		// segmented instance, a high user tier and a simulated
+		// content reload with type-id reuse. The opted-out type
+		// must get no steering, no awareness promotion, no hunt
+		// assignment (scout/leader marks) and no recruitment.
+		// Uses a real vanilla type (Skeleton) through the real
+		// ModCallApi surface; the simulated reload re-resolves
+		// identities through the same seams TraitClassifierCache-
+		// System uses on load (ResolveOptOuts + ClearCache).
+		private static void RunOptOutFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"OPTOUTFIXTURE PASS {name}"); }
+				else { fail++; Log($"OPTOUTFIXTURE FAIL {name}"); }
+			}
+			int typeA = NPCID.Skeleton;
+			int typeB = NPCID.Zombie;
+			int spawned = -1;
+			var live = new System.Collections.Generic.List<int>();
+			try
+			{
+				object Call(params object[] a) => ModCallApi.HandleCall(a);
+				bool Register(int t) => Call("RegisterEnemy", t,
+					"Ground", "Contact", "MayFlee", true) as bool? == true;
+				bool OptOut(int t) => Call("OptOut", t) as bool? == true;
+				// A failed spawn must FAIL the checks that needed the
+				// instance (HandsOff returns false, Class returns
+				// default), never pass them vacuously: count spawns
+				// that come back inactive as failures of the run.
+				bool spawnUsable = true;
+				NPC Spawn(int t)
+				{
+					int i = NPC.NewNPC(new EntitySource_Misc("hystest-optout"),
+						(int)Main.spawnTileX * 16, (int)Main.spawnTileY * 16, t);
+					if (i < 0 || i >= Main.maxNPCs || !Main.npc[i].active) { spawnUsable = false; return null; }
+					spawned = i;
+					live.Add(i);
+					NPC npc = Main.npc[i];
+					npc.despawnEncouraged = false;
+					npc.timeLeft = 60 * 60 * 10;
+					return npc;
+				}
+				// On spawn failure return a non-Exempt sentinel:
+				// default(EnemyTraits).Handling is Exempt (enum 0),
+				// which would make every Exempt check below pass on
+				// a dead spawn instead of failing.
+				EnemyTraits SpawnFailed() => new EnemyTraits { Handling = Handling.Steerable };
+				EnemyTraits Class(int t)
+				{
+					if (!spawnUsable) return SpawnFailed();
+					NPC npc = Spawn(t);
+					return npc != null ? TraitClassifier.Classify(npc) : SpawnFailed();
+				}
+				bool HandsOff(int t)
+				{
+					if (!spawnUsable) return false;
+					NPC npc = Spawn(t);
+					if (npc == null) return false;
+					EnemyTraits tr = TraitClassifier.Classify(npc);
+					EffectivePolicy p = AiPolicy.Resolve(npc, tr, true,
+						HostileSetting.Tactician);
+					bool steered = SteerGlobalNPC.SetSteer(npc,
+						SteerMode.BiasToward, npc.Center + new Vector2(64f, 0f),
+						SteerGlobalNPC.MaxWeight, 60, 0f,
+						SteerPriority.Critical, SteerOwner.Behaviour);
+					bool scout = global::MoonlitNeighbors.Common.NPCs.MoraleGlobalNPC.MarkScout(npc);
+					bool leader = global::MoonlitNeighbors.Common.NPCs.MoraleGlobalNPC.MarkLeader(npc);
+					return tr.IsOptedOut &&
+						tr.Handling == Handling.Exempt &&
+						p.Released && p.Tier == Intelligence.Dumb &&
+						p.Clamp == PolicyClamp.AuthorOptOut &&
+						!steered && !scout && !leader &&
+						AiPolicy.TypeSetToVanilla(t) &&
+						!Perception.Eligible(npc, tr);
+				}
+
+				// Registration order 1: OptOut first, then a later
+				// RegisterEnemy for the same type must not erase it.
+				Check("optout-accepted", OptOut(typeA));
+				Check("register-after-optout-accepted", Register(typeA));
+				Check("order-optout-then-register",
+					TraitClassifier.IsOptedOut(typeA) && Class(typeA).Handling == Handling.Exempt);
+
+				// Registration order 2: RegisterEnemy first, opt-out
+				// second, on the other fixture type.
+				Check("register-first", Register(typeB));
+				Check("optout-second", OptOut(typeB));
+				Check("order-register-then-optout",
+					TraitClassifier.IsOptedOut(typeB) && Class(typeB).Handling == Handling.Exempt);
+
+				// Cache warm-up: classify the type once (caching its
+				// base traits), then opt out; the next classify must
+				// already read Exempt with no stale cache window.
+				// A spawn failure here must fail the pair below, not
+				// skip the warm-up and let them pass untested.
+				NPC warm = Spawn(NPCID.SkeletonArcher);
+				if (warm != null) TraitClassifier.Classify(warm);
+				else spawnUsable = false;
+				Check("cache-warm-optout", OptOut(NPCID.SkeletonArcher));
+				Check("cache-warm-exempt",
+					Class(NPCID.SkeletonArcher).Handling == Handling.Exempt);
+
+				// Full hands-off proof on a live instance: no steer,
+				// no awareness (Perception.Eligible false), no scout/
+				// leader hunt assignment, no recruitment, even under
+				// a server-wide Tactician rule and a leader flag
+				// (the Resolve call in HandsOff passes both).
+				AiPolicy.Server.All = HostileSetting.Tactician;
+				Check("hands-off-live-instance", HandsOff(typeA));
+				AiPolicy.Server.All = HostileSetting.Inherit;
+
+				// Segmented instance: a worm-style body on an
+				// opted-out type must stay Exempt, not the
+				// AmbientOnly the segment downgrade would give it.
+				NPC seg = Spawn(typeA);
+				if (seg != null)
+				{
+					seg.realLife = seg.whoAmI;
+					EnemyTraits str = TraitClassifier.Classify(seg);
+					Check("segment-stays-exempt",
+						str.IsSegment && str.Handling == Handling.Exempt &&
+						str.IsOptedOut);
+					seg.realLife = -1;
+				}
+				else Check("segment-stays-exempt", false);
+
+				// Ordinary user Vanilla is separate: clearing every
+				// user rule leaves the author opt-out standing, and
+				// the opt-out does not leak onto a neighbour type.
+				AiPolicy.Server.Clear(); AiPolicy.World.Clear();
+				AiPolicy.Session.Clear(); AiPolicy.BumpRevision();
+				Check("user-clear-keeps-optout",
+					TraitClassifier.IsOptedOut(typeA) &&
+					!TraitClassifier.IsOptedOut(NPCID.DemonEye));
+
+				// Unknown / identity-less content stays conservative:
+				// an out-of-range id is refused, never opted in.
+				Check("unknown-id-refused", !OptOut(999999));
+
+				// Content reload with type-id reuse, simulated at
+				// the real load seams: identities re-resolve against
+				// loaded content, so the opt-out follows its own
+				// creature. Plant a stale live id with no identity
+				// behind it (as a previous load's id space would
+				// leave behind after the creature behind that id
+				// is gone) and prove the resolve drops it, while
+				// the fixture types keep theirs. The refused
+				// 999999 above never entered the set, so it cannot
+				// prove this on its own.
+				TraitClassifier.RegisterOptOut(NPCID.DemonEye);
+				var identitiesField = typeof(TraitClassifier).GetField(
+					"OptOutIdentities",
+					System.Reflection.BindingFlags.NonPublic |
+					System.Reflection.BindingFlags.Static);
+				var identities = identitiesField?.GetValue(null) as
+					System.Collections.Generic.HashSet<(string, string)>;
+				bool staleIdPlanted = identities != null &&
+					identities.Remove(("", NPCID.Search.GetName(NPCID.DemonEye)));
+				TraitClassifier.ResolveOptOuts();
+				TraitClassifier.ClearCache();
+				Check("reload-keeps-own-content",
+					staleIdPlanted &&
+					TraitClassifier.IsOptedOut(typeA) &&
+					TraitClassifier.IsOptedOut(typeB) &&
+					!TraitClassifier.IsOptedOut(NPCID.DemonEye) &&
+					!TraitClassifier.IsOptedOut(999999));
+				Check("reload-still-exempt",
+					Class(typeA).Handling == Handling.Exempt);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("OPTOUTFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				// Remove only the fixture's own opt-outs: a blanket
+				// ClearOptOuts would also wipe another mod's opt-out
+				// planted earlier in this session.
+				TraitClassifier.ClearOptOut(typeA);
+				TraitClassifier.ClearOptOut(typeB);
+				TraitClassifier.ClearOptOut(NPCID.SkeletonArcher);
+				TraitClassifier.ClearOptOut(NPCID.DemonEye);
+				TraitClassifier.ResolveOptOuts();
+				TraitClassifier.ClearCache();
+				AiPolicy.Server.Clear();
+				AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				AiPolicy.BumpRevision();
+				if (spawned >= 0 && spawned < Main.maxNPCs)
+					Main.npc[spawned].active = false;
+				foreach (int idx in live)
+					if (idx >= 0 && idx < Main.maxNPCs)
+						Main.npc[idx].active = false;
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active &&
+						(Main.npc[i].type == typeA || Main.npc[i].type == typeB))
+						Main.npc[i].active = false;
+				// Fixture registrations must not outlive the fixture:
+				// drop the RegisterEnemy slots the fixture wrote so
+				// later rig stages classify these vanilla types as
+				// they would without the fixture.
+				TraitClassifier.Unregister(typeA);
+				TraitClassifier.Unregister(typeB);
+				TraitClassifier.Unregister(NPCID.SkeletonArcher);
+				TraitClassifier.ClearCache();
+			}
+			Log($"OPTOUTFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// #74 fixtures: stable identity round-trip, world rule

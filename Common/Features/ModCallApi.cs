@@ -31,7 +31,20 @@ namespace MoonlitNeighbors.Common.Features
 	//                Ocean/Underworld/Hallow/Dungeon
 	//       Returns true on success.
 	//   "OptOut", int npcType
-	//       Hands off entirely, same as Exempt. Returns true.
+	//       Hard hands-off (#171): recorded by stable content
+	//       identity, independent of the RegisterEnemy slot, so
+	//       no registration order (or later RegisterEnemy for
+	//       the same type) can overwrite it. Reapplied in
+	//       Classify before the segment/event downgrades and
+	//       in the policy resolver before any user rule, so
+	//       the opted-out type is never steered, made aware,
+	//       hunt-assigned or recruited. Scoped to loaded
+	//       content: the id must resolve to a real identity
+	//       and the opt-out only bites while that content is
+	//       loaded, so a reused type id after a reload cannot
+	//       inherit it. Ordinary user Vanilla choices are
+	//       separate and do not create or clear this opt-out.
+	//       Returns true, or false for an identity-less id.
 	//   "GetFaction", int npcType -> string faction name
 	//   "GetStanding", string faction, string playerName
 	//       -> float[] { grudge, truceProgress, fear }
@@ -130,13 +143,11 @@ namespace MoonlitNeighbors.Common.Features
 		{
 			if (args.Length < 2 || !(args[1] is int npcType))
 				return false;
-			TraitClassifier.Register(npcType, new EnemyTraits {
-				Movement = MovementFamily.Unknown,
-				Attack = AttackStyle.Unknown,
-				Handling = Handling.Exempt,
-				IsRegistered = true
-			});
-			return true;
+			// Hard opt-out (#171): identity-keyed and independent
+			// of the RegisterEnemy slot above, so a later
+			// RegisterEnemy for the same type cannot silently
+			// re-enable steering/promotion/recruitment.
+			return TraitClassifier.RegisterOptOut(npcType);
 		}
 
 		private static string GetFaction(object[] args)

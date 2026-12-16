@@ -49,6 +49,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		public bool IsSegment;
 		public bool IsModded;
 		public bool IsRegistered; // another mod told us what this is via Mod.Call
+		public bool IsOptedOut; // the content author called OptOut (issue #171)
 		public bool Humanoid;
 		public int LifeMax;
 		public int Damage;
@@ -72,6 +73,24 @@ namespace MoonlitNeighbors.Common.NPCs
 	{
 		private static readonly Dictionary<int, EnemyTraits> Cache = new Dictionary<int, EnemyTraits>();
 		private static readonly Dictionary<int, EnemyTraits> Registered = new Dictionary<int, EnemyTraits>();
+
+		// Hard author opt-out (#171), kept apart from the RegisterEnemy
+		// slot so no later registration order can overwrite it. Keyed by
+		// stable content identity (mod internal name + NPC internal
+		// name; empty mod for vanilla), never by raw type id alone:
+		// type ids are reassigned across loads, so an id-keyed opt-out
+		// could land on a different creature after a content reload
+		// reuses the id. Entries are resolved to live type ids lazily,
+		// once per session by ResolveOptOuts, which only admits
+		// identities that resolve in the currently loaded content.
+		private static readonly HashSet<(string Mod, string Name)> OptOutIdentities =
+			new HashSet<(string Mod, string Name)>();
+
+		// Live type ids the loaded content currently backs the
+		// identities above with. Rebuilt per load; an opt-out whose
+		// content is not loaded simply has no live id and stays
+		// inactive until that content returns.
+		private static HashSet<int> OptOutTypes = new HashSet<int>();
 
 		// Invasion/event enemies. Exclusion only, never role assignment.
 		private static readonly HashSet<int> EventTypes = new HashSet<int>
@@ -174,6 +193,133 @@ namespace MoonlitNeighbors.Common.NPCs
 			Cache.Remove(npcType);
 		}
 
+		// A mod author's hard opt-out (#171). Recorded by stable
+		// content identity, not by type id: the id space churns
+		// across loads, and an id-keyed opt-out could hand itself
+		// to an unrelated creature after a reload reuses the id.
+		// Returns false when the id has no stable identity in the
+		// loaded content (an author can only opt out content that
+		// exists), and the call never touches the RegisterEnemy
+		// slot, so registration order cannot erase it.
+		public static bool RegisterOptOut(int npcType)
+		{
+			if (!TryIdentityFor(npcType, out string mod, out string name))
+				return false;
+			OptOutIdentities.Add((mod, name));
+			OptOutTypes.Add(npcType);
+			Cache.Remove(npcType);
+			// A mid-session opt-out must invalidate revision-cached
+			// reads the same tick (raid filtered pools, per-NPC
+			// tier/release caches), or an opted-out type keeps
+			// being recruited/steered until some unrelated rule
+			// change happens to bump the revision.
+			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		// True when the loaded content behind this live type id is
+		// opted out. Type-level (no instance): recruitment pools
+		// consult it before any NPC exists (#171).
+		public static bool IsOptedOut(int npcType) =>
+			OptOutTypes.Contains(npcType);
+
+		// Rebuild the live opt-out id set from the stored
+		// identities against the content loaded right now. Called
+		// from the cache-lifecycle system on every load seam, so a
+		// reload that reassigns type ids re-points each opt-out at
+		// its own creature and leaves a reused id alone. Pure
+		// ModContent/NPCID lookups: no instances, no scans. Any
+		// change to the live set bumps the policy revision so
+		// revision-cached tier/pool reads re-resolve at once.
+		public static void ResolveOptOuts()
+		{
+			var live = new HashSet<int>();
+			foreach ((string mod, string name) in OptOutIdentities)
+			{
+				if (TryResolveIdentity(mod, name, out int type))
+					live.Add(type);
+			}
+			if (!live.SetEquals(OptOutTypes))
+			{
+				OptOutTypes = live;
+				AiPolicy.BumpRevision();
+			}
+		}
+
+		// Drop a RegisterEnemy slot (fixture teardown, #171).
+		// Test-only surface cleanup; gameplay never calls this.
+		public static void Unregister(int npcType)
+		{
+			Registered.Remove(npcType);
+			Cache.Remove(npcType);
+		}
+
+		// Drop one author's opt-out by live type id (fixture
+		// teardown, #171): removes only that identity, so a debug
+		// fixture cannot wipe another mod's opt-out planted in the
+		// same session. Test-only surface cleanup; gameplay never
+		// calls this (an author opt-out is hard for the session).
+		public static void ClearOptOut(int npcType)
+		{
+			if (!TryIdentityFor(npcType, out string mod, out string name))
+				return;
+			OptOutIdentities.Remove((mod, name));
+			OptOutTypes.Remove(npcType);
+			Cache.Remove(npcType);
+			AiPolicy.BumpRevision();
+		}
+
+		public static void ClearOptOuts()
+		{
+			OptOutIdentities.Clear();
+			OptOutTypes.Clear();
+		}
+
+		// Identity helpers mirroring AiSettingsSystem.TryIdentity /
+		// TryResolveType (#74). Duplicated deliberately: the systems
+		// layer references this namespace, not the other way round.
+		private static bool TryIdentityFor(int type,
+			out string mod, out string name)
+		{
+			mod = "";
+			name = null;
+			if (type < PolicyLayerRules.MinType)
+				return false;
+			if (type < NPCID.Count)
+			{
+				name = NPCID.Search.GetName(type) ?? ("id:" + type);
+				return true;
+			}
+			ModNPC modNpc = ModContent.GetModNPC(type);
+			if (modNpc == null || modNpc.Mod == null)
+				return false;
+			mod = modNpc.Mod.Name;
+			name = modNpc.Name;
+			return true;
+		}
+
+		private static bool TryResolveIdentity(string mod, string name,
+			out int type)
+		{
+			type = 0;
+			if (string.IsNullOrEmpty(name))
+				return false;
+			if (string.IsNullOrEmpty(mod))
+			{
+				if (name.StartsWith("id:"))
+					return int.TryParse(name.Substring(3), out type) &&
+						type < NPCID.Count &&
+						type >= PolicyLayerRules.MinType;
+				return NPCID.Search.TryGetId(name, out type);
+			}
+			if (ModContent.TryFind<ModNPC>(mod, name, out ModNPC found))
+			{
+				type = found.Type;
+				return true;
+			}
+			return false;
+		}
+
 		public static void ClearCache()
 		{
 			Cache.Clear();
@@ -204,7 +350,17 @@ namespace MoonlitNeighbors.Common.NPCs
 			traits.Defense = npc.defense;
 			traits.KnockbackResist = npc.knockBackResist;
 			traits.SizeTiles = Math.Max(npc.width, npc.height) / 16f;
-			if (traits.IsBoss || traits.IsFriendly || traits.IsTown
+			// Hard author opt-out (#171) first, before every
+			// per-instance downgrade below: a segment instance of an
+			// opted-out type must read Exempt, never the AmbientOnly
+			// the segment rule would otherwise hand it. Movement/
+			// Attack stay as classified (information only); only
+			// Handling is pinned, and it is also stamped on the copy
+			// so every gate reading traits sees it.
+			traits.IsOptedOut = IsOptedOut(npc.type);
+			if (traits.IsOptedOut)
+				traits.Handling = Handling.Exempt;
+			else if (traits.IsBoss || traits.IsFriendly || traits.IsTown
 				|| traits.IsCritter)
 				traits.Handling = Handling.Exempt;
 			else if (traits.IsSegment || traits.IsEventEnemy)
@@ -312,10 +468,43 @@ namespace MoonlitNeighbors.Common.NPCs
 	}
 	// Cache is per-world-load: modded type ids/registrations can
 	// differ between sessions, and ClearCache had no callers.
+	// Opt-out identities (#171) are re-resolved against the loaded
+	// content on the same seams, so a type-id change across loads
+	// cannot carry an opt-out onto a different creature. The
+	// identities themselves are session state: other mods call
+	// OptOut during their own load, after this mod's PostSetupContent
+	// may already have run, so they are deliberately not cleared
+	// per world; only Unload ends them.
 	public class TraitClassifierCacheSystem : ModSystem
 	{
-		public override void ClearWorld() => TraitClassifier.ClearCache();
-		public override void OnWorldLoad() => TraitClassifier.ClearCache();
-		public override void OnWorldUnload() => TraitClassifier.ClearCache();
+		public override void PostSetupContent()
+		{
+			TraitClassifier.ResolveOptOuts();
+			TraitClassifier.ClearCache();
+		}
+
+		public override void ClearWorld()
+		{
+			TraitClassifier.ResolveOptOuts();
+			TraitClassifier.ClearCache();
+		}
+
+		public override void OnWorldLoad()
+		{
+			TraitClassifier.ResolveOptOuts();
+			TraitClassifier.ClearCache();
+		}
+
+		public override void OnWorldUnload()
+		{
+			TraitClassifier.ResolveOptOuts();
+			TraitClassifier.ClearCache();
+		}
+
+		public override void Unload()
+		{
+			TraitClassifier.ClearOptOuts();
+			TraitClassifier.ClearCache();
+		}
 	}
 }
