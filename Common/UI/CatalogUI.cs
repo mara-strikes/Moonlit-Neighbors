@@ -168,6 +168,17 @@ namespace MoonlitNeighbors.Common.UI
 		private UITextPanel<string> resetButton;
 		private UITextPanel<string> copyButton;
 		private UITextPanel<string> pasteButton;
+		// Sparse numeric overrides (#114): field tabs plus
+		// inherit/step/apply for the selected creature type.
+		private readonly UITextPanel<string>[] numericFieldButtons =
+			new UITextPanel<string>[AiNumeric.FieldCount];
+		private UITextPanel<string> numericInheritButton;
+		private UITextPanel<string> numericMinusButton;
+		private UITextPanel<string> numericPlusButton;
+		private UITextPanel<string> numericApplyButton;
+		private UIText numericDetail;
+		private NumericField numericField = NumericField.HungerRate;
+		private float? pendingNumeric;
 
 		private string query = "";
 		public bool SearchFocused { get; private set; }
@@ -191,7 +202,7 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			panel = new UIPanel();
 			panel.Width.Set(560f, 0f);
-			panel.Height.Set(500f, 0f);
+			panel.Height.Set(550f, 0f);
 			panel.HAlign = 0.5f;
 			panel.VAlign = 0.5f;
 			Append(panel);
@@ -261,6 +272,7 @@ namespace MoonlitNeighbors.Common.UI
 			scopeButton = MakeButton(346f, "Scope: Session", (evt, el) =>
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
+				LoadPendingNumeric();
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
@@ -283,6 +295,45 @@ namespace MoonlitNeighbors.Common.UI
 				SetStatus("Copied this creature's behaviour settings.");
 			});
 			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
+			// Numeric row (#114): sits above the status line.
+			// Field tabs pick the field; Inherit clears only
+			// that field at the selected scope.
+			string[] fieldNames = {
+				"Hunger", "Prey weight", "Home radius"
+			};
+			for (int i = 0; i < AiNumeric.FieldCount; i++)
+			{
+				int captured = i;
+				var tab = new UITextPanel<string>(fieldNames[i], 0.8f);
+				tab.Left.Set(12f + i * 100f, 0f);
+				tab.Top.Set(486f, 0f);
+				tab.Width.Set(96f, 0f);
+				tab.Height.Set(26f, 0f);
+				tab.OnLeftClick += (evt, el) =>
+				{
+					numericField = (NumericField)captured;
+					LoadPendingNumeric();
+				};
+				panel.Append(tab);
+				numericFieldButtons[i] = tab;
+			}
+			numericInheritButton = MakeButton(316f, "Inherit", (evt, el) =>
+			{
+				pendingNumeric = null;
+				RefreshNumericDetail();
+			});
+			numericMinusButton = MakeButton(382f, "-", (evt, el) => StepPendingNumeric(-1));
+			numericPlusButton = MakeButton(414f, "+", (evt, el) => StepPendingNumeric(1));
+			numericApplyButton = MakeButton(446f, "Apply", (evt, el) => ApplyPendingNumeric());
+			foreach (var b in new[] {
+				numericInheritButton, numericMinusButton,
+				numericPlusButton, numericApplyButton })
+				b.Top.Set(486f, 0f);
+			numericDetail = new UIText("", 0.8f);
+			numericDetail.Left.Set(12f, 0f);
+			numericDetail.Top.Set(516f, 0f);
+			numericDetail.Width.Set(535f, 0f);
+			panel.Append(numericDetail);
 			// Action row sits under the setting row.
 			foreach (var b in new[] { undoButton, resetButton, copyButton, pasteButton })
 				b.Top.Set(452f, 0f);
@@ -416,6 +467,7 @@ namespace MoonlitNeighbors.Common.UI
 			selectedType = e.Type;
 			hasSelection = true;
 			pendingSetting = (int)WinningForCategory(e);
+			LoadPendingNumeric();
 			RefreshDetail();
 		}
 
@@ -543,6 +595,88 @@ namespace MoonlitNeighbors.Common.UI
 					SetStatus("Multi-field paste is host/single-player only for now.");
 			}
 			lastRevision = -1;
+		}
+
+		// ---- sparse numeric overrides (#114) ----
+		// Per-type exception only: a tier or faction All default
+		// lives in the server config, never here, so setting one
+		// creature affects just that creature type. Clearing a
+		// field stores nothing (Inherit), never a hidden 0.
+
+		private void LoadPendingNumeric()
+		{
+			pendingNumeric = null;
+			if (hasSelection)
+				pendingNumeric = AiNumeric.GetStored(selectedType,
+					numericField, scope);
+			RefreshNumericDetail();
+		}
+
+		private void StepPendingNumeric(int direction)
+		{
+			float current = pendingNumeric ??
+				AiNumeric.Resolve(selectedType, numericField).Value;
+			float stepped = current +
+				direction * AiNumeric.StepValue(numericField);
+			pendingNumeric = AiNumeric.TryClamp(numericField,
+				stepped, out float clamped) ? clamped : current;
+			RefreshNumericDetail();
+		}
+
+		private void ApplyPendingNumeric()
+		{
+			if (!hasSelection)
+				return;
+			// Server owns the decision (#77 pattern): the
+			// request travels only on an explicit Apply, and
+			// the server revalidates type, field, bounds,
+			// finiteness and revision before anything lands.
+			if (Main.netMode == NetmodeID.SinglePlayer)
+			{
+				MutationResult result = AiNumeric.TryApply(selectedType,
+					numericField, scope, pendingNumeric,
+					AiPolicy.Revision, Main.myPlayer);
+				SetStatus("Numeric: " + result);
+			}
+			else
+			{
+				AiMutationSystem.SendNumericApply(selectedType,
+					numericField, scope, pendingNumeric,
+					AiPolicy.Revision);
+				SetStatus("Numeric sent to the host.");
+			}
+			lastRevision = -1;
+			LoadPendingNumeric();
+		}
+
+		private void RefreshNumericDetail()
+		{
+			if (numericDetail == null)
+				return;
+			string fieldLabel = numericField switch
+			{
+				NumericField.HungerRate => "Hunger rate",
+				NumericField.PreyPreferenceWeight => "Prey weight",
+				_ => "Home radius"
+			};
+			string unit = numericField switch
+			{
+				NumericField.HungerRate => " pts/s",
+				NumericField.PreyPreferenceWeight => "",
+				_ => " tiles"
+			};
+			EffectiveNumeric effective = hasSelection
+				? AiNumeric.Resolve(selectedType, numericField)
+				: new EffectiveNumeric();
+			float? stored = pendingNumeric;
+			string pendingText = stored.HasValue
+				? stored.Value.ToString("0.00") + unit
+				: "Inherit";
+			numericDetail.SetText(hasSelection
+				? fieldLabel + ": " + pendingText +
+					" (now " + effective.Value.ToString("0.00") +
+					unit + ")"
+				: "Select a creature for numeric overrides.");
 		}
 
 		private void SetStatus(string text) => status.SetText(text);

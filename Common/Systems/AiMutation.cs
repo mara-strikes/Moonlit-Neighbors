@@ -276,6 +276,8 @@ namespace MoonlitNeighbors.Common.Systems
 	//  10 Ack (server -> editor): result + current revision
 	//  11 Delta (server -> all): one accepted change
 	//  12 Snapshot (server -> requester): all world+session rules
+	//  13 NumericApply (client -> server): sparse numeric (#114)
+	//  14 NumericDelta (server -> all): accepted numeric change
 	// Packets are sent only on an explicit Apply/Undo/Reset
 	// action or on join: never on hover, search, preview or tick.
 	public class AiMutationSystem : ModSystem
@@ -289,6 +291,8 @@ namespace MoonlitNeighbors.Common.Systems
 		private const byte OpAck = 10;
 		private const byte OpDelta = 11;
 		private const byte OpSnapshot = 12;
+		private const byte OpNumericApply = 13;
+		private const byte OpNumericDelta = 14;
 
 		private const int MaxSnapshotRules = AiSettingsSystem.MaxTypeRules * 3;
 
@@ -340,6 +344,35 @@ namespace MoonlitNeighbors.Common.Systems
 				.GetPacket();
 			packet.Write(SyncPacketId);
 			packet.Write(OpUndo);
+			packet.Send();
+		}
+
+		// Sparse numeric override (#114): sent only on an
+		// explicit editor Apply, never on hover or tick.
+		// Value bytes: hasValue + Single payload, so unset
+		// (Inherit) and a stored 0 stay distinct on the wire.
+		public static void SendNumericApply(int type,
+			NumericField field, AiScope scope, float? value,
+			int expectedRevision)
+		{
+			if (Main.netMode == NetmodeID.SinglePlayer)
+			{
+				AiNumeric.TryApply(type, field, scope, value,
+					expectedRevision, Main.myPlayer);
+				return;
+			}
+			if (Main.netMode != NetmodeID.MultiplayerClient)
+				return;
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(OpNumericApply);
+			packet.Write(type);
+			packet.Write((byte)field);
+			packet.Write((byte)scope);
+			packet.Write(value.HasValue);
+			packet.Write(value ?? 0f);
+			packet.Write(expectedRevision);
 			packet.Send();
 		}
 
@@ -416,7 +449,55 @@ namespace MoonlitNeighbors.Common.Systems
 						return;
 					ReadSnapshot(reader);
 					break;
+				case OpNumericApply:
+					if (Main.netMode == NetmodeID.MultiplayerClient)
+						return;
+					if (reader.BaseStream.Length -
+						reader.BaseStream.Position < 15)
+						return;
+					var nType = reader.ReadInt32();
+					var nField = (NumericField)reader.ReadByte();
+					var nScope = (AiScope)reader.ReadByte();
+					bool has = reader.ReadBoolean();
+					float raw = reader.ReadSingle();
+					int rev = reader.ReadInt32();
+					float? nValue = has ? raw : null;
+					MutationResult nResult = AiNumeric.TryApply(
+						nType, nField, nScope, nValue, rev, whoAmI);
+					SendAck(whoAmI, nResult);
+					if (nResult == MutationResult.Applied)
+						BroadcastNumericDelta(nType, nField, nScope, nValue);
+					break;
+				case OpNumericDelta:
+					if (Main.netMode != NetmodeID.MultiplayerClient)
+						return;
+					if (reader.BaseStream.Length -
+						reader.BaseStream.Position < 11)
+						return;
+					var dType = reader.ReadInt32();
+					var dField = (NumericField)reader.ReadByte();
+					var dScope = (AiScope)reader.ReadByte();
+					bool dHas = reader.ReadBoolean();
+					float dRaw = reader.ReadSingle();
+					AiNumeric.ApplyDeltaValidated(dType, dField, dScope,
+						dHas ? dRaw : null);
+					break;
 			}
+		}
+
+		private static void BroadcastNumericDelta(int type,
+			NumericField field, AiScope scope, float? value)
+		{
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(OpNumericDelta);
+			packet.Write(type);
+			packet.Write((byte)field);
+			packet.Write((byte)scope);
+			packet.Write(value.HasValue);
+			packet.Write(value ?? 0f);
+			packet.Send();
 		}
 
 		private static void SendAck(int toWho, MutationResult result)

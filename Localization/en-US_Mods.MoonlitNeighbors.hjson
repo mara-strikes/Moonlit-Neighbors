@@ -181,6 +181,26 @@ Mods: {
 					Label: Critter reactions (all)
 					Tooltip: Default reactions for every critter type without its own rule. Inherit and Full reactions are the designed behaviour. Warnings only keeps genuine warnings and drops the extra drift home and dawn clustering. Vanilla leaves critters exactly as the base game.
 				}
+				NumericRulesEnabled: {
+					Label: Sparse numeric overrides
+					Tooltip: Lets individual creature types override hunger rate, prey preference weight and home radius. Each field is independent: unset inherits from the layer below, and 0 is a real setting, not unset. Off by default and changes nothing on its own until the behaviours that read these numbers ship. Calm and Vanilla rules still win.
+				}
+				HungerRateAll: {
+					Label: Hunger rate (all)
+					Tooltip: Default hunger gain per second for every type without its own rule, in points per second. -1 means unset. 0 is permitted and means creatures never get hungry. Only matters while sparse numeric overrides are on.
+				}
+				PreyPreferenceWeightAll: {
+					Label: Prey preference weight (all)
+					Tooltip: Default dimensionless prey-choice weight for every type without its own rule, from 0 to 4. -1 means unset. 1 is neutral, 0 means no preference. Only matters while sparse numeric overrides are on.
+				}
+				HomeRadiusAll: {
+					Label: Home radius (all)
+					Tooltip: Default home-territory radius in tiles for every type without its own rule, from 0 to 300. -1 means unset. 0 is permitted and means no home territory. Only matters while sparse numeric overrides are on.
+				}
+				NumericTypeRules: {
+					Label: Per-type numeric overrides
+					Tooltip: Sparse per-type hunger rate, prey preference weight and home radius rules. A rule at -1 changes nothing, and an exception affects just that creature type. Rules for mods that are not loaded stay saved and inactive until the mod returns.
+				}
 				TypeRules: {
 					Label: Per-creature rules
 					Tooltip: Sparse rules for individual creature types. A rule set to Inherit changes nothing. A creature already in a fight picks up a changed rule at its next think, with no restart. A rule for a creature from a mod that is not loaded stays saved and inactive until that mod returns.

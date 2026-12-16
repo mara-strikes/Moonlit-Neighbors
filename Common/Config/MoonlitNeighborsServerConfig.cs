@@ -11,6 +11,24 @@ using Terraria.ID;
 
 namespace MoonlitNeighbors.Common.Config
 {
+	// One sparse per-field numeric override for the native
+	// settings path (#114). Unset (Inherit) means the field
+	// falls through to the next layer; 0 is a real value.
+	public class NumericTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		public NumericField Field;
+
+		[DefaultValue(-1f)]
+		public float Value = -1f;
+
+		// Explicit unset marker: anything unset, non-finite, or
+		// negative never compiles into an override (#114).
+		public bool HasValue => Value >= 0f &&
+			!float.IsNaN(Value) && !float.IsInfinity(Value);
+	}
+
 	// One sparse per-type AI rule for the native settings path
 	// (#74). Resetting the setting to Inherit removes the type
 	// from the effective policy without deleting the row.
@@ -170,6 +188,24 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(CritterSetting.Inherit)]
 		public CritterSetting CritterAll;
 
+		// Sparse numeric overrides (#114). Off by default: with
+		// it off every numeric resolve returns the built-in
+		// default, exactly as before. -1 on each All field is
+		// unset; 0 is a permitted value where the field allows.
+		[DefaultValue(false)]
+		public bool NumericRulesEnabled;
+
+		[DefaultValue(-1f)]
+		public float HungerRateAll = -1f;
+
+		[DefaultValue(-1f)]
+		public float PreyPreferenceWeightAll = -1f;
+
+		[DefaultValue(-1f)]
+		public float HomeRadiusAll = -1f;
+
+		public List<NumericTypeRule> NumericTypeRules = new List<NumericTypeRule>();
+
 		public List<AiTypeRule> TypeRules = new List<AiTypeRule>();
 
 		// UI entry for presets: picking one applies its bundle.
@@ -191,6 +227,14 @@ namespace MoonlitNeighbors.Common.Config
 				TownAll = TownSetting.Inherit;
 			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))
 				CritterAll = CritterSetting.Inherit;
+			// Hand-edited numeric defaults reset to unset, never
+			// clamped into play as a mysterious 0 (#114).
+			HungerRateAll = NumericDefaultOrUnset(HungerRateAll,
+				NumericField.HungerRate);
+			PreyPreferenceWeightAll = NumericDefaultOrUnset(
+				PreyPreferenceWeightAll, NumericField.PreyPreferenceWeight);
+			HomeRadiusAll = NumericDefaultOrUnset(HomeRadiusAll,
+				NumericField.HomeRadiusTiles);
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
@@ -217,6 +261,11 @@ namespace MoonlitNeighbors.Common.Config
 			if (Main.netMode == NetmodeID.Server)
 				PresetSystem.Broadcast();
 		}
+
+		private static float NumericDefaultOrUnset(float value,
+			NumericField field) =>
+			value >= 0f && AiNumeric.TryClamp(field, value, out float v)
+				? v : -1f;
 	}
 
 	public enum MoonlitNeighborsLevel

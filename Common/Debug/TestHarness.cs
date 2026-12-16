@@ -488,6 +488,206 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunSparseNumericFixture();
+		}
+
+		// #114 fixtures: sparse numeric resolver. Mixed-layer
+		// partial overrides resolve per field, zero is stored,
+		// clear inherits, NaN/infinity never land, out-of-range
+		// clamps at the field bounds, identity survives type
+		// reorder and missing mods, legacy (v1) saves load as
+		// zero overrides, and the warmed read loop allocates
+		// nothing. Layers and config are restored afterwards.
+		private static void RunSparseNumericFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"SPARSENUMERICFIXTURE PASS {name}"); }
+				else { fail++; Log($"SPARSENUMERICFIXTURE FAIL {name}"); }
+			}
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool oldEnabled = config != null && config.NumericRulesEnabled;
+			bool oldCalm = config != null && config.Level == MoonlitNeighborsLevel.Calm;
+			bool eq(float a, float b) => Math.Abs(a - b) < 0.0001f;
+			try
+			{
+				int slime = Terraria.ID.NPCID.GreenSlime;
+				int bat = Terraria.ID.NPCID.CaveBat;
+				AiNumeric.ClearSession();
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				AiNumeric.CompileServerLayer(0, null, null, null, null);
+				if (config != null)
+				{
+					config.NumericRulesEnabled = true;
+					if (config.Level == MoonlitNeighborsLevel.Calm)
+						config.Level = MoonlitNeighborsLevel.Stirring;
+				}
+
+				// Built-in defaults with no rules anywhere.
+				Check("builtin-defaults",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, AiNumeric.BuiltInDefault(NumericField.HungerRate)) &&
+					eq(AiNumeric.Resolve(slime, NumericField.PreyPreferenceWeight).Value, AiNumeric.BuiltInDefault(NumericField.PreyPreferenceWeight)) &&
+					eq(AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Value, AiNumeric.BuiltInDefault(NumericField.HomeRadiusTiles)));
+
+				// Mixed layers, each field under a different one:
+				// hunger from server All, prey weight from world
+				// type, home radius from session type. Server
+				// hunger All must not override the world prey type.
+				AiNumeric.CompileServerLayer(200,
+					new[] { slime }, new[] { (int)NumericField.HungerRate }, new[] { 2f },
+					new[] { 3f, -1f, -1f });
+				AiNumeric.TrySetWorld(slime, NumericField.PreyPreferenceWeight, 2.5f);
+				AiNumeric.TrySetSession(slime, NumericField.HomeRadiusTiles, 40f);
+				Check("mixed-layers-per-field",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f) &&
+					AiNumeric.Resolve(slime, NumericField.HungerRate).SourceKind == PolicySourceKind.Type &&
+					eq(AiNumeric.Resolve(slime, NumericField.PreyPreferenceWeight).Value, 2.5f) &&
+					AiNumeric.Resolve(slime, NumericField.PreyPreferenceWeight).Layer == PolicyLayer.World &&
+					eq(AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Value, 40f) &&
+					AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Layer == PolicyLayer.Session);
+
+				// Layer order: session beats world beats server.
+				AiNumeric.TrySetWorld(slime, NumericField.HungerRate, 1f);
+				AiNumeric.TrySetSession(slime, NumericField.HungerRate, 0.5f);
+				Check("layer-order-session-world-server",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 0.5f));
+
+				// Zero is a stored value, not unset.
+				AiNumeric.TrySetSession(slime, NumericField.HungerRate, 0f);
+				Check("zero-is-a-value",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 0f) &&
+					AiNumeric.GetStored(slime, NumericField.HungerRate, AiScope.Session).HasValue);
+
+				// Clear inherits back down to the world value.
+				AiNumeric.TrySetSession(slime, NumericField.HungerRate, null);
+				Check("clear-inherits",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 1f));
+
+				// A per-type exception affects just that type: the
+				// bat still sees the server All hunger default.
+				Check("exception-one-type-only",
+					eq(AiNumeric.Resolve(bat, NumericField.HungerRate).Value, 3f) &&
+					AiNumeric.Resolve(bat, NumericField.HungerRate).SourceKind == PolicySourceKind.All);
+
+				// Session clears on world exit; world survives.
+				AiNumeric.ClearSession();
+				Check("session-clears-world-stays",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 1f) &&
+					eq(AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Value, AiNumeric.BuiltInDefault(NumericField.HomeRadiusTiles)));
+
+				// NaN and infinity are rejected at the write path
+				// and never compile in from corrupt storage.
+				Check("nan-rejected",
+					AiNumeric.TryApplyValidated(slime, NumericField.HungerRate, AiScope.Session, float.NaN, AiPolicy.Revision) == MutationResult.Invalid);
+				Check("infinity-rejected",
+					AiNumeric.TryApplyValidated(slime, NumericField.HungerRate, AiScope.Session, float.PositiveInfinity, AiPolicy.Revision) == MutationResult.Invalid);
+				AiNumeric.CompileServerLayer(200, new[] { slime }, new[] { (int)NumericField.HungerRate }, new[] { float.NaN }, null);
+				// The NaN server layer compiles to nothing; the
+				// world value still answers below it.
+				Check("nan-never-compiles",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 1f));
+
+				// Out-of-range clamps to the field bounds.
+				AiNumeric.TrySetSession(slime, NumericField.HomeRadiusTiles, 9999f);
+				Check("out-of-range-clamps",
+					eq(AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Value, AiNumeric.MaxValue(NumericField.HomeRadiusTiles)));
+				AiNumeric.TrySetSession(slime, NumericField.HomeRadiusTiles, -5f);
+				Check("negative-clamps-to-zero",
+					eq(AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Value, 0f));
+
+				// Off path: disabled rules resolve to built-ins.
+				if (config != null) config.NumericRulesEnabled = false;
+				Check("off-path-builtin",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, AiNumeric.BuiltInDefault(NumericField.HungerRate)));
+				if (config != null) config.NumericRulesEnabled = true;
+
+				// Vanilla release wins over numeric overrides.
+				AiSettingsSystem.SetWorldTypeRule(slime, HostileSetting.Vanilla);
+				Check("vanilla-wins",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, AiNumeric.BuiltInDefault(NumericField.HungerRate)));
+				AiSettingsSystem.SetWorldTypeRule(slime, HostileSetting.Inherit);
+
+				// Calm wins over numeric overrides.
+				if (config != null) config.Level = MoonlitNeighborsLevel.Calm;
+				Check("calm-wins",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, AiNumeric.BuiltInDefault(NumericField.HungerRate)));
+				if (config != null) config.Level = MoonlitNeighborsLevel.Stirring;
+
+				// Identity survives a simulated type reorder: the
+				// stored rule follows mod+name, not the type id.
+				AiSettingsSystem.TryIdentity(slime, out string mod, out string name);
+				int resolved = AiSettingsSystem.ResolveType(mod, name);
+				Check("type-reorder-identity", resolved == slime &&
+					eq(AiNumeric.Resolve(resolved, NumericField.PreyPreferenceWeight).Value, 2.5f));
+
+				// Removed mods: a stored rule for missing content
+				// stays stored and inactive, and never throws.
+				var orphanTag = new Terraria.ModLoader.IO.TagCompound();
+				var orphanList = new System.Collections.Generic.List<Terraria.ModLoader.IO.TagCompound>
+				{
+					new Terraria.ModLoader.IO.TagCompound { ["mod"] = "NoSuchMod114", ["name"] = "Ghost", ["field"] = 0, ["value"] = 9f }
+				};
+				orphanTag["aiNumericRules"] = orphanList;
+				AiNumeric.LoadWorldData(orphanTag);
+				AiNumeric.CompileWorld();
+				Check("removed-mod-stored-inactive",
+					AiNumeric.WorldStoredCount == 1 &&
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, AiNumeric.BuiltInDefault(NumericField.HungerRate)));
+
+				// Legacy save (v1: no numeric keys) loads as zero
+				// overrides, then a v2 round-trip restores them.
+				var legacy = new Terraria.ModLoader.IO.TagCompound();
+				legacy["aiVersion"] = 1;
+				AiNumeric.LoadWorldData(legacy);
+				Check("legacy-save-no-overrides", AiNumeric.WorldStoredCount == 0);
+				AiNumeric.TrySetWorld(bat, NumericField.PreyPreferenceWeight, 0.25f);
+				var saved = new Terraria.ModLoader.IO.TagCompound();
+				AiNumeric.AppendWorldData(saved);
+				AiNumeric.ClearWorldData();
+				AiNumeric.LoadWorldData(saved);
+				AiNumeric.CompileWorld();
+				Check("save-roundtrip",
+					eq(AiNumeric.Resolve(bat, NumericField.PreyPreferenceWeight).Value, 0.25f));
+
+				// World exit clears owned state.
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				Check("world-exit-clears",
+					AiNumeric.WorldStoredCount == 0 &&
+					eq(AiNumeric.Resolve(bat, NumericField.PreyPreferenceWeight).Value, AiNumeric.BuiltInDefault(NumericField.PreyPreferenceWeight)));
+
+				// Warmed read loop: no allocation, no compile.
+				AiNumeric.TrySetSession(slime, NumericField.HungerRate, 1.5f);
+				float sum = 0f;
+				for (int i = 0; i < 1000; i++)
+					sum += AiNumeric.Resolve(slime, NumericField.HungerRate).Value;
+				long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+				for (int i = 0; i < 100000; i++)
+					sum += AiNumeric.Resolve(slime, NumericField.HungerRate).Value;
+				long alloc = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+				Log($"SPARSENUMERICFIXTURE warm-loop allocBytes={alloc} sum={sum:F1}");
+				Check("warm-loop-zero-alloc", alloc == 0 && sum > 0f);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"SPARSENUMERICFIXTURE EXCEPTION: {e}");
+			}
+			finally
+			{
+				AiNumeric.ClearSession();
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				AiNumeric.CompileServerLayer(0, null, null, null, null);
+				if (config != null)
+				{
+					config.NumericRulesEnabled = oldEnabled;
+					config.Level = oldCalm
+						? MoonlitNeighborsLevel.Calm
+						: MoonlitNeighborsLevel.Stirring;
+				}
+				AiSettingsSystem.RefreshServer();
+			}
+			Log($"SPARSENUMERICFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)

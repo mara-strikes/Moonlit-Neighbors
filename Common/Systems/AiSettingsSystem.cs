@@ -34,7 +34,9 @@ namespace MoonlitNeighbors.Common.Systems
 	// caches watch is always the right one.
 	public class AiSettingsSystem : ModSystem
 	{
-		public const int WorldDataVersion = 1;
+		// v2 adds the sparse numeric rules (#114); v1 saves
+		// have no numeric keys and load as no overrides.
+		public const int WorldDataVersion = 2;
 		public const int MaxTypeRules = 512;
 
 		private static readonly List<StoredAiRule> WorldHostileRules =
@@ -55,6 +57,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public override void ClearWorld()
 		{
+			AiNumeric.ClearWorldData();
 			WorldHostileRules.Clear();
 			WorldTownRules.Clear();
 			WorldCritterRules.Clear();
@@ -104,6 +107,7 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.Server.Compile(capacity,
 				n == ids.Length ? ids : Trim(ids, n),
 				n == settings.Length ? settings : Trim(settings, n));
+			AiNumeric.RefreshServer();
 			AiPolicy.BumpRevision();
 		}
 
@@ -134,6 +138,7 @@ namespace MoonlitNeighbors.Common.Systems
 				});
 			}
 			tag["aiRules"] = list;
+			AiNumeric.AppendWorldData(tag);
 			tag["aiTownRules"] = StoreList(WorldTownRules);
 			tag["aiCritterRules"] = StoreList(WorldCritterRules);
 		}
@@ -181,6 +186,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public override void LoadWorldData(TagCompound tag)
 		{
+			AiNumeric.LoadWorldData(tag);
 			WorldHostileRules.Clear();
 			WorldTownRules.Clear();
 			WorldCritterRules.Clear();
@@ -216,6 +222,9 @@ namespace MoonlitNeighbors.Common.Systems
 						});
 					}
 				}
+				// Numeric rules load outside the aiVersion gate
+				// above: their own key check keeps v1 saves at
+				// zero overrides and v2 saves exact (#114).
 				LoadList(tag, "aiTownRules", WorldTownRules, typeof(TownSetting));
 				LoadList(tag, "aiCritterRules", WorldCritterRules, typeof(CritterSetting));
 			}
@@ -259,6 +268,7 @@ namespace MoonlitNeighbors.Common.Systems
 				n == settings.Length ? settings : Trim(settings, n));
 			CompileFriendlyList(WorldTownRules, 1, true);
 			CompileFriendlyList(WorldCritterRules, 1, false);
+			AiNumeric.CompileWorld();
 			AiPolicy.BumpRevision();
 		}
 
@@ -489,6 +499,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public static void ClearSession()
 		{
+			AiNumeric.ClearSession();
 			AiPolicy.Session.Clear();
 			SessionTownRules.Clear();
 			SessionCritterRules.Clear();
