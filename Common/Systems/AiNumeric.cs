@@ -47,6 +47,16 @@ namespace MoonlitNeighbors.Common.Systems
 		public PolicySourceKind SourceKind;
 	}
 
+	// One sparse field edit inside an atomic batch (#115):
+	// set a value, or null to clear back to Inherit.
+	public struct NumericChange
+	{
+		public int Type;
+		public NumericField Field;
+		public AiScope Scope;
+		public float? Value;
+	}
+
 	public static class AiNumeric
 	{
 		public const int FieldCount = 3;
@@ -55,6 +65,24 @@ namespace MoonlitNeighbors.Common.Systems
 		public const int WorldDataVersion = 2;
 		private const int MaxStoredRules =
 			AiSettingsSystem.MaxTypeRules * FieldCount;
+
+		// Atomic batches (#115) reuse the enum editor's bound
+		// (#80) and snapshot cap, so a paste/sync packet stays
+		// the same size class as the enum snapshot.
+		public const int MaxBatchChanges = 64;
+		public const int MaxSnapshotRules = 1536;
+
+		private struct NumericUndoEntry
+		{
+			// One accepted batch, reverted together or not at
+			// all, mirroring AiMutation's undo entries (#80).
+			public NumericChange[] Changes;
+			public float?[] PreviousValues;
+			public int RevisionAfter;
+		}
+
+		private static readonly Dictionary<int, NumericUndoEntry>
+			UndoBySender = new Dictionary<int, NumericUndoEntry>();
 
 		private sealed class NumericLayer
 		{
@@ -423,6 +451,309 @@ namespace MoonlitNeighbors.Common.Systems
 			TrySet(type, field, scope, value);
 		}
 
+		// ---- atomic batches (#115) ----
+		// Bounded sparse field edits validated as one unit:
+		// identity, field, scope, finiteness and a single
+		// expected revision are all checked before any field
+		// is applied, so a stale, unauthorized, oversized or
+		// malformed batch changes nothing, including the
+		// revision. One accepted batch compiles each touched
+		// layer once (one revision bump per layer) and
+		// leaves one undo entry covering the whole batch
+		// (#80 pattern).
+		// Unknown payloads are rejected, never partially read
+		// into fields: callers must not hand us a batch whose
+		// length or members they have not fully parsed.
+
+		public static MutationResult TryApplyBatch(
+			NumericChange[] changes, int expectedRevision, int sender)
+		{
+			if (!AiMutation.CanEdit(sender))
+				return MutationResult.Denied;
+			return TryApplyBatchValidated(changes, expectedRevision,
+				sender);
+		}
+
+		public static MutationResult TryApplyBatchValidated(
+			NumericChange[] changes, int expectedRevision, int sender)
+		{
+			if (!ValidateBatch(changes, out _))
+				return MutationResult.Invalid;
+			if (expectedRevision != AiPolicy.Revision)
+				return MutationResult.StaleRevision;
+			// Capture previous values before touching anything,
+			// so undo restores the exact pre-batch state.
+			var previous = new float?[changes.Length];
+			for (int i = 0; i < changes.Length; i++)
+				previous[i] = GetStored(changes[i].Type,
+					changes[i].Field, changes[i].Scope);
+			if (!ApplyBatch(changes))
+			{
+				// Capacity can only fail at this point if the
+				// stored lists are already full; roll back.
+				ApplyBatchValues(changes, previous);
+				return MutationResult.Invalid;
+			}
+			UndoBySender[sender] = new NumericUndoEntry
+			{
+				Changes = changes,
+				PreviousValues = previous,
+				RevisionAfter = AiPolicy.Revision
+			};
+			return MutationResult.Applied;
+		}
+
+		// Client-side mirror of an accepted server batch:
+		// the whole batch is validated first, then applied
+		// with one compile per touched layer. A malformed
+		// mirror changes nothing locally either.
+		public static void ApplyBatchDeltaValidated(
+			NumericChange[] changes)
+		{
+			if (!ValidateBatch(changes, out _))
+				return;
+			ApplyBatch(changes);
+		}
+
+		public static MutationResult UndoBatchValidated(int sender) =>
+			UndoBatchValidated(sender, out _);
+
+		// The reverted batch is handed back so the server can
+		// publish it once as a delta (#115), exactly like an
+		// accepted apply.
+		public static MutationResult UndoBatchValidated(int sender,
+			out NumericChange[] reverted)
+		{
+			reverted = null;
+			if (!UndoBySender.TryGetValue(sender,
+				out NumericUndoEntry entry))
+				return MutationResult.Invalid;
+			// Undo only reverts the sender's own last accepted
+			// batch, and only while it is still current: any
+			// later accepted change (enum or numeric, they
+			// share the revision) makes it stale.
+			if (entry.RevisionAfter != AiPolicy.Revision)
+				return MutationResult.StaleRevision;
+			var undoChanges = new NumericChange[entry.Changes.Length];
+			for (int i = entry.Changes.Length - 1; i >= 0; i--)
+			{
+				NumericChange c = entry.Changes[i];
+				c.Value = entry.PreviousValues[i];
+				undoChanges[entry.Changes.Length - 1 - i] = c;
+			}
+			if (!ApplyBatch(undoChanges))
+				return MutationResult.Invalid;
+			reverted = undoChanges;
+			UndoBySender.Remove(sender);
+			return MutationResult.Applied;
+		}
+
+		public static MutationResult UndoBatch(int sender) =>
+			UndoBatch(sender, out _);
+
+		public static MutationResult UndoBatch(int sender,
+			out NumericChange[] reverted)
+		{
+			reverted = null;
+			if (!AiMutation.CanEdit(sender))
+				return MutationResult.Denied;
+			return UndoBatchValidated(sender, out reverted);
+		}
+
+		public static void ClearUndo(int sender) =>
+			UndoBySender.Remove(sender);
+
+		public static void ClearAllUndo() => UndoBySender.Clear();
+
+		// Whole-batch validation with no side effects: bound,
+		// non-empty, every member's field/scope/identity and
+		// value finiteness, no duplicate (type, field, scope)
+		// key, and room in the stored lists for every new
+		// entry. Duplicate keys are malformed: which of two
+		// values for one field should win is not ours to guess.
+		private static bool ValidateBatch(NumericChange[] changes,
+			out bool[] isNew)
+		{
+			isNew = null;
+			if (changes == null || changes.Length == 0 ||
+				changes.Length > MaxBatchChanges)
+				return false;
+			isNew = new bool[changes.Length];
+			int worldNew = 0;
+			int sessionNew = 0;
+			for (int i = 0; i < changes.Length; i++)
+			{
+				NumericChange c = changes[i];
+				if (!Enum.IsDefined(typeof(NumericField), c.Field) ||
+					!Enum.IsDefined(typeof(AiScope), c.Scope))
+					return false;
+				if (c.Value.HasValue &&
+					!TryClamp(c.Field, c.Value.Value, out _))
+					return false;
+				if (!AiSettingsSystem.TryIdentity(c.Type,
+						out _, out _))
+					return false;
+				for (int j = 0; j < i; j++)
+				{
+					NumericChange other = changes[j];
+					if (other.Type == c.Type &&
+						other.Field == c.Field &&
+						other.Scope == c.Scope)
+						return false;
+				}
+				if (c.Value.HasValue &&
+					!GetStored(c.Type, c.Field, c.Scope).HasValue)
+				{
+					isNew[i] = true;
+					if (c.Scope == AiScope.World)
+						worldNew++;
+					else
+						sessionNew++;
+				}
+			}
+			if (WorldRules.Count + worldNew > MaxStoredRules ||
+				SessionRules.Count + sessionNew > MaxStoredRules)
+				return false;
+			return true;
+		}
+
+		// Apply a validated batch: stored lists change first,
+		// then each touched layer compiles exactly once, so
+		// one compile per touched layer publishes the batch.
+		// A batch spanning both scopes compiles each layer
+		// once (two revision bumps in total): the revision is
+		// shared with the enum editor, so a cross-scope batch
+		// is two layer publishes, never a half-visible one,
+		// because the stored lists already changed together
+		// before either compile ran. The fixture's valid
+		// batches are single-scope and publish exactly once.
+		private static bool ApplyBatch(NumericChange[] changes)
+		{
+			bool ok = true;
+			for (int i = 0; i < changes.Length; i++)
+			{
+				NumericChange c = changes[i];
+				if (!SetInList(c.Scope == AiScope.World
+						? WorldRules : SessionRules,
+					c.Type, c.Field, c.Value))
+					ok = false;
+			}
+			CompileBatch(changes);
+			return ok;
+		}
+
+		private static void ApplyBatchValues(NumericChange[] changes,
+			float?[] values)
+		{
+			var restore = new NumericChange[changes.Length];
+			for (int i = 0; i < changes.Length; i++)
+			{
+				restore[i] = changes[i];
+				restore[i].Value = values[i];
+			}
+			ApplyBatch(restore);
+		}
+
+		private static void CompileBatch(NumericChange[] changes)
+		{
+			bool world = false;
+			bool session = false;
+			for (int i = 0; i < changes.Length; i++)
+			{
+				if (changes[i].Scope == AiScope.World)
+					world = true;
+				else
+					session = true;
+			}
+			if (world)
+				CompileWorld();
+			if (session)
+				CompileSession();
+		}
+
+		// Stored world rules for the late-joiner snapshot
+		// (#115): bounded by the stored-rule cap, world
+		// values only. Session rules are host-scoped state
+		// and never travel in the snapshot section.
+		public static int SnapshotWorldRules(StoredNumericRule[] into)
+		{
+			if (into == null)
+				return 0;
+			int n = Math.Min(into.Length, WorldRules.Count);
+			n = Math.Min(n, MaxSnapshotRules);
+			for (int i = 0; i < n; i++)
+				into[i] = WorldRules[i];
+			return n;
+		}
+
+		// One world rule from a snapshot section (#115),
+		// revalidated exactly like a delta value. Identity
+		// is by live type id here; the stored form resolves
+		// through CompileWorld's mod+name path. The packet
+		// path uses the whole-section form below; this stays
+		// for fixtures and single-entry callers.
+		public static void ApplySnapshotRule(int type,
+			NumericField field, float value)
+		{
+			if (!Enum.IsDefined(typeof(NumericField), field))
+				return;
+			if (!TryClamp(field, value, out float clamped))
+				return;
+			if (type < PolicyLayerRules.MinType)
+				return; // unknown id from a foreign snapshot
+			if (!SetInList(WorldRules, type, field, clamped))
+				return;
+		}
+
+		public static void CompileWorldAfterSnapshot() => CompileWorld();
+
+		// Whole snapshot section (#115), parsed by the caller
+		// before this runs: bounded by the stored-rule cap,
+		// not the interactive batch cap (a late joiner may
+		// legitimately receive far more than 64 stored world
+		// rules). Every entry is validated first; a malformed
+		// section changes nothing, a valid one compiles once.
+		public static void ApplySnapshotValidated(
+			NumericChange[] entries)
+		{
+			if (entries == null || entries.Length == 0 ||
+				entries.Length > MaxSnapshotRules)
+				return;
+			int worldFresh = 0;
+			int sessionFresh = 0;
+			for (int i = 0; i < entries.Length; i++)
+			{
+				NumericChange c = entries[i];
+				if (!Enum.IsDefined(typeof(NumericField), c.Field) ||
+					!Enum.IsDefined(typeof(AiScope), c.Scope) ||
+					!c.Value.HasValue ||
+					!TryClamp(c.Field, c.Value.Value, out _))
+					return;
+				if (!AiSettingsSystem.TryIdentity(c.Type,
+						out _, out _))
+					return;
+				for (int j = 0; j < i; j++)
+				{
+					NumericChange other = entries[j];
+					if (other.Type == c.Type &&
+						other.Field == c.Field &&
+						other.Scope == c.Scope)
+						return;
+				}
+				if (!GetStored(c.Type, c.Field, c.Scope).HasValue)
+				{
+					if (c.Scope == AiScope.World)
+						worldFresh++;
+					else
+						sessionFresh++;
+				}
+			}
+			if (WorldRules.Count + worldFresh > MaxStoredRules ||
+				SessionRules.Count + sessionFresh > MaxStoredRules)
+				return;
+			ApplyBatch(entries);
+		}
+
 		// ---- compilation (once per change, never per tick) ----
 
 		private static void CompileList(NumericLayer layer,
@@ -562,6 +893,7 @@ namespace MoonlitNeighbors.Common.Systems
 			WorldRules.Clear();
 			for (int f = 0; f < FieldCount; f++)
 				WorldAll[f] = -1f;
+			ClearAllUndo();
 		}
 
 		public static void ClearSession()
@@ -569,6 +901,7 @@ namespace MoonlitNeighbors.Common.Systems
 			SessionRules.Clear();
 			for (int f = 0; f < FieldCount; f++)
 				SessionAll[f] = -1f;
+			ClearAllUndo();
 			CompileSession();
 		}
 

@@ -103,7 +103,13 @@ namespace MoonlitNeighbors.Common.Systems
 			["PresetSpiceDesc"] = "Your playthrough got boring. This fixes that, a bit rudely.",
 			["PresetHardcoreDesc"] = "Everything on, minimal mercy. You knew what you clicked.",
 			["PresetHoldTheTownDesc"] = "Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.",
-			["PresetCustomDesc"] = "Your own mix."
+			["PresetCustomDesc"] = "Your own mix.",
+			["NumericBatchNothing"] = "Nothing staged for this creature yet. Step a field or press Inherit first.",
+			["NumericBatchStatus"] = "Numeric batch: {0}",
+			["NumericBatchSent"] = "Numeric batch sent to the host.",
+			["NumericBatchInherit"] = "Inherit",
+			["NumericBatchStaged"] = "({0} staged)",
+			["NumericBatchSelect"] = "Select a creature for numeric overrides."
 		};
 
 		public static LocMsg M(string key, params object[] args)

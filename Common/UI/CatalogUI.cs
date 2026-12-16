@@ -176,9 +176,25 @@ namespace MoonlitNeighbors.Common.UI
 		private UITextPanel<string> numericMinusButton;
 		private UITextPanel<string> numericPlusButton;
 		private UITextPanel<string> numericApplyButton;
+		private UITextPanel<string> numericBatchButton;
 		private UIText numericDetail;
 		private NumericField numericField = NumericField.HungerRate;
 		private float? pendingNumeric;
+		// Pending sparse set (#115): every field the user has
+		// stepped or cleared for the selected creature type,
+		// keyed by field. The per-field Apply still sends one
+		// field; the batch Apply sends the whole set
+		// atomically. Cleared when the selection, scope or
+		// field tab changes under it, so slot reuse owns no
+		// stale pending state.
+		private readonly float?[] pendingNumericSet =
+			new float?[AiNumeric.FieldCount];
+		private readonly bool[] pendingNumericSetHas =
+			new bool[AiNumeric.FieldCount];
+		// True after a numeric batch Apply from this panel,
+		// so the shared Undo button knows which undo path
+		// the last accepted action belongs to (#115).
+		private bool lastUndoWasNumericBatch;
 
 		private string query = "";
 		public bool SearchFocused { get; private set; }
@@ -272,13 +288,20 @@ namespace MoonlitNeighbors.Common.UI
 			scopeButton = MakeButton(346f, "Scope: Session", (evt, el) =>
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
+				ClearPendingNumericSet();
 				LoadPendingNumeric();
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
-				AiMutationSystem.SendUndo();
+				// Routes to the numeric batch undo when the last
+				// accepted action was a numeric batch (#115);
+				// otherwise the enum undo, unchanged.
+				if (lastUndoWasNumericBatch)
+					AiMutationSystem.SendNumericBatchUndo();
+				else
+					AiMutationSystem.SendUndo();
 				SetStatus("Undo sent.");
 				lastRevision = -1;
 			});
@@ -320,14 +343,20 @@ namespace MoonlitNeighbors.Common.UI
 			numericInheritButton = MakeButton(316f, "Inherit", (evt, el) =>
 			{
 				pendingNumeric = null;
+				RecordPendingNumericSet(numericField, null);
 				RefreshNumericDetail();
 			});
 			numericMinusButton = MakeButton(382f, "-", (evt, el) => StepPendingNumeric(-1));
 			numericPlusButton = MakeButton(414f, "+", (evt, el) => StepPendingNumeric(1));
 			numericApplyButton = MakeButton(446f, "Apply", (evt, el) => ApplyPendingNumeric());
+			// Batch Apply (#115): sits beside the single-field
+			// Apply and sends the whole pending set atomically.
+			numericBatchButton = MakeButton(446f + 62f, "All", (evt, el) => ApplyPendingNumericBatch());
+			numericBatchButton.Width.Set(34f, 0f);
 			foreach (var b in new[] {
 				numericInheritButton, numericMinusButton,
-				numericPlusButton, numericApplyButton })
+				numericPlusButton, numericApplyButton,
+				numericBatchButton })
 				b.Top.Set(486f, 0f);
 			numericDetail = new UIText("", 0.8f);
 			numericDetail.Left.Set(12f, 0f);
@@ -467,6 +496,7 @@ namespace MoonlitNeighbors.Common.UI
 			selectedType = e.Type;
 			hasSelection = true;
 			pendingSetting = (int)WinningForCategory(e);
+			ClearPendingNumericSet();
 			LoadPendingNumeric();
 			RefreshDetail();
 		}
@@ -547,6 +577,7 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
+				lastUndoWasNumericBatch = false;
 				SetStatus("Apply: " + result);
 			}
 			else
@@ -579,6 +610,7 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);
+				lastUndoWasNumericBatch = false;
 				SetStatus("Paste: " + result);
 			}
 			else
@@ -607,9 +639,36 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			pendingNumeric = null;
 			if (hasSelection)
-				pendingNumeric = AiNumeric.GetStored(selectedType,
-					numericField, scope);
+			{
+				int stagedField = (int)numericField;
+				if (stagedField >= 0 &&
+					stagedField < AiNumeric.FieldCount &&
+					pendingNumericSetHas[stagedField])
+					pendingNumeric = pendingNumericSet[stagedField];
+				else
+					pendingNumeric = AiNumeric.GetStored(selectedType,
+						numericField, scope);
+			}
 			RefreshNumericDetail();
+		}
+
+		private void ClearPendingNumericSet()
+		{
+			for (int f = 0; f < AiNumeric.FieldCount; f++)
+			{
+				pendingNumericSet[f] = null;
+				pendingNumericSetHas[f] = false;
+			}
+		}
+
+		private void RecordPendingNumericSet(NumericField field,
+			float? value)
+		{
+			int f = (int)field;
+			if (f < 0 || f >= AiNumeric.FieldCount)
+				return;
+			pendingNumericSet[f] = value;
+			pendingNumericSetHas[f] = true;
 		}
 
 		private void StepPendingNumeric(int direction)
@@ -620,6 +679,7 @@ namespace MoonlitNeighbors.Common.UI
 				direction * AiNumeric.StepValue(numericField);
 			pendingNumeric = AiNumeric.TryClamp(numericField,
 				stepped, out float clamped) ? clamped : current;
+			RecordPendingNumericSet(numericField, pendingNumeric);
 			RefreshNumericDetail();
 		}
 
@@ -636,6 +696,7 @@ namespace MoonlitNeighbors.Common.UI
 				MutationResult result = AiNumeric.TryApply(selectedType,
 					numericField, scope, pendingNumeric,
 					AiPolicy.Revision, Main.myPlayer);
+				lastUndoWasNumericBatch = false;
 				SetStatus("Numeric: " + result);
 			}
 			else
@@ -646,6 +707,57 @@ namespace MoonlitNeighbors.Common.UI
 				SetStatus("Numeric sent to the host.");
 			}
 			lastRevision = -1;
+			LoadPendingNumeric();
+		}
+
+		// Atomic batch apply (#115): every sparse edit the
+		// user has staged for the selected type goes out as
+		// one validated batch. The server owns the decision:
+		// it revalidates type, fields, bounds, finiteness,
+		// duplicates and revision, then publishes once or
+		// rejects whole. Client-supplied type only; no
+		// per-frame sends, only this explicit Apply.
+		private void ApplyPendingNumericBatch()
+		{
+			if (!hasSelection)
+				return;
+			var staged = new List<NumericChange>();
+			for (int f = 0; f < AiNumeric.FieldCount; f++)
+			{
+				if (!pendingNumericSetHas[f])
+					continue;
+				staged.Add(new NumericChange
+				{
+					Type = selectedType,
+					Field = (NumericField)f,
+					Scope = scope,
+					Value = pendingNumericSet[f]
+				});
+			}
+			if (staged.Count == 0)
+			{
+				SetStatus(Loc.T("NumericBatchNothing"));
+				return;
+			}
+			NumericChange[] batch = staged.ToArray();
+			if (Main.netMode == NetmodeID.SinglePlayer)
+			{
+				MutationResult result = AiNumeric.TryApplyBatch(
+					batch, AiPolicy.Revision, Main.myPlayer);
+				lastUndoWasNumericBatch =
+					result == MutationResult.Applied;
+				SetStatus(Loc.T("NumericBatchStatus",
+					"" + result));
+			}
+			else
+			{
+				lastUndoWasNumericBatch = true;
+				AiMutationSystem.SendNumericBatchApply(batch,
+					AiPolicy.Revision);
+				SetStatus(Loc.T("NumericBatchSent"));
+			}
+			lastRevision = -1;
+			ClearPendingNumericSet();
 			LoadPendingNumeric();
 		}
 
@@ -671,12 +783,20 @@ namespace MoonlitNeighbors.Common.UI
 			float? stored = pendingNumeric;
 			string pendingText = stored.HasValue
 				? stored.Value.ToString("0.00") + unit
-				: "Inherit";
+				: Loc.T("NumericBatchInherit");
+			int stagedCount = 0;
+			for (int f = 0; f < AiNumeric.FieldCount; f++)
+				if (pendingNumericSetHas[f])
+					stagedCount++;
 			numericDetail.SetText(hasSelection
 				? fieldLabel + ": " + pendingText +
 					" (now " + effective.Value.ToString("0.00") +
-					unit + ")"
-				: "Select a creature for numeric overrides.");
+					unit + ")" +
+					(stagedCount > 0
+						? "  " + Loc.T("NumericBatchStaged",
+							stagedCount)
+						: "")
+				: Loc.T("NumericBatchSelect"));
 		}
 
 		private void SetStatus(string text) => status.SetText(text);

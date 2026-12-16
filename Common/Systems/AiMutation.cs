@@ -278,6 +278,16 @@ namespace MoonlitNeighbors.Common.Systems
 	//  12 Snapshot (server -> requester): all world+session rules
 	//  13 NumericApply (client -> server): sparse numeric (#114)
 	//  14 NumericDelta (server -> all): accepted numeric change
+	//  15 NumericBatchApply (client -> server): atomic batch (#115)
+	//  16 NumericBatchDelta (server -> all): accepted batch
+	//  17 NumericBatchUndo (client -> server): revert own batch
+	//  18 NumericBatchUndone (server -> all): accepted undo batch
+	// The snapshot (op 12) gained a bounded numeric section
+	// after its revision (#115): late joiners rebuild the
+	// stored world numeric rules from it. Legacy snapshot
+	// readers stop after the revision; the section is
+	// length-prefixed so a short read is detected, not
+	// silently misparsed.
 	// Packets are sent only on an explicit Apply/Undo/Reset
 	// action or on join: never on hover, search, preview or tick.
 	public class AiMutationSystem : ModSystem
@@ -293,6 +303,16 @@ namespace MoonlitNeighbors.Common.Systems
 		private const byte OpSnapshot = 12;
 		private const byte OpNumericApply = 13;
 		private const byte OpNumericDelta = 14;
+		private const byte OpNumericBatchApply = 15;
+		private const byte OpNumericBatchDelta = 16;
+		private const byte OpNumericBatchUndo = 17;
+		private const byte OpNumericBatchUndone = 18;
+
+		// One numeric entry on the wire: type + field +
+		// scope + hasValue + float. Size fixed so a batch's
+		// byte length can be checked before parsing any of it.
+		private const int NumericEntryBytes = 4 + 1 + 1 + 1 + 4;
+		private const int NumericSectionHeaderBytes = 2; // Int16 count
 
 		private const int MaxSnapshotRules = AiSettingsSystem.MaxTypeRules * 3;
 
@@ -304,8 +324,16 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public override void OnWorldUnload()
 		{
+			// Clears owned undo state on world exit (#115);
+			// only an authorized host sender can hold a
+			// usable entry, so slot reuse within a world
+			// cannot inherit one (sender 0 on a listen
+			// server never changes hands mid-world).
 			if (Main.netMode != NetmodeID.MultiplayerClient)
+			{
 				AiMutation.ClearAllUndo();
+				AiNumeric.ClearAllUndo();
+			}
 		}
 
 		// ---- client entry points (called by UI on Apply) ----
@@ -374,6 +402,65 @@ namespace MoonlitNeighbors.Common.Systems
 			packet.Write(value ?? 0f);
 			packet.Write(expectedRevision);
 			packet.Send();
+		}
+
+		// Atomic sparse numeric batch (#115): sent only on an
+		// explicit editor Apply of the pending set. The
+		// count byte is written before any entry, so the
+		// server rejects oversized or truncated payloads
+		// by length before parsing a single field.
+		public static void SendNumericBatchApply(
+			NumericChange[] changes, int expectedRevision)
+		{
+			if (changes == null || changes.Length == 0 ||
+				changes.Length > AiNumeric.MaxBatchChanges)
+				return;
+			if (Main.netMode == NetmodeID.SinglePlayer)
+			{
+				AiNumeric.TryApplyBatch(changes, expectedRevision,
+					Main.myPlayer);
+				return;
+			}
+			if (Main.netMode != NetmodeID.MultiplayerClient)
+				return;
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(OpNumericBatchApply);
+			packet.Write(expectedRevision);
+			packet.Write((byte)changes.Length);
+			WriteNumericEntries(packet, changes);
+			packet.Send();
+		}
+
+		public static void SendNumericBatchUndo()
+		{
+			if (Main.netMode == NetmodeID.SinglePlayer)
+			{
+				AiNumeric.UndoBatch(Main.myPlayer);
+				return;
+			}
+			if (Main.netMode != NetmodeID.MultiplayerClient)
+				return;
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(OpNumericBatchUndo);
+			packet.Send();
+		}
+
+		private static void WriteNumericEntries(ModPacket packet,
+			NumericChange[] changes)
+		{
+			for (int i = 0; i < changes.Length; i++)
+			{
+				NumericChange c = changes[i];
+				packet.Write(c.Type);
+				packet.Write((byte)c.Field);
+				packet.Write((byte)c.Scope);
+				packet.Write(c.Value.HasValue);
+				packet.Write(c.Value ?? 0f);
+			}
 		}
 
 		private static void RequestSnapshot()
@@ -482,7 +569,130 @@ namespace MoonlitNeighbors.Common.Systems
 					AiNumeric.ApplyDeltaValidated(dType, dField, dScope,
 						dHas ? dRaw : null);
 					break;
+				case OpNumericBatchApply:
+					if (Main.netMode == NetmodeID.MultiplayerClient)
+						return;
+					HandleNumericBatch(reader, whoAmI, false);
+					break;
+				case OpNumericBatchDelta:
+					if (Main.netMode != NetmodeID.MultiplayerClient)
+						return;
+					HandleNumericBatch(reader, whoAmI, true);
+					break;
+				case OpNumericBatchUndo:
+					if (Main.netMode == NetmodeID.MultiplayerClient)
+						return;
+					MutationResult bUndo = AiNumeric.UndoBatch(whoAmI,
+						out NumericChange[] reverted);
+					SendAck(whoAmI, bUndo);
+					if (bUndo == MutationResult.Applied &&
+						reverted != null)
+						BroadcastNumericBatch(reverted,
+							OpNumericBatchUndone);
+					break;
+				case OpNumericBatchUndone:
+					if (Main.netMode != NetmodeID.MultiplayerClient)
+						return;
+					HandleNumericBatchDelta(reader);
+					break;
 			}
+		}
+
+		// Batch apply/delta framing (#115). Apply carries an
+		// expected revision; deltas do not (the server already
+		// accepted). Length is verified against the whole
+		// payload before any entry is parsed, so unknown or
+		// partial payloads leave every field and the revision
+		// intact. On an accepted apply the server publishes
+		// exactly one delta batch.
+		private static void HandleNumericBatch(BinaryReader reader,
+			int whoAmI, bool isDelta)
+		{
+			int header = isDelta ? 1 : 5;
+			if (reader.BaseStream.Length -
+				reader.BaseStream.Position < header)
+				return;
+			int expectedRevision = 0;
+			if (!isDelta)
+				expectedRevision = reader.ReadInt32();
+			int count = reader.ReadByte();
+			if (count == 0 || count > AiNumeric.MaxBatchChanges)
+			{
+				if (!isDelta)
+					SendAck(whoAmI, MutationResult.Invalid);
+				return;
+			}
+			if (reader.BaseStream.Length -
+				reader.BaseStream.Position <
+				count * NumericEntryBytes)
+			{
+				if (!isDelta)
+					SendAck(whoAmI, MutationResult.Invalid);
+				return;
+			}
+			var changes = new NumericChange[count];
+			for (int i = 0; i < count; i++)
+				changes[i] = ReadNumericEntry(reader);
+			if (isDelta)
+			{
+				AiNumeric.ApplyBatchDeltaValidated(changes);
+				return;
+			}
+			MutationResult result = AiNumeric.TryApplyBatch(
+				changes, expectedRevision, whoAmI);
+			SendAck(whoAmI, result);
+			if (result == MutationResult.Applied)
+				BroadcastNumericBatch(changes, OpNumericBatchDelta);
+		}
+
+		private static void HandleNumericBatchDelta(BinaryReader reader)
+		{
+			if (reader.BaseStream.Length -
+				reader.BaseStream.Position < 1)
+				return;
+			int count = reader.ReadByte();
+			if (count == 0 || count > AiNumeric.MaxBatchChanges)
+				return;
+			if (reader.BaseStream.Length -
+				reader.BaseStream.Position <
+				count * NumericEntryBytes)
+				return;
+			var changes = new NumericChange[count];
+			for (int i = 0; i < count; i++)
+				changes[i] = ReadNumericEntry(reader);
+			AiNumeric.ApplyBatchDeltaValidated(changes);
+		}
+
+		private static NumericChange ReadNumericEntry(
+			BinaryReader reader)
+		{
+			int type = reader.ReadInt32();
+			var field = (NumericField)reader.ReadByte();
+			var scope = (AiScope)reader.ReadByte();
+			bool has = reader.ReadBoolean();
+			float raw = reader.ReadSingle();
+			return new NumericChange
+			{
+				Type = type,
+				Field = field,
+				Scope = scope,
+				Value = has ? raw : (float?)null
+			};
+		}
+
+		private static void BroadcastNumericBatch(
+			NumericChange[] changes, byte op)
+		{
+			if (changes == null || changes.Length == 0 ||
+				changes.Length > AiNumeric.MaxBatchChanges)
+				return;
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(op);
+			packet.Write((byte)changes.Length);
+			WriteNumericEntries(packet, changes);
+			packet.Send();
 		}
 
 		private static void BroadcastNumericDelta(int type,
@@ -587,6 +797,45 @@ namespace MoonlitNeighbors.Common.Systems
 				packet.Write(quads[i].Item4);
 			}
 			packet.Write(AiPolicy.Revision);
+			// Numeric world section (#115): stored world
+			// rules only, bounded, written after the revision
+			// so a reader that does not know it stops cleanly
+			// at the older layout. Absent entirely at zero
+			// rules, which is also the legacy wire shape.
+			var numeric = new StoredNumericRule[
+				AiNumeric.MaxSnapshotRules];
+			int numericCount = AiNumeric.SnapshotWorldRules(numeric);
+			if (numericCount > 0)
+			{
+				// Entries are buffered before the count is
+				// written, because orphaned rules (owner mod
+				// absent on this client) are skipped: they
+				// stay stored inactive server-side and
+				// reactivate on the next compile if the mod
+				// returns, but the wire section must carry
+				// only resolvable entries with a true count.
+				var entries = new List<(int, byte, float)>();
+				for (int i = 0; i < numericCount; i++)
+				{
+					if (!AiSettingsSystem.TryResolveType(
+							numeric[i].Mod, numeric[i].Name,
+							out int liveType))
+						continue;
+					entries.Add((liveType,
+							(byte)numeric[i].Field,
+							numeric[i].Value));
+				}
+				if (entries.Count > 0)
+				{
+					packet.Write((short)entries.Count);
+					for (int i = 0; i < entries.Count; i++)
+					{
+						packet.Write(entries[i].Item1);
+						packet.Write(entries[i].Item2);
+						packet.Write(entries[i].Item3);
+					}
+				}
+			}
 			packet.Send(toWho);
 		}
 
@@ -623,6 +872,39 @@ namespace MoonlitNeighbors.Common.Systems
 				ApplyDelta(reader.ReadInt32(), (AiRuleKind)reader.ReadByte(),
 					(AiScope)reader.ReadByte(), reader.ReadByte());
 			}
+			// Numeric world section (#115): absent in legacy
+			// snapshots (no bytes left) and in any snapshot
+			// with zero world numeric rules. A present but
+			// malformed or oversized section is rejected
+			// whole: no partial rule lands. Valid entries
+			// compile once, after the last one is read.
+			if (reader.BaseStream.Length -
+				reader.BaseStream.Position < NumericSectionHeaderBytes)
+				return;
+			int numericCount = reader.ReadInt16();
+			if (numericCount <= 0 ||
+				numericCount > AiNumeric.MaxSnapshotRules)
+				return;
+			const int entryBytes = 4 + 1 + 4;
+			if (reader.BaseStream.Length -
+				reader.BaseStream.Position <
+				numericCount * entryBytes)
+				return;
+			var entries = new NumericChange[numericCount];
+			for (int i = 0; i < numericCount; i++)
+			{
+				int type = reader.ReadInt32();
+				var field = (NumericField)reader.ReadByte();
+				float value = reader.ReadSingle();
+				entries[i] = new NumericChange
+				{
+					Type = type,
+					Field = field,
+					Scope = AiScope.World,
+					Value = value
+				};
+			}
+			AiNumeric.ApplySnapshotValidated(entries);
 		}
 	}
 }

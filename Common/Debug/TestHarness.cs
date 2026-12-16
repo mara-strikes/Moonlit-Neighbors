@@ -688,6 +688,271 @@ namespace MoonlitNeighbors.Common.Debug
 				AiSettingsSystem.RefreshServer();
 			}
 			Log($"SPARSENUMERICFIXTURE DONE pass={pass} fail={fail}");
+			RunNumericSnapshotFixture();
+		}
+
+		// #115 fixtures: atomic sparse numeric batches with
+		// persistence and replication. Drives the validated
+		// core on this dedicated server (public paths must
+		// deny), checks that a single-scope valid batch
+		// publishes once (exactly one revision bump), that stale,
+		// unauthorized, unknown-field, NaN, duplicate-key
+		// and oversized batches leave every value and the
+		// revision untouched, that clear and batch undo
+		// restore exact prior values, that a world save /
+		// load round-trip plus a snapshot-section rebuild
+		// puts a late joiner/clone at the same effective
+		// values, that an exception affects just one type,
+		// and that the off path (rules disabled) resolves
+		// exactly to built-ins. Layers and config are
+		// restored afterwards.
+		private static void RunNumericSnapshotFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"NUMERICFIXTURE PASS {name}"); }
+				else { fail++; Log($"NUMERICFIXTURE FAIL {name}"); }
+			}
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool oldEnabled = config != null && config.NumericRulesEnabled;
+			bool oldCalm = config != null && config.Level == MoonlitNeighborsLevel.Calm;
+			bool eq(float a, float b) => Math.Abs(a - b) < 0.0001f;
+			NumericChange Change(int type, NumericField field, float? value,
+				AiScope scope = AiScope.World) => new NumericChange
+				{ Type = type, Field = field, Scope = scope, Value = value };
+			try
+			{
+				int slime = Terraria.ID.NPCID.GreenSlime;
+				int bat = Terraria.ID.NPCID.CaveBat;
+				AiNumeric.ClearSession();
+				AiNumeric.ClearAllUndo();
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				AiNumeric.CompileServerLayer(200, null, null, null,
+					new[] { 1.5f, -1f, -1f });
+				if (config != null)
+				{
+					config.NumericRulesEnabled = true;
+					if (config.Level == MoonlitNeighborsLevel.Calm)
+						config.Level = MoonlitNeighborsLevel.Stirring;
+				}
+
+				// Baseline for the exception check: the bat sees
+				// the server All hunger default, not the slime's
+				// world exception-to-be.
+				Check("baseline-server-all",
+					eq(AiNumeric.Resolve(bat, NumericField.HungerRate).Value, 1.5f) &&
+					AiNumeric.Resolve(bat, NumericField.HungerRate).SourceKind == PolicySourceKind.All);
+
+				// One valid batch: set hunger and prey weight on
+				// the slime, publish exactly once (one revision).
+				int before = AiPolicy.Revision;
+				var valid = new[]
+				{
+					Change(slime, NumericField.HungerRate, 2f),
+					Change(slime, NumericField.PreyPreferenceWeight, 0.4f)
+				};
+				Check("valid-batch-applies",
+					AiNumeric.TryApplyBatchValidated(valid, before, 7) == MutationResult.Applied &&
+					AiPolicy.Revision == before + 1);
+				Check("valid-batch-values",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f) &&
+					eq(AiNumeric.Resolve(slime, NumericField.PreyPreferenceWeight).Value, 0.4f));
+				Check("exception-one-type-only",
+					eq(AiNumeric.Resolve(bat, NumericField.HungerRate).Value, 1.5f) &&
+					eq(AiNumeric.Resolve(bat, NumericField.PreyPreferenceWeight).Value,
+						AiNumeric.BuiltInDefault(NumericField.PreyPreferenceWeight)));
+
+				// Second batch stages a clear of hunger plus a
+				// session home radius; clear inherits (here, to
+				// the server All) rather than zeroing.
+				before = AiPolicy.Revision;
+				var clearBatch = new[]
+				{
+					Change(slime, NumericField.HungerRate, null),
+					Change(slime, NumericField.HomeRadiusTiles, 99f, AiScope.Session)
+				};
+				Check("clear-batch-applies",
+					AiNumeric.TryApplyBatchValidated(clearBatch, before, 8) == MutationResult.Applied &&
+					AiPolicy.Revision == before + 2);
+				Check("clear-inherits-not-zero",
+					!AiNumeric.GetStored(slime, NumericField.HungerRate, AiScope.World).HasValue &&
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 1.5f));
+
+				// Undo reverts the whole batch atomically.
+				Check("batch-undo-restores",
+					AiNumeric.UndoBatchValidated(8) == MutationResult.Applied &&
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f) &&
+					eq(AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Value,
+						AiNumeric.BuiltInDefault(NumericField.HomeRadiusTiles)));
+
+				// Rejection battery: every rejected batch must
+				// leave every field and the revision intact.
+				bool Intact() => eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f) &&
+					eq(AiNumeric.Resolve(slime, NumericField.PreyPreferenceWeight).Value, 0.4f) &&
+					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit &&
+					eq(AiNumeric.Resolve(slime, NumericField.HomeRadiusTiles).Value,
+						AiNumeric.BuiltInDefault(NumericField.HomeRadiusTiles));
+				before = AiPolicy.Revision;
+
+				Check("stale-rejected-intact",
+					AiNumeric.TryApplyBatchValidated(valid, before - 1, 9) == MutationResult.StaleRevision &&
+					AiPolicy.Revision == before && Intact());
+				Check("unauthorized-denied-intact",
+					AiNumeric.TryApplyBatch(valid, before, 3) == MutationResult.Denied &&
+					AiPolicy.Revision == before && Intact());
+				var unknownField = new[]
+				{
+					Change(slime, NumericField.HungerRate, 7f),
+					Change(slime, (NumericField)99, 1f)
+				};
+				Check("unknown-field-intact",
+					AiNumeric.TryApplyBatchValidated(unknownField, before, 9) == MutationResult.Invalid &&
+					AiPolicy.Revision == before && Intact());
+				var nanBatch = new[]
+				{
+					Change(slime, NumericField.HomeRadiusTiles, float.NaN)
+				};
+				Check("nan-batch-intact",
+					AiNumeric.TryApplyBatchValidated(nanBatch, before, 9) == MutationResult.Invalid &&
+					AiPolicy.Revision == before && Intact());
+				var duplicateKey = new[]
+				{
+					Change(slime, NumericField.HungerRate, 7f),
+					Change(slime, NumericField.HungerRate, 8f)
+				};
+				Check("duplicate-key-intact",
+					AiNumeric.TryApplyBatchValidated(duplicateKey, before, 9) == MutationResult.Invalid &&
+					AiPolicy.Revision == before && Intact());
+				var oversized = new NumericChange[AiNumeric.MaxBatchChanges + 1];
+				for (int i = 0; i < oversized.Length; i++)
+					oversized[i] = Change(slime,
+						(NumericField)(i % AiNumeric.FieldCount), 1f);
+				Check("oversized-intact",
+					AiNumeric.TryApplyBatchValidated(oversized, before, 9) == MutationResult.Invalid &&
+					AiPolicy.Revision == before && Intact());
+				Check("empty-batch-intact",
+					AiNumeric.TryApplyBatchValidated(new NumericChange[0], before, 9) == MutationResult.Invalid &&
+					AiPolicy.Revision == before && Intact());
+				// A cross-kind batch member (enum setting) is
+				// not a numeric field and rejects whole.
+				var crossKind = new[]
+				{
+					Change(slime, NumericField.HungerRate, 7f),
+					Change(slime, (NumericField)3, 1f)
+				};
+				Check("cross-kind-field-intact",
+					AiNumeric.TryApplyBatchValidated(crossKind, before, 9) == MutationResult.Invalid &&
+					AiPolicy.Revision == before && Intact());
+				// Stale undo leaves state untouched.
+				Check("stale-undo-intact",
+					AiNumeric.UndoBatchValidated(7) == MutationResult.StaleRevision &&
+					AiPolicy.Revision == before && Intact());
+
+				// Persistence: world values survive a save/load
+				// round-trip; session values do not (by design).
+				var tag = new Terraria.ModLoader.IO.TagCompound();
+				AiNumeric.AppendWorldData(tag);
+				int storedBefore = AiNumeric.WorldStoredCount;
+				AiNumeric.ClearWorldData();
+				AiNumeric.LoadWorldData(tag);
+				AiNumeric.CompileWorld();
+				Check("persist-roundtrip",
+					AiNumeric.WorldStoredCount == storedBefore &&
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f) &&
+					eq(AiNumeric.Resolve(slime, NumericField.PreyPreferenceWeight).Value, 0.4f));
+
+				// Late joiner / second client: rebuild the
+				// world rules from the snapshot section alone
+				// (stored identity -> live type) and agree on
+				// effective values. The clone's world layer is
+				// cleared first, as on world entry.
+				var section = new StoredNumericRule[AiNumeric.MaxSnapshotRules];
+				int sectionCount = AiNumeric.SnapshotWorldRules(section);
+				AiNumeric.ClearWorldData();
+				var rebuild = new NumericChange[sectionCount];
+				for (int i = 0; i < sectionCount; i++)
+				{
+					int liveType = AiSettingsSystem.ResolveType(
+						section[i].Mod, section[i].Name);
+					rebuild[i] = new NumericChange
+					{
+						Type = liveType,
+						Field = (NumericField)section[i].Field,
+						Scope = AiScope.World,
+						Value = section[i].Value
+					};
+				}
+				AiNumeric.ApplySnapshotValidated(rebuild);
+				Check("late-joiner-agrees",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f) &&
+					eq(AiNumeric.Resolve(slime, NumericField.PreyPreferenceWeight).Value, 0.4f) &&
+					eq(AiNumeric.Resolve(bat, NumericField.HungerRate).Value, 1.5f));
+
+				// Ledger-style agreement: both clients resolve
+				// identically after set, clear, undo and reconnect
+				// (rebuild) above; a malformed snapshot entry
+				// (NaN) is dropped, never adopted.
+				int revBeforeBadSnap = AiPolicy.Revision;
+				AiNumeric.ApplySnapshotValidated(new[]
+				{
+					new NumericChange
+					{
+						Type = slime, Field = NumericField.HungerRate,
+						Scope = AiScope.World, Value = float.NaN
+					}
+				});
+				Check("snapshot-nan-dropped",
+					AiPolicy.Revision == revBeforeBadSnap &&
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f));
+				AiNumeric.ApplySnapshotValidated(new[]
+				{
+					new NumericChange
+					{
+						Type = -99999, Field = NumericField.HungerRate,
+						Scope = AiScope.World, Value = 9f
+					}
+				});
+				Check("snapshot-unknown-type-dropped",
+					AiPolicy.Revision == revBeforeBadSnap &&
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value, 2f) &&
+					AiNumeric.WorldStoredCount == storedBefore);
+
+				// World exit clears owned state, including undo.
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				Check("world-exit-clears",
+					AiNumeric.WorldStoredCount == 0 &&
+					AiNumeric.UndoBatchValidated(7) == MutationResult.Invalid);
+
+				// Off path: disabled rules resolve to built-ins
+				// and a stored world value changes nothing.
+				AiNumeric.TrySetWorld(slime, NumericField.HungerRate, 5f);
+				if (config != null) config.NumericRulesEnabled = false;
+				Check("off-path-builtin",
+					eq(AiNumeric.Resolve(slime, NumericField.HungerRate).Value,
+						AiNumeric.BuiltInDefault(NumericField.HungerRate)));
+				if (config != null) config.NumericRulesEnabled = true;
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"NUMERICFIXTURE EXCEPTION: {e}");
+			}
+			finally
+			{
+				AiNumeric.ClearSession();
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				AiNumeric.CompileServerLayer(0, null, null, null, null);
+				if (config != null)
+				{
+					config.NumericRulesEnabled = oldEnabled;
+					config.Level = oldCalm
+						? MoonlitNeighborsLevel.Calm
+						: MoonlitNeighborsLevel.Stirring;
+				}
+				AiSettingsSystem.RefreshServer();
+			}
+			Log($"NUMERICFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
