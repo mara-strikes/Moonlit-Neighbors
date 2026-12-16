@@ -50,9 +50,9 @@ namespace MoonlitNeighbors.Common.NPCs
 
 	// Rare ambient presence. Not a raid, not a scout with a job:
 	// one enemy that stops at the edge of your light, watches, and
-	// leaves. Capped at 2 world-wide, 1 per player, long cooldowns,
-	// night-weighted. If it happened constantly it would stop being
-	// vanilla+ and start being a gimmick, so it mostly doesn't.
+	// leaves. Era-capped (1 pre-hardmode, 2 from hardmode, paired
+	// only post-Plantera), long cooldowns, night-weighted; constant
+	// presence would be a gimmick, so it mostly doesn't happen.
 	public class SauceGlobalNPC : GlobalNPC
 	{
 		public override bool InstancePerEntity => true;
@@ -186,8 +186,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			if (now >= phaseUntilTick)
 			{
-				// Watch/orbit/feint all end the same way: it leaves.
-				// No reward, no punishment, just "it was there."
+				// Watch/orbit/feint all end in Withdraw; completing it
+				// alive credits ReportEscape (attention + arc favour).
 				if (phase != SaucePhase.Withdraw)
 				{
 					phase = SaucePhase.Withdraw;
