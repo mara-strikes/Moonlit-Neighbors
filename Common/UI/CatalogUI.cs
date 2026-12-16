@@ -162,6 +162,8 @@ namespace MoonlitNeighbors.Common.UI
 		private readonly RowElement[] rows = new RowElement[VisibleRows];
 		private readonly UITextPanel<string>[] settingButtons =
 			new UITextPanel<string>[5];
+		private UITextPanel<string> dryEdgeButton;
+		private bool dryEdgeInPanel;
 		private UITextPanel<string> scopeButton;
 		private UITextPanel<string> applyButton;
 		private UITextPanel<string> undoButton;
@@ -179,6 +181,7 @@ namespace MoonlitNeighbors.Common.UI
 		private bool hasSelection;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
+		private int pendingDryEdge;
 		private int lastRevision = -1;
 		private string lastQuery;
 		private readonly List<int> results = new List<int>();
@@ -273,6 +276,7 @@ namespace MoonlitNeighbors.Common.UI
 			resetButton = MakeButton(78f, "Reset", (evt, el) =>
 			{
 				pendingSetting = 0;
+				pendingDryEdge = 0;
 				ApplyPending();
 			});
 			copyButton = MakeButton(144f, "Copy", (evt, el) =>
@@ -288,6 +292,23 @@ namespace MoonlitNeighbors.Common.UI
 				b.Top.Set(452f, 0f);
 			scopeButton.Top.Set(452f, 0f);
 			applyButton.Top.Set(452f, 0f);
+
+			// Dry-edge toggle (#146): hostiles only, cycles
+			// Inherit -> Off -> Hesitate -> Inherit. Applied
+			// with the button beside it, through the same
+			// validated mutation path as every other rule.
+			// UIElement has no IsVisible in this tModLoader API,
+			// so visibility is Append/RemoveChild on the panel.
+			dryEdgeButton = MakeButton(276f, "Water: Inherit", (evt, el) =>
+			{
+				if (!hasSelection)
+					return;
+				pendingDryEdge = (pendingDryEdge + 1) % 3;
+				RefreshDetail();
+			});
+			dryEdgeButton.Top.Set(452f, 0f);
+			panel.RemoveChild(dryEdgeButton); // starts hidden
+			dryEdgeInPanel = false;
 
 			status = new UIText("", 0.8f);
 			status.Left.Set(12f, 0f);
@@ -416,7 +437,15 @@ namespace MoonlitNeighbors.Common.UI
 			selectedType = e.Type;
 			hasSelection = true;
 			pendingSetting = (int)WinningForCategory(e);
+			pendingDryEdge = (int)WinningDryEdge(e.Type);
 			RefreshDetail();
+		}
+
+		private static DryEdgeSetting WinningDryEdge(int type)
+		{
+			// Effective value for display: the winning per-type
+			// rule when one exists, else the All-level chain.
+			return DryEdgePolicy.EffectiveFor(type);
 		}
 
 		private int WinningForCategory(CatalogEntry e)
@@ -451,6 +480,25 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			if (!found)
 				return;
+			if (dryEdgeButton != null)
+			{
+				bool hostile = (e.Category & CreatureCategory.Hostile) != 0;
+				if (hostile)
+				{
+					dryEdgeButton.SetText("Water: " +
+						((DryEdgeSetting)pendingDryEdge));
+					if (!dryEdgeInPanel)
+					{
+						panel.Append(dryEdgeButton);
+						dryEdgeInPanel = true;
+					}
+				}
+				else if (dryEdgeInPanel)
+				{
+					panel.RemoveChild(dryEdgeButton);
+					dryEdgeInPanel = false;
+				}
+			}
 			string source = AiPolicy.TypeSetToVanilla(e.Type)
 				? " Set to Vanilla: it will not be recruited for raids or probes."
 				: "";
@@ -492,10 +540,32 @@ namespace MoonlitNeighbors.Common.UI
 				Setting = pendingSetting,
 				ExpectedRevision = AiPolicy.Revision
 			};
+			// Dry-edge (#146) applies atomically with the main
+			// rule for hostiles: one revision check, one undo.
+			bool withDryEdge = kind == AiRuleKind.Hostile;
+			var dryEdgeRequest = new AiChangeRequest
+			{
+				Type = selectedType,
+				Kind = AiRuleKind.DryEdge,
+				Scope = scope,
+				Setting = pendingDryEdge,
+				ExpectedRevision = AiPolicy.Revision
+			};
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
-				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
+				MutationResult result;
+				if (withDryEdge)
+					result = AiMutation.ApplyBatch(
+						new[] { request, dryEdgeRequest }, Main.myPlayer);
+				else
+					result = AiMutation.Apply(request, Main.myPlayer);
 				SetStatus("Apply: " + result);
+			}
+			else if (withDryEdge && Main.netMode == NetmodeID.MultiplayerClient)
+			{
+				AiMutationSystem.SendApplyBatch(
+					new[] { request, dryEdgeRequest });
+				SetStatus("Apply sent to the host.");
 			}
 			else
 			{
@@ -531,16 +601,11 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			else
 			{
-				// Batch packets are a second protocol; remote
-				// paste sends the single-type batch as one Apply
-				// per kind only when it is a single change.
-				if (batch.Length == 1)
-				{
-					AiMutationSystem.SendApply(batch[0]);
-					SetStatus("Paste sent to the host.");
-				}
-				else
-					SetStatus("Multi-field paste is host/single-player only for now.");
+				// Remote paste travels as one batch packet, so
+				// a hostile paste (hostile + dry-edge rows)
+				// lands whole or not at all, like single-player.
+				AiMutationSystem.SendApplyBatch(batch);
+				SetStatus("Paste sent to the host.");
 			}
 			lastRevision = -1;
 		}

@@ -43,6 +43,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
+		private static bool DryEdgeMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_DRYEDGE") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -1882,8 +1884,187 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// #146 rig fixture: pure DryEdgeLogic / DryEdgePolicy
+		// replays of every required edge case, no live NPCs,
+		// no tiles touched, so the run proves decisions only.
+		// In-game feel (does the damp read as hesitation on a
+		// real walker?) stays with #66 and is NOT covered here.
+		private static void RunDryEdgeFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"DRYEDGEFIXTURE PASS {name}"); }
+				else { fail++; Log($"DRYEDGEFIXTURE FAIL {name}"); }
+			}
+			EnemyTraits Ground() => new EnemyTraits
+			{
+				Movement = MovementFamily.Ground,
+				Attack = AttackStyle.Contact,
+				Handling = Handling.Steerable,
+				Humanoid = true, LifeMax = 200, Damage = 20
+			};
+			bool Decide(EnemyTraits t, DryEdgeKind edge,
+				bool immersed = false, bool knockback = false,
+				bool calm = false, bool released = false,
+				bool enabled = true) =>
+				DryEdgeLogic.ShouldHesitate(t, enabled, released,
+					calm, immersed, knockback, edge);
+			try
+			{
+				// Edge classification: dry, shallow, deep-looking
+				// skim, thin deep skim, true deep, honey, lava.
+				Check("classify-dry", DryEdgeLogic.Classify(
+					LiquidID.Water, 0, 0) == DryEdgeKind.Dry);
+				Check("classify-shallow-1tile",
+					DryEdgeLogic.Classify(LiquidID.Water, 255, 1) ==
+					DryEdgeKind.Shallow);
+				Check("classify-shallow-thin",
+					DryEdgeLogic.Classify(LiquidID.Water, 64, 3) ==
+					DryEdgeKind.Shallow);
+				Check("classify-deep", DryEdgeLogic.Classify(
+					LiquidID.Water, 255, 2) == DryEdgeKind.Deep);
+				Check("classify-honey", DryEdgeLogic.Classify(
+					LiquidID.Honey, 255, 3) == DryEdgeKind.Honey);
+				Check("classify-lava", DryEdgeLogic.Classify(
+					LiquidID.Lava, 255, 3) == DryEdgeKind.Lava);
+
+				// Core replay: dry ground never hesitates,
+				// shallow never, deep does, honey/lava never
+				// (they keep their existing water entries).
+				Check("dry-no-hesitate",
+					!Decide(Ground(), DryEdgeKind.Dry));
+				Check("shallow-no-hesitate",
+					!Decide(Ground(), DryEdgeKind.Shallow));
+				Check("deep-hesitates",
+					Decide(Ground(), DryEdgeKind.Deep));
+				Check("honey-no-hesitate",
+					!Decide(Ground(), DryEdgeKind.Honey));
+				Check("lava-no-hesitate",
+					!Decide(Ground(), DryEdgeKind.Lava));
+
+				// Already submerged yields immediately.
+				Check("submerged-yields",
+					!Decide(Ground(), DryEdgeKind.Deep,
+						immersed: true));
+				// Forced knockback yields immediately.
+				Check("knockback-yields",
+					!Decide(Ground(), DryEdgeKind.Deep,
+						knockback: true));
+				Check("knockback-recent-hit",
+					DryEdgeLogic.RecentKnockback(5, 0f));
+				Check("knockback-fast",
+					DryEdgeLogic.RecentKnockback(999, 9f));
+				Check("knockback-calm-walk",
+					!DryEdgeLogic.RecentKnockback(999, 2f));
+
+				// Bypass families: aquatic, flying, burrow,
+				// unknown, boss, friendly, segment, event.
+				var swim = Ground(); swim.Movement = MovementFamily.Swim;
+				Check("swim-bypass", !Decide(swim, DryEdgeKind.Deep));
+				var fly = Ground(); fly.Movement = MovementFamily.Fly;
+				Check("fly-bypass", !Decide(fly, DryEdgeKind.Deep));
+				var burrow = Ground(); burrow.Movement = MovementFamily.Burrow;
+				Check("burrow-bypass", !Decide(burrow, DryEdgeKind.Deep));
+				var unknown = Ground(); unknown.Movement = MovementFamily.Unknown;
+				Check("unknown-bypass", !Decide(unknown, DryEdgeKind.Deep));
+				var boss = Ground(); boss.IsBoss = true;
+				boss.Handling = Handling.Exempt;
+				Check("boss-bypass", !Decide(boss, DryEdgeKind.Deep));
+				var friendly = Ground(); friendly.IsFriendly = true;
+				Check("friendly-bypass",
+					!Decide(friendly, DryEdgeKind.Deep));
+				var segment = Ground(); segment.IsSegment = true;
+				Check("segment-bypass",
+					!Decide(segment, DryEdgeKind.Deep));
+				var evt = Ground(); evt.IsEventEnemy = true;
+				Check("event-bypass", !Decide(evt, DryEdgeKind.Deep));
+
+				// Calm, Vanilla release and the global switch
+				// all win over an otherwise perfect edge.
+				Check("calm-yields", !Decide(Ground(),
+					DryEdgeKind.Deep, calm: true));
+				Check("vanilla-release-yields", !Decide(Ground(),
+					DryEdgeKind.Deep, released: true));
+				Check("disabled-yields", !Decide(Ground(),
+					DryEdgeKind.Deep, enabled: false));
+
+				// Bounded lifecycle: active inside the window,
+				// released exactly at expiry, duration clamped
+				// from below and (hand-edited config) above.
+				int expiry = DryEdgeLogic.ExpiryTick(100, 60);
+				Check("bounded-active",
+					DryEdgeLogic.IsHesitating(100, expiry) &&
+					DryEdgeLogic.IsHesitating(159, expiry));
+				Check("bounded-release",
+					!DryEdgeLogic.IsHesitating(160, expiry));
+				Check("duration-clamp-low",
+					DryEdgeLogic.ClampDuration(1) ==
+					DryEdgeLogic.MinHesitationTicks);
+				Check("duration-clamp-high",
+					DryEdgeLogic.ClampDuration(100000) ==
+					DryEdgeLogic.MaxHesitationTicks);
+
+				// Policy resolution: default off, per-type
+				// Hesitate opts one type in while the global
+				// switch is off, per-type Off opts one type out
+				// while it is on, and an exception touches
+				// just that one type (tier/faction check).
+				int zombie = NPCID.Zombie;
+				int skeleton = NPCID.Skeleton;
+				Check("default-off",
+					!DryEdgePolicy.IsEnabled(DryEdgeSetting.Inherit, false));
+				Check("default-off-explicit-inherit",
+					DryEdgePolicy.EffectiveFor(zombie) ==
+					DryEdgeSetting.Inherit);
+				AiSettingsSystem.SetSessionDryEdgeTypeRule(zombie,
+					DryEdgeSetting.Hesitate);
+				Check("per-type-opt-in",
+					DryEdgePolicy.IsEnabledFor(zombie) &&
+					!DryEdgePolicy.IsEnabledFor(skeleton));
+				Check("exception-single-type",
+					DryEdgePolicy.EffectiveFor(zombie) ==
+					DryEdgeSetting.Hesitate &&
+					DryEdgePolicy.EffectiveFor(skeleton) ==
+					DryEdgeSetting.Inherit);
+				AiSettingsSystem.SetSessionDryEdgeTypeRule(zombie,
+					DryEdgeSetting.Off);
+				Check("per-type-opt-out",
+					!DryEdgePolicy.IsEnabled(
+						DryEdgePolicy.EffectiveFor(zombie), true));
+				AiSettingsSystem.ClearSession();
+				Check("session-clears",
+					DryEdgePolicy.EffectiveFor(zombie) ==
+					DryEdgeSetting.Inherit);
+
+				// Off-path comparison: with nothing enabled the
+				// decision is false for every edge and family
+				// above (the cases already ran enabled=true;
+				// this is the same matrix switched off).
+				Check("off-path-all-edges", !Decide(Ground(),
+					DryEdgeKind.Deep, enabled: false) &&
+					!Decide(Ground(), DryEdgeKind.Shallow,
+						enabled: false) &&
+					!Decide(Ground(), DryEdgeKind.Dry,
+						enabled: false));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("DRYEDGEFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				AiSettingsSystem.ClearSession();
+				DryEdgePolicy.ClearSession();
+				AiPolicy.BumpRevision();
+			}
+			Log($"DRYEDGEFIXTURE DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (DryEdgeMode) { RunDryEdgeFixture(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }

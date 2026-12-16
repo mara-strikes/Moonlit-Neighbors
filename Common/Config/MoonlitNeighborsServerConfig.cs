@@ -14,12 +14,17 @@ namespace MoonlitNeighbors.Common.Config
 	// One sparse per-type AI rule for the native settings path
 	// (#74). Resetting the setting to Inherit removes the type
 	// from the effective policy without deleting the row.
+	// DryEdge (#146) rides the same row: Inherit follows the
+	// global switch, Hesitate opts this type in, Off opts out.
 	public class AiTypeRule
 	{
 		public NPCDefinition Npc = new NPCDefinition();
 
 		[DefaultValue(HostileSetting.Inherit)]
 		public HostileSetting Setting;
+
+		[DefaultValue(DryEdgeSetting.Inherit)]
+		public DryEdgeSetting DryEdge;
 	}
 
 	// World rules. The host sets these; clients inherit them.
@@ -116,6 +121,20 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(false)]
 		public bool TowerDefenceEnabled;
 
+		// Default OFF (#146): grounded creatures hesitate a
+		// bounded moment before ordinary pursuit steps from
+		// dry ground into deep water. Per-type rules in the
+		// creature editor can opt a type in even while this
+		// global switch is off. Off means identical to before.
+		[DefaultValue(false)]
+		public bool DryEdgeEnabled;
+
+		[Range(10, 180)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(60)]
+		public int DryEdgeHesitationTicks;
+
 		// Default on.
 		[DefaultValue(true)]
 		public bool AffinitiesEnabled;
@@ -170,6 +189,9 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(CritterSetting.Inherit)]
 		public CritterSetting CritterAll;
 
+		[DefaultValue(DryEdgeSetting.Inherit)]
+		public DryEdgeSetting DryEdgeAll;
+
 		public List<AiTypeRule> TypeRules = new List<AiTypeRule>();
 
 		// UI entry for presets: picking one applies its bundle.
@@ -191,6 +213,12 @@ namespace MoonlitNeighbors.Common.Config
 				TownAll = TownSetting.Inherit;
 			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))
 				CritterAll = CritterSetting.Inherit;
+			// Bounded hesitation (#146): clamp, never trust a
+			// hand-edited value to pause a creature forever.
+			DryEdgeHesitationTicks = DryEdgeLogic.ClampDuration(
+				DryEdgeHesitationTicks);
+			if (!Enum.IsDefined(typeof(DryEdgeSetting), DryEdgeAll))
+				DryEdgeAll = DryEdgeSetting.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset

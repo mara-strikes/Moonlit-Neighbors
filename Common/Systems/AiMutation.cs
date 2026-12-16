@@ -13,7 +13,8 @@ namespace MoonlitNeighbors.Common.Systems
 	{
 		Hostile,
 		Town,
-		Critter
+		Critter,
+		DryEdge
 	}
 
 	public enum AiScope
@@ -216,6 +217,8 @@ namespace MoonlitNeighbors.Common.Systems
 					Enum.IsDefined(typeof(TownSetting), setting),
 				AiRuleKind.Critter =>
 					Enum.IsDefined(typeof(CritterSetting), setting),
+				AiRuleKind.DryEdge =>
+					Enum.IsDefined(typeof(DryEdgeSetting), setting),
 				_ => false
 			};
 
@@ -232,6 +235,9 @@ namespace MoonlitNeighbors.Common.Systems
 						scope == AiScope.World ? 1 : 2, type);
 				case AiRuleKind.Critter:
 					return (int)FriendlyPolicy.CritterTypeRule(
+						scope == AiScope.World ? 1 : 2, type);
+				case AiRuleKind.DryEdge:
+					return (int)DryEdgePolicy.TypeRule(
 						scope == AiScope.World ? 1 : 2, type);
 				default:
 					return 0;
@@ -264,6 +270,13 @@ namespace MoonlitNeighbors.Common.Systems
 					AiSettingsSystem.SetSessionCritterTypeRule(type,
 						(CritterSetting)setting);
 					return true;
+				case AiRuleKind.DryEdge:
+					if (scope == AiScope.World)
+						return AiSettingsSystem.SetWorldDryEdgeTypeRule(type,
+							(DryEdgeSetting)setting);
+					AiSettingsSystem.SetSessionDryEdgeTypeRule(type,
+						(DryEdgeSetting)setting);
+					return true;
 				default:
 					return false;
 			}
@@ -286,9 +299,13 @@ namespace MoonlitNeighbors.Common.Systems
 		private const byte OpUndo = 2;
 		private const byte OpReset = 3;
 		private const byte OpSnapshotRequest = 4;
+		// Atomic multi-field apply (#146): count, then that many
+		// Apply-shaped rows. One validated batch, one undo.
+		private const byte OpApplyBatch = 5;
 		private const byte OpAck = 10;
 		private const byte OpDelta = 11;
 		private const byte OpSnapshot = 12;
+		private const byte OpBatchAck = 13;
 
 		private const int MaxSnapshotRules = AiSettingsSystem.MaxTypeRules * 3;
 
@@ -324,6 +341,36 @@ namespace MoonlitNeighbors.Common.Systems
 			packet.Write((byte)request.Scope);
 			packet.Write((byte)request.Setting);
 			packet.Write(request.ExpectedRevision);
+			packet.Send();
+		}
+
+		// Batch entry for remote clients (#146): the editor
+		// applies hostile + dry-edge as one atomic unit, so
+		// it travels as one packet and validates as one batch.
+		public static void SendApplyBatch(AiChangeRequest[] requests)
+		{
+			if (Main.netMode == NetmodeID.SinglePlayer)
+			{
+				AiMutation.ApplyBatch(requests, Main.myPlayer);
+				return;
+			}
+			if (Main.netMode != NetmodeID.MultiplayerClient ||
+				requests == null || requests.Length == 0 ||
+				requests.Length > 64)
+				return;
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(OpApplyBatch);
+			packet.Write((byte)requests.Length);
+			foreach (AiChangeRequest request in requests)
+			{
+				packet.Write(request.Type);
+				packet.Write((byte)request.Kind);
+				packet.Write((byte)request.Scope);
+				packet.Write((byte)request.Setting);
+				packet.Write(request.ExpectedRevision);
+			}
 			packet.Send();
 		}
 
@@ -394,6 +441,44 @@ namespace MoonlitNeighbors.Common.Systems
 						return;
 					SendSnapshot(whoAmI);
 					break;
+				case OpApplyBatch:
+					if (Main.netMode == NetmodeID.MultiplayerClient)
+						return;
+					if (reader.BaseStream.Length - reader.BaseStream.Position < 1)
+						return;
+					int batchCount = reader.ReadByte();
+					// 4 type + 1 kind + 1 scope + 1 setting + 4 revision.
+					if (batchCount == 0 || batchCount > 64 ||
+						reader.BaseStream.Length -
+							reader.BaseStream.Position < batchCount * 11)
+						return;
+					var batch = new AiChangeRequest[batchCount];
+					for (int i = 0; i < batchCount; i++)
+					{
+						batch[i] = new AiChangeRequest
+						{
+							Type = reader.ReadInt32(),
+							Kind = (AiRuleKind)reader.ReadByte(),
+							Scope = (AiScope)reader.ReadByte(),
+							Setting = reader.ReadByte(),
+							ExpectedRevision = reader.ReadInt32()
+						};
+					}
+					MutationResult batchResult =
+						AiMutation.ApplyBatch(batch, whoAmI);
+					SendBatchAck(whoAmI, batchResult);
+					if (batchResult == MutationResult.Applied)
+						foreach (AiChangeRequest applied in batch)
+							BroadcastDelta(applied);
+					break;
+				case OpBatchAck:
+					// Same feedback shape as OpAck: result + revision.
+					if (reader.BaseStream.Length - reader.BaseStream.Position >= 5)
+					{
+						_ = reader.ReadByte();
+						_ = reader.ReadInt32();
+					}
+					break;
 				case OpAck:
 					// Editor feedback lands in the UI slice (#78):
 					// the revision is the part other systems need.
@@ -417,6 +502,19 @@ namespace MoonlitNeighbors.Common.Systems
 					ReadSnapshot(reader);
 					break;
 			}
+		}
+
+		private static void SendBatchAck(int toWho, MutationResult result)
+		{
+			if (Main.netMode == NetmodeID.SinglePlayer)
+				return;
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(OpBatchAck);
+			packet.Write((byte)result);
+			packet.Write(AiPolicy.Revision);
+			packet.Send(toWho);
 		}
 
 		private static void SendAck(int toWho, MutationResult result)
@@ -481,6 +579,14 @@ namespace MoonlitNeighbors.Common.Systems
 					else
 						AiSettingsSystem.SetSessionCritterTypeRule(type, (CritterSetting)setting);
 					break;
+				case AiRuleKind.DryEdge:
+					if (!Enum.IsDefined(typeof(DryEdgeSetting), setting))
+						return;
+					if (scope == AiScope.World)
+						AiSettingsSystem.SetWorldDryEdgeTypeRule(type, (DryEdgeSetting)setting);
+					else
+						AiSettingsSystem.SetSessionDryEdgeTypeRule(type, (DryEdgeSetting)setting);
+					break;
 			}
 		}
 
@@ -525,6 +631,9 @@ namespace MoonlitNeighbors.Common.Systems
 				int critter = AiMutation.CurrentSetting(t, AiRuleKind.Critter, scope);
 				if (critter != 0)
 					quads.Add((t, (byte)AiRuleKind.Critter, (byte)scope, (byte)critter));
+				int dryEdge = AiMutation.CurrentSetting(t, AiRuleKind.DryEdge, scope);
+				if (dryEdge != 0)
+					quads.Add((t, (byte)AiRuleKind.DryEdge, (byte)scope, (byte)dryEdge));
 			}
 		}
 

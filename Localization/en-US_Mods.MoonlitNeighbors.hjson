@@ -137,6 +137,14 @@ Mods: {
 					Label: Tower defence
 					Tooltip: Active defence play. Lit campfires and lanterns slow raiders, doors barricade during raids and reopen after. Off keeps defence ambient: walls and traps still count, nothing changes your doors. Optional experimental, OFF by default; the Hold the Town preset turns it on.
 				}
+				DryEdgeEnabled: {
+					Label: Dry-edge hesitation
+					Tooltip: Grounded enemies pause a moment before ordinary pursuit would take them from dry ground into deep water. Shallow water, knockback, fliers, swimmers and enemies already wet are unaffected. OFF by default, so off means exactly as before. Optional experimental.
+				}
+				DryEdgeHesitationTicks: {
+					Label: Hesitation length
+					Tooltip: How long the pause can last, in ticks at 60 ticks per second. 60 is one second. Only matters while Dry-edge hesitation is on for that creature.
+				}
 				AffinitiesEnabled: {
 					Label: Affinities
 					Tooltip: Enemies have tastes. Hallow things love light, dungeon things hate it, ocean things want water, underworld things shrug at lava. They drift toward what they like and out of what they hate. Dumb enemies barely care. Off means no environmental taste at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
@@ -180,6 +188,10 @@ Mods: {
 				CritterAll: {
 					Label: Critter reactions (all)
 					Tooltip: Default reactions for every critter type without its own rule. Inherit and Full reactions are the designed behaviour. Warnings only keeps genuine warnings and drops the extra drift home and dawn clustering. Vanilla leaves critters exactly as the base game.
+				}
+				DryEdgeAll: {
+					Label: Dry-edge hesitation (all)
+					Tooltip: Default dry-edge choice for every creature type without its own rule. Inherit follows the Dry-edge hesitation switch above. Hesitate turns the pause on for everything eligible even while that switch is off. Off turns it off for everything even while that switch is on. Optional experimental.
 				}
 				TypeRules: {
 					Label: Per-creature rules

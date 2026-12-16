@@ -47,7 +47,12 @@ namespace MoonlitNeighbors.Common.Systems
 			new List<StoredAiRule>();
 		private static readonly List<StoredAiRule> SessionCritterRules =
 			new List<StoredAiRule>();
+		private static readonly List<StoredAiRule> WorldDryEdgeRules =
+			new List<StoredAiRule>();
+		private static readonly List<StoredAiRule> SessionDryEdgeRules =
+			new List<StoredAiRule>();
 		private static HostileSetting worldHostileAll = HostileSetting.Inherit;
+		private static DryEdgeSetting worldDryEdgeAll = DryEdgeSetting.Inherit;
 
 		public static int WorldRuleCount => WorldHostileRules.Count;
 
@@ -58,7 +63,9 @@ namespace MoonlitNeighbors.Common.Systems
 			WorldHostileRules.Clear();
 			WorldTownRules.Clear();
 			WorldCritterRules.Clear();
+			WorldDryEdgeRules.Clear();
 			worldHostileAll = HostileSetting.Inherit;
+			worldDryEdgeAll = DryEdgeSetting.Inherit;
 			FriendlyPolicy.ClearWorld();
 			ClearSession();
 			CompileWorld();
@@ -76,6 +83,7 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.Server.All = config.HostileAll;
 			FriendlyPolicy.ServerTownAll = config.TownAll;
 			FriendlyPolicy.ServerCritterAll = config.CritterAll;
+			DryEdgePolicy.ServerAll = config.DryEdgeAll;
 
 			int capacity = NPCLoader.NPCCount;
 			int count = config.TypeRules?.Count ?? 0;
@@ -104,6 +112,7 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.Server.Compile(capacity,
 				n == ids.Length ? ids : Trim(ids, n),
 				n == settings.Length ? settings : Trim(settings, n));
+			CompileServerDryEdge(config, capacity);
 			AiPolicy.BumpRevision();
 		}
 
@@ -114,11 +123,74 @@ namespace MoonlitNeighbors.Common.Systems
 			return result;
 		}
 
+		// Server-layer dry-edge per-type rules (#146) ride the
+		// same native config rows as hostile rules (the DryEdge
+		// field on AiTypeRule), compiled into the layer-0 table
+		// in flat (ids, settings) form.
+		private static void CompileServerDryEdge(
+			MoonlitNeighborsServerConfig config, int capacity)
+		{
+			int count = config.TypeRules?.Count ?? 0;
+			if (count > MaxTypeRules)
+				count = MaxTypeRules;
+			var ids = new int[count];
+			var settings = new int[count];
+			int n = 0;
+			if (config.TypeRules != null)
+			{
+				for (int i = 0; i < count; i++)
+				{
+					var rule = config.TypeRules[i];
+					if (rule == null || rule.Npc == null)
+						continue;
+					int type = rule.Npc.Type;
+					if (type < 0)
+						continue; // unloaded content: inactive only
+					if (!Enum.IsDefined(typeof(DryEdgeSetting), rule.DryEdge))
+						continue;
+					ids[n] = type;
+					settings[n] = (int)rule.DryEdge;
+					n++;
+				}
+			}
+			DryEdgePolicy.Compile(0, capacity,
+				n == ids.Length ? ids : Trim(ids, n),
+				n == settings.Length ? settings : Trim(settings, n));
+		}
+
+		private static void CompileDryEdgeList(
+			List<StoredAiRule> rules, int layer)
+		{
+			int capacity = NPCLoader.NPCCount;
+			var ids = new int[rules.Count];
+			var settings = new int[rules.Count];
+			int n = 0;
+			for (int i = 0; i < rules.Count; i++)
+			{
+				if (!TryResolveType(rules[i].Mod, rules[i].Name, out int type))
+					continue;
+				ids[n] = type;
+				settings[n] = rules[i].Setting;
+				n++;
+			}
+			if (n != ids.Length)
+			{
+				var tIds = new int[n]; Array.Copy(ids, tIds, n);
+				var tSettings = new int[n]; Array.Copy(settings, tSettings, n);
+				ids = tIds; settings = tSettings;
+			}
+			DryEdgePolicy.Compile(layer, capacity, ids, settings);
+		}
+
 		// ---- world layer (versioned world data) ----
 
 		public override void SaveWorldData(TagCompound tag)
 		{
 			tag["aiVersion"] = WorldDataVersion;
+			// Dry-edge All lives in the same versioned payload
+			// (#146): old saves simply lack the keys and load
+			// Inherit, exactly like before this system.
+			tag["aiDryEdgeAll"] = (int)worldDryEdgeAll;
 			tag["aiAll"] = (int)worldHostileAll;
 			tag["aiTownAll"] = (int)FriendlyPolicy.WorldTownAll;
 			tag["aiCritterAll"] = (int)FriendlyPolicy.WorldCritterAll;
@@ -136,6 +208,7 @@ namespace MoonlitNeighbors.Common.Systems
 			tag["aiRules"] = list;
 			tag["aiTownRules"] = StoreList(WorldTownRules);
 			tag["aiCritterRules"] = StoreList(WorldCritterRules);
+			tag["aiDryEdgeRules"] = StoreList(WorldDryEdgeRules);
 		}
 
 		private static List<TagCompound> StoreList(List<StoredAiRule> rules)
@@ -184,7 +257,9 @@ namespace MoonlitNeighbors.Common.Systems
 			WorldHostileRules.Clear();
 			WorldTownRules.Clear();
 			WorldCritterRules.Clear();
+			WorldDryEdgeRules.Clear();
 			worldHostileAll = HostileSetting.Inherit;
+			worldDryEdgeAll = DryEdgeSetting.Inherit;
 			FriendlyPolicy.ClearWorld();
 			if (tag.ContainsKey("aiVersion") &&
 				tag.GetInt("aiVersion") == WorldDataVersion)
@@ -216,8 +291,12 @@ namespace MoonlitNeighbors.Common.Systems
 						});
 					}
 				}
+				worldDryEdgeAll = ValidOrDryEdge(
+					tag.ContainsKey("aiDryEdgeAll")
+						? tag.GetInt("aiDryEdgeAll") : 0);
 				LoadList(tag, "aiTownRules", WorldTownRules, typeof(TownSetting));
 				LoadList(tag, "aiCritterRules", WorldCritterRules, typeof(CritterSetting));
+				LoadList(tag, "aiDryEdgeRules", WorldDryEdgeRules, typeof(DryEdgeSetting));
 			}
 			CompileWorld();
 		}
@@ -234,6 +313,10 @@ namespace MoonlitNeighbors.Common.Systems
 			Enum.IsDefined(typeof(CritterSetting), value)
 				? (CritterSetting)value : fallback;
 
+		private static DryEdgeSetting ValidOrDryEdge(int value) =>
+			Enum.IsDefined(typeof(DryEdgeSetting), value)
+				? (DryEdgeSetting)value : DryEdgeSetting.Inherit;
+
 		// Resolve stored identities against the content that is
 		// actually loaded and compile the world layer. Rules for
 		// missing content stay stored and inactive; if the mod
@@ -241,6 +324,7 @@ namespace MoonlitNeighbors.Common.Systems
 		public static void CompileWorld()
 		{
 			AiPolicy.World.All = worldHostileAll;
+			DryEdgePolicy.WorldAll = worldDryEdgeAll;
 			int capacity = NPCLoader.NPCCount;
 			var ids = new int[WorldHostileRules.Count];
 			var settings = new HostileSetting[WorldHostileRules.Count];
@@ -259,6 +343,7 @@ namespace MoonlitNeighbors.Common.Systems
 				n == settings.Length ? settings : Trim(settings, n));
 			CompileFriendlyList(WorldTownRules, 1, true);
 			CompileFriendlyList(WorldCritterRules, 1, false);
+			CompileDryEdgeList(WorldDryEdgeRules, 1);
 			AiPolicy.BumpRevision();
 		}
 
@@ -346,6 +431,49 @@ namespace MoonlitNeighbors.Common.Systems
 		{
 			SetRuleInList(SessionCritterRules, type, (int)setting, (int)CritterSetting.Inherit);
 			CompileFriendlyList(SessionCritterRules, 2, false);
+			AiPolicy.BumpRevision();
+		}
+
+		// ---- dry-edge rules (#146) ----
+		// Same storage shapes as town/critter: world rules in
+		// stable identity form in world data, session rules in
+		// memory only. Setting Inherit removes the row.
+
+		public static bool SetWorldDryEdgeTypeRule(int type,
+			DryEdgeSetting setting)
+		{
+			if (!SetRuleInList(WorldDryEdgeRules, type,
+					(int)setting, (int)DryEdgeSetting.Inherit))
+				return false;
+			CompileDryEdgeList(WorldDryEdgeRules, 1);
+			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		public static bool SetWorldDryEdgeTypeRuleByIdentity(
+			string mod, string name, DryEdgeSetting setting)
+		{
+			if (!TryResolveType(mod, name, out int type))
+				return false;
+			return SetWorldDryEdgeTypeRule(type, setting);
+		}
+
+		public static DryEdgeSetting WorldDryEdgeTypeRule(int type) =>
+			DryEdgePolicy.TypeRule(1, type);
+
+		public static void SetSessionDryEdgeTypeRule(int type,
+			DryEdgeSetting setting)
+		{
+			SetRuleInList(SessionDryEdgeRules, type, (int)setting,
+				(int)DryEdgeSetting.Inherit);
+			CompileDryEdgeList(SessionDryEdgeRules, 2);
+			AiPolicy.BumpRevision();
+		}
+
+		public static void SetWorldDryEdgeAll(DryEdgeSetting setting)
+		{
+			worldDryEdgeAll = setting;
+			DryEdgePolicy.WorldAll = setting;
 			AiPolicy.BumpRevision();
 		}
 
@@ -492,7 +620,9 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.Session.Clear();
 			SessionTownRules.Clear();
 			SessionCritterRules.Clear();
+			SessionDryEdgeRules.Clear();
 			FriendlyPolicy.ClearSession();
+			DryEdgePolicy.ClearSession();
 			AiPolicy.BumpRevision();
 		}
 	}

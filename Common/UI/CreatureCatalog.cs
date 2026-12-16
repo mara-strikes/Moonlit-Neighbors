@@ -156,7 +156,16 @@ namespace MoonlitNeighbors.Common.UI
 				AiPolicy.Session.ForType(type) != HostileSetting.Inherit ||
 				AiPolicy.Server.All != HostileSetting.Inherit ||
 				AiPolicy.World.All != HostileSetting.Inherit ||
-				AiPolicy.Session.All != HostileSetting.Inherit;
+				AiPolicy.Session.All != HostileSetting.Inherit ||
+				DryEdgePolicy.TypeRule(0, type) !=
+					DryEdgeSetting.Inherit ||
+				DryEdgePolicy.TypeRule(1, type) !=
+					DryEdgeSetting.Inherit ||
+				DryEdgePolicy.TypeRule(2, type) !=
+					DryEdgeSetting.Inherit ||
+				DryEdgePolicy.ServerAll != DryEdgeSetting.Inherit ||
+				DryEdgePolicy.WorldAll != DryEdgeSetting.Inherit ||
+				DryEdgePolicy.SessionAll != DryEdgeSetting.Inherit;
 		}
 
 		private static bool FriendlyRuleSet(int type, bool town)

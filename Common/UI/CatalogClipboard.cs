@@ -20,6 +20,7 @@ namespace MoonlitNeighbors.Common.UI
 			public int Hostile; // HostileSetting, meaningful for Hostile
 			public int Town;     // TownSetting, meaningful for Town
 			public int Critter;  // CritterSetting, meaningful for Critter
+			public int DryEdge;  // DryEdgeSetting, meaningful for Hostile (#146)
 		}
 
 		public static CopiedSettings Copied { get; private set; }
@@ -35,10 +36,14 @@ namespace MoonlitNeighbors.Common.UI
 				Category = category,
 				Hostile = (int)HostileSetting.Inherit,
 				Town = (int)TownSetting.Inherit,
-				Critter = (int)CritterSetting.Inherit
+				Critter = (int)CritterSetting.Inherit,
+				DryEdge = (int)DryEdgeSetting.Inherit
 			};
 			if ((category & CreatureCategory.Hostile) != 0)
+			{
 				copy.Hostile = (int)ExplicitHostile(type);
+				copy.DryEdge = (int)ExplicitDryEdge(type);
+			}
 			if ((category & CreatureCategory.Town) != 0)
 				copy.Town = (int)ExplicitFriendly(type, true);
 			if ((category & CreatureCategory.Critter) != 0)
@@ -55,6 +60,17 @@ namespace MoonlitNeighbors.Common.UI
 			if (s != HostileSetting.Inherit)
 				return s;
 			return AiPolicy.Server.ForType(type);
+		}
+
+		private static DryEdgeSetting ExplicitDryEdge(int type)
+		{
+			DryEdgeSetting s = DryEdgePolicy.TypeRule(2, type);
+			if (s != DryEdgeSetting.Inherit)
+				return s;
+			s = DryEdgePolicy.TypeRule(1, type);
+			if (s != DryEdgeSetting.Inherit)
+				return s;
+			return DryEdgePolicy.TypeRule(0, type);
 		}
 
 		private static int ExplicitFriendly(int type, bool town)
@@ -94,6 +110,7 @@ namespace MoonlitNeighbors.Common.UI
 				}
 				if ((Copied.Category & CreatureCategory.Hostile) != 0 &&
 					(targetCategory & CreatureCategory.Hostile) != 0)
+				{
 					requests.Add(new AiChangeRequest
 					{
 						Type = targetTypes[i],
@@ -102,6 +119,15 @@ namespace MoonlitNeighbors.Common.UI
 						Setting = Copied.Hostile,
 						ExpectedRevision = expectedRevision
 					});
+					requests.Add(new AiChangeRequest
+					{
+						Type = targetTypes[i],
+						Kind = AiRuleKind.DryEdge,
+						Scope = scope,
+						Setting = Copied.DryEdge,
+						ExpectedRevision = expectedRevision
+					});
+				}
 				if ((Copied.Category & CreatureCategory.Town) != 0 &&
 					(targetCategory & CreatureCategory.Town) != 0)
 					requests.Add(new AiChangeRequest
