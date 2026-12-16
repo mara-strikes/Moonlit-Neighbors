@@ -180,6 +180,10 @@ cost cache hits, not fresh samples per enemy.
 Open the mod folder in tModLoader (Workshop > Develop Mods) and build
 from there. Internal mod name: `MoonlitNeighbors`.
 
+New to the codebase? [Tracing one watcher encounter](docs/watcher-encounter.md)
+walks assignment, perception, steering, and the escape report through
+the four files that carry them.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
