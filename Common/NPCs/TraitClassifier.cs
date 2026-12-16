@@ -72,6 +72,20 @@ namespace MoonlitNeighbors.Common.NPCs
 	{
 		private static readonly Dictionary<int, EnemyTraits> Cache = new Dictionary<int, EnemyTraits>();
 		private static readonly Dictionary<int, EnemyTraits> Registered = new Dictionary<int, EnemyTraits>();
+		private static readonly HashSet<int> OptedOutTypes = new HashSet<int>();
+
+		public static void OptOut(int npcType)
+		{
+			OptedOutTypes.Add(npcType);
+			Cache.Remove(npcType);
+		}
+
+		public static void ResetContent()
+		{
+			Cache.Clear();
+			Registered.Clear();
+			OptedOutTypes.Clear();
+		}
 
 		// Invasion/event enemies. Exclusion only, never role assignment.
 		private static readonly HashSet<int> EventTypes = new HashSet<int>
@@ -204,7 +218,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			traits.Defense = npc.defense;
 			traits.KnockbackResist = npc.knockBackResist;
 			traits.SizeTiles = Math.Max(npc.width, npc.height) / 16f;
-			if (traits.IsBoss || traits.IsFriendly || traits.IsTown
+			if (OptedOutTypes.Contains(npc.type))
+			{
+				traits.Handling = Handling.Exempt;
+			}
+			else if (traits.IsBoss || traits.IsFriendly || traits.IsTown
 				|| traits.IsCritter)
 				traits.Handling = Handling.Exempt;
 			else if (traits.IsSegment || traits.IsEventEnemy)

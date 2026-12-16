@@ -130,12 +130,7 @@ namespace MoonlitNeighbors.Common.Features
 		{
 			if (args.Length < 2 || !(args[1] is int npcType))
 				return false;
-			TraitClassifier.Register(npcType, new EnemyTraits {
-				Movement = MovementFamily.Unknown,
-				Attack = AttackStyle.Unknown,
-				Handling = Handling.Exempt,
-				IsRegistered = true
-			});
+			TraitClassifier.OptOut(npcType);
 			return true;
 		}
 

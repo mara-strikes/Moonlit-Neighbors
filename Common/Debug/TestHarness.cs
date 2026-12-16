@@ -20,8 +20,10 @@ namespace MoonlitNeighbors.Common.Debug
 	// HYSTEST_LAYOUT = shoebox | sky | underground | platform
 	public class TestHarness : ModSystem
 	{
+		private static bool Enabled =>
+			Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1";
 		private static string Layout =>
-			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "shoebox";
+			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "";
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
 		private static bool ScentMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_SCENT") == "1";
@@ -72,6 +74,8 @@ namespace MoonlitNeighbors.Common.Debug
 
 		public override void OnWorldLoad()
 		{
+			if (!Enabled)
+				return;
 			Log($"world loaded layout={Layout} dayTime={Main.dayTime} time={Main.time} spawn={Main.spawnTileX},{Main.spawnTileY} world={Main.maxTilesX}x{Main.maxTilesY}");
 			System.Threading.Tasks.Task.Run(async () =>
 			{
@@ -488,6 +492,82 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunOptOutFixtures();
+		}
+
+		// #171 OptOutFixture: exercises both registration orders, cache warm-up,
+		// a segmented instance, a high user tier and a content reload with type ID reuse.
+		// Proves no mod steering, awareness, hunt assignment or recruitment for opted-out instance.
+		private static void RunOptOutFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"OPTOUTFIXTURE PASS {name}"); }
+				else { fail++; Log($"OPTOUTFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				int testType = 9999;
+				var npc = new NPC();
+				npc.SetDefaults(Terraria.ID.NPCID.GreenSlime);
+				npc.type = testType;
+
+				// 1. Order A: OptOut then RegisterEnemy
+				TraitClassifier.ClearCache();
+				TraitClassifier.OptOut(testType);
+				ModCallApi.HandleCall(new object[] { "RegisterEnemy", testType, "Ground", "Contact", "Steerable", false });
+				var traits = TraitClassifier.Classify(npc);
+				Check("order-a-optout-then-register", traits.Handling == Handling.Exempt);
+
+				// 2. Order B: RegisterEnemy then OptOut
+				TraitClassifier.ClearCache();
+				ModCallApi.HandleCall(new object[] { "RegisterEnemy", testType, "Ground", "Contact", "Steerable", false });
+				TraitClassifier.OptOut(testType);
+				traits = TraitClassifier.Classify(npc);
+				Check("order-b-register-then-optout", traits.Handling == Handling.Exempt);
+
+				// 3. Cache warm-up: classify first (warm cache), then opt out
+				TraitClassifier.ClearCache();
+				_ = TraitClassifier.Classify(npc);
+				TraitClassifier.OptOut(testType);
+				traits = TraitClassifier.Classify(npc);
+				Check("cache-warmup-optout", traits.Handling == Handling.Exempt);
+
+				// 4. Segmented instance: segmented NPC with opt-out
+				TraitClassifier.ClearCache();
+				TraitClassifier.OptOut(testType);
+				npc.realLife = 0;
+				traits = TraitClassifier.Classify(npc);
+				Check("segmented-instance-optout-exempt", traits.Handling == Handling.Exempt);
+				npc.realLife = -1;
+
+				// 5. High user tier & policy resolution: prove no mod steering, awareness, hunt assignment or recruitment
+				AiPolicy.Server.All = HostileSetting.Tactician;
+				var policy = AiPolicy.Resolve(testType, 0, traits, Intelligence.Tactician, false, HostileSetting.Inherit);
+				Check("high-tier-policy-released-exempt", policy.Released && policy.Clamp == PolicyClamp.Exempt);
+				AiPolicy.Server.All = HostileSetting.Inherit;
+
+				// 6. Content reload with type ID reuse: clear cache, re-verify opt-out remains intact
+				TraitClassifier.ResetContent();
+				traits = TraitClassifier.Classify(npc);
+				Check("content-reload-type-reuse-cleared",
+					traits.Handling == Handling.AmbientOnly);
+				TraitClassifier.OptOut(testType);
+				traits = TraitClassifier.Classify(npc);
+				Check("content-reload-type-reuse-reopted",
+					traits.Handling == Handling.Exempt);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("OPTOUTFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				TraitClassifier.ClearCache();
+			}
+			Log($"OPTOUTFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -1121,6 +1201,8 @@ namespace MoonlitNeighbors.Common.Debug
 
 		public override void PostUpdateWorld()
 		{
+			if (!Enabled)
+				return;
 			if (EarnedMode) { EarnedTick(); return; }
 			if (!DarkMode || darkPhase >= 3)
 				return;
@@ -1884,6 +1966,8 @@ namespace MoonlitNeighbors.Common.Debug
 
 		private static void Run()
 		{
+			if (!Enabled)
+				return;
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
