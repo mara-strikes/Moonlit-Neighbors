@@ -170,8 +170,9 @@ safe fallback, steer-don't-drive AI bias instead of replacing enemy
 AI, built-in ModConfig settings, and per-system toggles for the one
 interaction nobody predicted, including separate switches for
 affinities and mutual darkness. A `Mod.Call` API lets other mods
-register factions and traits; observed behaviour always wins over
-registration. Light sampling is cached and staggered, so dense
+register factions and traits (see [the Mod.Call guide](docs/mod-call.md));
+observed behaviour always wins over registration. Light sampling is cached
+and staggered, so dense
 late-game spawns (water candle, battle potion, a busy dungeon)
 cost cache hits, not fresh samples per enemy.
 

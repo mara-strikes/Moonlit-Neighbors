@@ -18,6 +18,7 @@ namespace MoonlitNeighbors
 		public override void Load()
 		{
 			TraitClassifier.ResetContent();
+			ModCallApi.ResetContent();
 			BrowserKeybind = KeybindLoader.RegisterKeybind(this,
 				"Creature AI browser", Microsoft.Xna.Framework.Input.Keys.K);
 			InspectKeybind = KeybindLoader.RegisterKeybind(this,
@@ -27,6 +28,7 @@ namespace MoonlitNeighbors
 		public override void Unload()
 		{
 			TraitClassifier.ResetContent();
+			ModCallApi.ResetContent();
 			BrowserKeybind = null;
 			InspectKeybind = null;
 		}

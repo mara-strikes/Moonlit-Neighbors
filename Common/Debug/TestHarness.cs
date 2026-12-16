@@ -47,6 +47,10 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		private static bool DamageMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_DAMAGE") == "1";
+		private static bool DamagePlayerMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_DAMAGEPLAYER") == "1";
+		private static bool ModCallMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_MODCALL") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -570,7 +574,191 @@ namespace MoonlitNeighbors.Common.Debug
 				TraitClassifier.ClearCache();
 			}
 			Log($"OPTOUTFIXTURE DONE pass={pass} fail={fail}");
+			RunModCallFixtures();
 			RunDamageWorldFixture();
+		}
+
+		// #173 ModCallFixture: exercises the real MoonlitNeighbors.Call entry point
+		// for absent dependency, present discovery, version check / wrong version,
+		// RegisterEnemy (humanoid MayFlee and non-humanoid MayFlee downgrade),
+		// instance restrictions winning over registration, RegisterFaction, OptOut,
+		// rejected calls and content reload reset + re-registration.
+		private static void RunModCallFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"MODCALLFIXTURE PASS {name}"); }
+				else { fail++; Log($"MODCALLFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				TraitClassifier.ResetContent();
+				ModCallApi.ResetContent();
+
+				// 1. Dependency absent: optional discovery returns false cleanly.
+				bool absentFound = ModLoader.TryGetMod("NonExistentOptionalMod", out Mod absentMod);
+				Check("dependency-absent", !absentFound && absentMod == null);
+
+				// 2. Dependency present + version check + wrong version skip.
+				bool presentFound = ModLoader.TryGetMod("MoonlitNeighbors", out Mod moonlit);
+				object versionResult = presentFound ? moonlit.Call("Version") : null;
+				bool versionOk = versionResult is string ver && ver == ModCallApi.ApiVersion;
+				bool wrongVersionOk = versionResult is string wrongVer && wrongVer == "999";
+				Check("dependency-present-version", presentFound && moonlit != null && versionOk);
+				Check("wrong-version-skipped", !wrongVersionOk);
+
+				if (moonlit == null)
+					return;
+
+				int skirmisherType = 9996;
+				int beastType = 9995;
+				int gimmickType = 9994;
+				int invalidType = 9993;
+
+				var skirmisher = new NPC();
+				skirmisher.SetDefaults(NPCID.GreenSlime);
+				skirmisher.type = skirmisherType;
+
+				var beast = new NPC();
+				beast.SetDefaults(NPCID.GreenSlime);
+				beast.type = beastType;
+
+				var gimmick = new NPC();
+				gimmick.SetDefaults(NPCID.GreenSlime);
+				gimmick.type = gimmickType;
+
+				var invalid = new NPC();
+				invalid.SetDefaults(NPCID.GreenSlime);
+				invalid.type = invalidType;
+
+				// 3. Valid humanoid MayFlee registration + faction registration.
+				object regSkirmisher = moonlit.Call("RegisterEnemy", skirmisherType,
+					"Ground", "Ranged", "MayFlee", true);
+				var tSkirmisher = TraitClassifier.Classify(skirmisher);
+				Check("register-humanoid-mayflee",
+					regSkirmisher is bool b1 && b1 &&
+					tSkirmisher.IsRegistered &&
+					tSkirmisher.Movement == MovementFamily.Ground &&
+					tSkirmisher.Attack == AttackStyle.Ranged &&
+					tSkirmisher.Humanoid &&
+					tSkirmisher.Handling == Handling.MayFlee &&
+					!tSkirmisher.NeverFlees);
+
+				object regFaction = moonlit.Call("RegisterFaction", skirmisherType, "Jungle");
+				object gotFaction = moonlit.Call("GetFaction", skirmisherType);
+				Check("register-faction",
+					regFaction is bool b2 && b2 &&
+					gotFaction is string fStr && fStr == "Jungle" &&
+					ModCallApi.FactionFor(skirmisher) == Faction.Jungle);
+
+				// 4. Non-humanoid MayFlee request is downgraded to Steerable.
+				object regBeast = moonlit.Call("RegisterEnemy", beastType,
+					"Fly", "Contact", "MayFlee", false);
+				var tBeast = TraitClassifier.Classify(beast);
+				Check("non-humanoid-mayflee-downgraded",
+					regBeast is bool b3 && b3 &&
+					tBeast.IsRegistered &&
+					tBeast.Movement == MovementFamily.Fly &&
+					tBeast.Attack == AttackStyle.Contact &&
+					!tBeast.Humanoid &&
+					tBeast.Handling == Handling.Steerable);
+
+				object regBeastDefault = moonlit.Call("RegisterEnemy", beastType,
+					"Fly", "Contact", "MayFlee");
+				var tBeastDefault = TraitClassifier.Classify(beast);
+				Check("omitted-humanoid-mayflee-downgraded",
+					regBeastDefault is bool b3b && b3b &&
+					!tBeastDefault.Humanoid &&
+					tBeastDefault.Handling == Handling.Steerable);
+
+				// 5. Instance restrictions still win over RegisterEnemy.
+				skirmisher.boss = true;
+				var tBoss = TraitClassifier.Classify(skirmisher);
+				Check("instance-boss-wins",
+					tBoss.IsBoss && tBoss.Handling == Handling.Exempt && tBoss.NeverFlees);
+				skirmisher.boss = false;
+
+				skirmisher.friendly = true;
+				var tFriendly = TraitClassifier.Classify(skirmisher);
+				Check("instance-friendly-wins",
+					tFriendly.IsFriendly && tFriendly.Handling == Handling.Exempt && tFriendly.NeverFlees);
+				skirmisher.friendly = false;
+
+				skirmisher.realLife = 0;
+				var tSegment = TraitClassifier.Classify(skirmisher);
+				Check("instance-segment-wins",
+					tSegment.IsSegment && tSegment.Handling == Handling.AmbientOnly && tSegment.NeverFlees);
+				skirmisher.realLife = -1;
+
+				var tRestored = TraitClassifier.Classify(skirmisher);
+				Check("type-handling-restored-after-instance",
+					tRestored.Handling == Handling.MayFlee && !tRestored.NeverFlees);
+
+				// 6. OptOut makes the type Exempt and holds across RegisterEnemy.
+				object optOutRes = moonlit.Call("OptOut", gimmickType);
+				var tGimmick = TraitClassifier.Classify(gimmick);
+				Check("optout-exempt",
+					optOutRes is bool b4 && b4 &&
+					tGimmick.Handling == Handling.Exempt && tGimmick.NeverFlees);
+
+				object registerAfterOptOut = moonlit.Call("RegisterEnemy", gimmickType,
+					"Ground", "Contact", "MayFlee", true);
+				tGimmick = TraitClassifier.Classify(gimmick);
+				Check("optout-beats-subsequent-register",
+					registerAfterOptOut is bool b5 && b5 &&
+					tGimmick.Handling == Handling.Exempt);
+
+				// 7. Rejected / invalid calls return null/false and leave fallback intact.
+				object unknownVerb = moonlit.Call("NoSuchVerb", skirmisherType);
+				object badEnemy = moonlit.Call("RegisterEnemy", invalidType,
+					"Teleport", "Contact", "Steerable", false);
+				var tInvalid = TraitClassifier.Classify(invalid);
+				object badFaction = moonlit.Call("RegisterFaction", invalidType, "Moon");
+				object fallbackFaction = moonlit.Call("GetFaction", invalidType);
+				object badOptOut = moonlit.Call("OptOut", "not-an-int");
+				Check("rejected-calls-safe",
+					unknownVerb == null &&
+					badEnemy is bool b6 && !b6 && !tInvalid.IsRegistered &&
+					badFaction is bool b7 && !b7 &&
+					fallbackFaction is string ff && ff == "Wilds" &&
+					badOptOut is bool b8 && !b8);
+
+				Log($"MODCALLFIXTURE trace version={versionResult} skirmisher=({regSkirmisher},{tSkirmisher.Handling},{gotFaction}) beast=({regBeast},{tBeast.Handling}) gimmick=({optOutRes},{tGimmick.Handling}) rejected=({badEnemy},{badFaction},{badOptOut},{unknownVerb ?? "null"})");
+
+				// 8. Reload lifecycle clears prior state and re-registration succeeds.
+				TraitClassifier.ResetContent();
+				ModCallApi.ResetContent();
+				var tCleared = TraitClassifier.Classify(skirmisher);
+				var tGimmickCleared = TraitClassifier.Classify(gimmick);
+				object factionCleared = moonlit.Call("GetFaction", skirmisherType);
+				Check("reload-clears-registrations",
+					!tCleared.IsRegistered &&
+					tGimmickCleared.Handling != Handling.Exempt &&
+					factionCleared is string fc && fc == "Wilds");
+
+				moonlit.Call("RegisterEnemy", skirmisherType, "Ground", "Ranged", "MayFlee", true);
+				moonlit.Call("RegisterFaction", skirmisherType, "Jungle");
+				moonlit.Call("OptOut", gimmickType);
+				var tRebuilt = TraitClassifier.Classify(skirmisher);
+				var tGimmickRebuilt = TraitClassifier.Classify(gimmick);
+				object factionRebuilt = moonlit.Call("GetFaction", skirmisherType);
+				Check("reload-reregisters-cleanly",
+					tRebuilt.IsRegistered && tRebuilt.Handling == Handling.MayFlee &&
+					tGimmickRebuilt.Handling == Handling.Exempt &&
+					factionRebuilt is string fr && fr == "Jungle");
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("MODCALLFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				TraitClassifier.ResetContent();
+				ModCallApi.ResetContent();
+			}
+			Log($"MODCALLFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void RunDamageWorldFixture()
@@ -678,6 +866,303 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("DAMAGEFIXTURE EXCEPTION: " + e);
 			}
 			Log($"DAMAGEFIXTURE DONE pass={pass} fail={fail}");
+			RunDamagePlayerFixture();
+		}
+
+		// #195 DamagePlayerFixture: two clients hitting the same NPC, one shared
+		// area attack, a minion, denied edits, death, reconnect and reused slots.
+		private static void RunDamagePlayerFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"DAMAGEPLAYERFIXTURE PASS {name}"); }
+				else { fail++; Log($"DAMAGEPLAYERFIXTURE FAIL {name}"); }
+			}
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null)
+				return;
+
+			Player p0 = Main.player[0];
+			Player p1 = Main.player[1];
+			bool prevP0Active = p0.active;
+			bool prevP1Active = p1.active;
+			bool prevP0Dead = p0.dead;
+			MoonlitNeighborsPlayer mp0 = null;
+			MoonlitNeighborsPlayer mp1 = null;
+			NPC savedNpc1 = Main.npc[1];
+
+			void ResetBalanceConfig()
+			{
+				config.Level = MoonlitNeighborsLevel.Stirring;
+				config.OutgoingPvEDamage = 100;
+				config.IncomingPvEDamage = 100;
+				config.AllowPersonalOutgoingPvEDamage = false;
+				config.PersonalOutgoingPvEDamageMin = 50;
+				config.PersonalOutgoingPvEDamageMax = 150;
+				config.AllowPersonalIncomingPvEDamage = false;
+				config.PersonalIncomingPvEDamageMin = 50;
+				config.PersonalIncomingPvEDamageMax = 150;
+			}
+
+			void SendSyncPayload(int whoAmI, int playerIndex, int pressure, bool mark,
+				Chattiness chattiness, string stableId, bool overOut, int persOut, bool overIn, int persIn)
+			{
+				using var ms = new System.IO.MemoryStream();
+				using (var bw = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+				{
+					bw.Write((byte)playerIndex);
+					bw.Write((short)pressure);
+					bw.Write(mark);
+					bw.Write((byte)chattiness);
+					bw.Write(stableId ?? "");
+					bw.Write(overOut);
+					bw.Write((short)persOut);
+					bw.Write(overIn);
+					bw.Write((short)persIn);
+				}
+				ms.Position = 0;
+				using var br = new System.IO.BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+				MoonlitNeighborsPlayer.HandleSyncPacket(br, whoAmI);
+			}
+
+			try
+			{
+				ResetBalanceConfig();
+				p0.active = true;
+				p0.dead = false;
+				p0.whoAmI = 0;
+				p1.active = true;
+				p1.dead = false;
+				p1.whoAmI = 1;
+				FarEnsureModPlayer(p0);
+				FarEnsureModPlayer(p1);
+				mp0 = p0.GetModPlayer<MoonlitNeighborsPlayer>();
+				mp1 = p1.GetModPlayer<MoonlitNeighborsPlayer>();
+				mp0.ResetForSlotReuse(clearIdentity: true);
+				mp1.ResetForSlotReuse(clearIdentity: true);
+				MoonlitNeighborsPlayer.ClearAllSyncRateLimits();
+
+				NPC npc = new NPC();
+				npc.SetDefaults(Terraria.ID.NPCID.GreenSlime);
+				npc.active = true;
+				npc.life = npc.lifeMax = 500;
+				npc.target = 1;
+				Main.npc[1] = npc;
+
+				var globalNpc = new DamageControlGlobalNPC();
+				int damageDone = 0;
+				var sword = new Item(Terraria.ID.ItemID.WoodenSword);
+
+				// 1. Inherit world settings by default even when host permits personal.
+				config.OutgoingPvEDamage = 120;
+				config.IncomingPvEDamage = 80;
+				config.AllowPersonalOutgoingPvEDamage = true;
+				config.AllowPersonalIncomingPvEDamage = true;
+				var h0 = new NPC.HitInfo { Damage = 50 };
+				var h1 = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref h0, ref damageDone);
+				globalNpc.ModifyHitByItem(npc, p1, sword, ref h1, ref damageDone);
+				var hurt0 = new Player.HurtInfo { Damage = 50, DamageSource = PlayerDeathReason.ByNPC(1) };
+				var hurt1 = new Player.HurtInfo { Damage = 50, DamageSource = PlayerDeathReason.ByNPC(1) };
+				mp0.ModifyHurt(ref hurt0);
+				mp1.ModifyHurt(ref hurt1);
+				Check("inherit-world-by-default",
+					h0.Damage == 60 && h1.Damage == 60 &&
+					hurt0.Damage == 40 && hurt1.Damage == 40 &&
+					DamageControl.ResolveOutgoing(p0).Scope == PvEDamageScope.World &&
+					DamageControl.ResolveIncoming(p1).Scope == PvEDamageScope.World);
+
+				// 2. Two clients hitting same NPC: personal replaces world, never multiplies, no cross-player leakage.
+				mp0.ApplyPersonalPvEDamage(true, 150, true, 50);
+				mp1.ApplyPersonalPvEDamage(true, 60, true, 140);
+				h0 = new NPC.HitInfo { Damage = 100 };
+				h1 = new NPC.HitInfo { Damage = 100 };
+				var h0Again = new NPC.HitInfo { Damage = 100 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref h0, ref damageDone);
+				globalNpc.ModifyHitByItem(npc, p1, sword, ref h1, ref damageDone);
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref h0Again, ref damageDone);
+				hurt0 = new Player.HurtInfo { Damage = 100, DamageSource = PlayerDeathReason.ByNPC(1) };
+				hurt1 = new Player.HurtInfo { Damage = 100, DamageSource = PlayerDeathReason.ByNPC(1) };
+				mp0.ModifyHurt(ref hurt0);
+				mp1.ModifyHurt(ref hurt1);
+				Check("two-clients-same-npc-replace-no-leak",
+					h0.Damage == 150 && h1.Damage == 60 && h0Again.Damage == 150 &&
+					hurt0.Damage == 50 && hurt1.Damage == 140);
+				Log($"DAMAGEPLAYERFIXTURE trace two-clients out=({h0.Damage},{h1.Damage}) in=({hurt0.Damage},{hurt1.Damage})");
+
+				// 3. Shared area attack resolved by verified attacker; unowned/hostile excluded.
+				var areaProj = new Projectile { active = true, owner = 0, damage = 40, friendly = true };
+				var hArea0 = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByProjectile(npc, areaProj, ref hArea0, ref damageDone);
+				areaProj.owner = 1;
+				var hArea1 = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByProjectile(npc, areaProj, ref hArea1, ref damageDone);
+				var unownedProj = new Projectile { active = true, owner = 255, damage = 40 };
+				var hUnowned = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByProjectile(npc, unownedProj, ref hUnowned, ref damageDone);
+				Check("shared-area-attack-verified-attacker",
+					hArea0.Damage == 60 && hArea1.Damage == 24 && hUnowned.Damage == 40);
+
+				// 4. Minion attack resolved by verified owner.
+				mp0.ApplyPersonalPvEDamage(true, 140, true, 100);
+				mp1.ApplyPersonalPvEDamage(true, 70, true, 100);
+				var minionProj = new Projectile { active = true, owner = 0, minion = true, damage = 50 };
+				var hMinion0 = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByProjectile(npc, minionProj, ref hMinion0, ref damageDone);
+				minionProj.owner = 1;
+				var hMinion1 = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByProjectile(npc, minionProj, ref hMinion1, ref damageDone);
+				Check("minion-verified-owner",
+					hMinion0.Damage == 70 && hMinion1.Damage == 35);
+
+				// 5. Host limits clamp personal values; host disallow denies personal; spoofed sync denied.
+				config.OutgoingPvEDamage = 110;
+				config.IncomingPvEDamage = 105;
+				config.PersonalOutgoingPvEDamageMin = 80;
+				config.PersonalOutgoingPvEDamageMax = 120;
+				config.PersonalIncomingPvEDamageMin = 90;
+				config.PersonalIncomingPvEDamageMax = 110;
+				mp0.ApplyPersonalPvEDamage(true, 150, true, 50);
+				var effOutClamped = DamageControl.ResolveOutgoing(p0);
+				var effInClamped = DamageControl.ResolveIncoming(p0);
+				var hClamped = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref hClamped, ref damageDone);
+				hurt0 = new Player.HurtInfo { Damage = 100, DamageSource = PlayerDeathReason.ByNPC(1) };
+				mp0.ModifyHurt(ref hurt0);
+				Check("host-limits-clamp",
+					effOutClamped.Percent == 120 && effOutClamped.Scope == PvEDamageScope.PersonalClamped && hClamped.Damage == 60 &&
+					effInClamped.Percent == 90 && effInClamped.Scope == PvEDamageScope.PersonalClamped && hurt0.Damage == 90);
+
+				config.AllowPersonalOutgoingPvEDamage = false;
+				var effOutDenied = DamageControl.ResolveOutgoing(p0);
+				var hDenied = new NPC.HitInfo { Damage = 100 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref hDenied, ref damageDone);
+				Check("host-disallow-denies-personal-live",
+					effOutDenied.Percent == 110 && effOutDenied.Scope == PvEDamageScope.WorldDenied && hDenied.Damage == 110);
+
+				string id1 = System.Guid.NewGuid().ToString("N");
+				MoonlitNeighborsPlayer.ClearSyncRateLimit(1);
+				SendSyncPayload(1, 1, 100, false, Chattiness.Vanilla, id1, true, 85, false, 100);
+				SendSyncPayload(0, 1, 180, true, Chattiness.Chatty, System.Guid.NewGuid().ToString("N"), true, 150, true, 50);
+				bool spoofDenied = Main.netMode != NetmodeID.Server ||
+					(mp1.PersonalOutgoingPvEDamage == 85 && !mp1.OverrideIncomingPvEDamage && mp1.PersonalPressure == 100);
+				MoonlitNeighborsPlayer.ClearSyncRateLimit(1);
+				SendSyncPayload(1, 1, 100, false, Chattiness.Vanilla, id1, true, 999, true, 10);
+				Check("denied-edits-and-sync-clamping",
+					spoofDenied && mp1.PersonalOutgoingPvEDamage == 150 && mp1.PersonalIncomingPvEDamage == 50);
+
+				// 6. Exact neutral behavior at 100% even when world differs.
+				config.AllowPersonalOutgoingPvEDamage = true;
+				config.AllowPersonalIncomingPvEDamage = true;
+				config.PersonalOutgoingPvEDamageMin = 50;
+				config.PersonalOutgoingPvEDamageMax = 150;
+				config.PersonalIncomingPvEDamageMin = 50;
+				config.PersonalIncomingPvEDamageMax = 150;
+				config.OutgoingPvEDamage = 150;
+				config.IncomingPvEDamage = 150;
+				mp0.ApplyPersonalPvEDamage(true, 100, true, 100);
+				var hNeutral = new NPC.HitInfo { Damage = 37, Crit = true };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref hNeutral, ref damageDone);
+				var hurtNeutral = new Player.HurtInfo { Damage = 37, DamageSource = PlayerDeathReason.ByNPC(1) };
+				mp0.ModifyHurt(ref hurtNeutral);
+				Check("neutral-100-exact",
+					hNeutral.Damage == 37 && hNeutral.Crit && hurtNeutral.Damage == 37 &&
+					DamageControl.ResolveOutgoing(p0).IsNeutral && DamageControl.ResolveIncoming(p0).IsNeutral);
+
+				// 7. PersonalPressure stays independent of personal PvE damage.
+				config.OutgoingPvEDamage = 100;
+				config.IncomingPvEDamage = 100;
+				mp0.ApplyPersonalPressure(200);
+				mp1.ApplyPersonalPressure(0);
+				mp0.ApplyPersonalPvEDamage(false, 100, false, 100);
+				mp1.ApplyPersonalPvEDamage(true, 150, true, 50);
+				var hPress0 = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref hPress0, ref damageDone);
+				Check("personal-pressure-independent",
+					hPress0.Damage == 40 && mp0.PersonalPressure == 200 && mp1.PersonalPressure == 0 &&
+					mp1.PersonalOutgoingPvEDamage == 150 && mp1.PersonalIncomingPvEDamage == 50);
+
+				// 8. Respects Calm, Vanilla, and OptOut exclusions.
+				mp0.ApplyPersonalPvEDamage(true, 150, true, 50);
+				config.Level = MoonlitNeighborsLevel.Calm;
+				var hCalm = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref hCalm, ref damageDone);
+				config.Level = MoonlitNeighborsLevel.Stirring;
+				AiSettingsSystem.SetSessionTypeRule(npc.type, HostileSetting.Vanilla);
+				var hVanilla = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref hVanilla, ref damageDone);
+				AiSettingsSystem.ClearSession();
+				int optType = 9998;
+				NPC optNpc = new NPC();
+				optNpc.SetDefaults(Terraria.ID.NPCID.GreenSlime);
+				optNpc.type = optType;
+				optNpc.active = true;
+				TraitClassifier.OptOut(optType);
+				var hOptOut = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByItem(optNpc, p0, sword, ref hOptOut, ref damageDone);
+				TraitClassifier.ResetContent();
+				Check("respects-calm-vanilla-optout",
+					hCalm.Damage == 40 && hVanilla.Damage == 40 && hOptOut.Damage == 40);
+
+				// 9. Death, reconnect, and reused player slots clear transient state with zero leakage.
+				string id0 = System.Guid.NewGuid().ToString("N");
+				MoonlitNeighborsPlayer.ClearSyncRateLimit(0);
+				SendSyncPayload(0, 0, 120, false, Chattiness.Vanilla, id0, true, 130, true, 70);
+				p0.dead = true;
+				mp0.Kill(50, 1, false, PlayerDeathReason.ByNPC(1));
+				var hWhileDead = new NPC.HitInfo { Damage = 50 };
+				var deadProj = new Projectile { active = true, owner = 0, damage = 50 };
+				globalNpc.ModifyHitByProjectile(npc, deadProj, ref hWhileDead, ref damageDone);
+				p0.dead = false;
+				bool keptAfterDeath = mp0.GraceTicks > 0 && hWhileDead.Damage == 65 &&
+					mp0.OverrideOutgoingPvEDamage && mp0.PersonalOutgoingPvEDamage == 130 &&
+					mp0.OverrideIncomingPvEDamage && mp0.PersonalIncomingPvEDamage == 70;
+
+				// Disconnect -> inactive slot cannot leak -> reconnect restores same player's synced tuning.
+				p0.active = false;
+				mp0.ResetForSlotReuse(clearIdentity: true);
+				MoonlitNeighborsPlayer.ClearSyncRateLimit(0);
+				var hDisconnected = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByProjectile(npc, deadProj, ref hDisconnected, ref damageDone);
+				p0.active = true;
+				SendSyncPayload(0, 0, 120, false, Chattiness.Vanilla, id0, true, 130, true, 70);
+				var hReconnected = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByItem(npc, p0, sword, ref hReconnected, ref damageDone);
+
+				// Slot reuse on slot 1: old player had 150%/50% and grace; new player inherits world with 0 leakage.
+				mp1.ApplyPersonalPvEDamage(true, 150, true, 50);
+				mp1.Kill(50, 1, false, PlayerDeathReason.ByNPC(1));
+				string id2 = System.Guid.NewGuid().ToString("N");
+				MoonlitNeighborsPlayer.ClearSyncRateLimit(1);
+				SendSyncPayload(1, 1, 100, false, Chattiness.Vanilla, id2, false, 100, false, 100);
+				var hReusedSlot = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByItem(npc, p1, sword, ref hReusedSlot, ref damageDone);
+				Check("death-reconnect-slot-reuse",
+					keptAfterDeath && hDisconnected.Damage == 50 && hReconnected.Damage == 65 &&
+					!mp1.OverrideOutgoingPvEDamage && mp1.PersonalOutgoingPvEDamage == 100 &&
+					!mp1.OverrideIncomingPvEDamage && mp1.PersonalIncomingPvEDamage == 100 &&
+					mp1.GraceTicks == 0 && hReusedSlot.Damage == 50);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("DAMAGEPLAYERFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				ResetBalanceConfig();
+				AiSettingsSystem.ClearSession();
+				TraitClassifier.ResetContent();
+				mp0?.ResetForSlotReuse(clearIdentity: true);
+				mp1?.ResetForSlotReuse(clearIdentity: true);
+				MoonlitNeighborsPlayer.ClearAllSyncRateLimits();
+				p0.active = prevP0Active;
+				p0.dead = prevP0Dead;
+				p1.active = prevP1Active;
+				Main.npc[1] = savedNpc1;
+			}
+			Log($"DAMAGEPLAYERFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -2080,6 +2565,8 @@ namespace MoonlitNeighbors.Common.Debug
 				return;
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (DamageMode) { RunDamageWorldFixture(); return; }
+			if (DamagePlayerMode) { RunDamagePlayerFixture(); return; }
+			if (ModCallMode) { RunModCallFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

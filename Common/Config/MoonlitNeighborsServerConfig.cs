@@ -64,6 +64,36 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(100)]
 		public int IncomingPvEDamage;
 
+		[DefaultValue(false)]
+		public bool AllowPersonalOutgoingPvEDamage;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(50)]
+		public int PersonalOutgoingPvEDamageMin;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(150)]
+		public int PersonalOutgoingPvEDamageMax;
+
+		[DefaultValue(false)]
+		public bool AllowPersonalIncomingPvEDamage;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(50)]
+		public int PersonalIncomingPvEDamageMin;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(150)]
+		public int PersonalIncomingPvEDamageMax;
+
 		[Header("PresetKnobs")]
 		[Range(0f, 2f)]
 		[Increment(0.05f)]
@@ -204,6 +234,17 @@ namespace MoonlitNeighbors.Common.Config
 				TownAll = TownSetting.Inherit;
 			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))
 				CritterAll = CritterSetting.Inherit;
+
+			OutgoingPvEDamage = Math.Clamp(OutgoingPvEDamage, 50, 150);
+			IncomingPvEDamage = Math.Clamp(IncomingPvEDamage, 50, 150);
+			PersonalOutgoingPvEDamageMin = Math.Clamp(PersonalOutgoingPvEDamageMin, 50, 150);
+			PersonalOutgoingPvEDamageMax = Math.Clamp(PersonalOutgoingPvEDamageMax, 50, 150);
+			if (PersonalOutgoingPvEDamageMin > PersonalOutgoingPvEDamageMax)
+				PersonalOutgoingPvEDamageMax = PersonalOutgoingPvEDamageMin;
+			PersonalIncomingPvEDamageMin = Math.Clamp(PersonalIncomingPvEDamageMin, 50, 150);
+			PersonalIncomingPvEDamageMax = Math.Clamp(PersonalIncomingPvEDamageMax, 50, 150);
+			if (PersonalIncomingPvEDamageMin > PersonalIncomingPvEDamageMax)
+				PersonalIncomingPvEDamageMax = PersonalIncomingPvEDamageMin;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset

@@ -73,6 +73,13 @@ Mods: {
 			PresetHardcoreDesc: Everything on, minimal mercy. You knew what you clicked.
 			PresetHoldTheTownDesc: Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.
 			PresetCustomDesc: Your own mix.
+			DamageScopeWorld: "{0}% (World)"
+			DamageScopeNeutral: "{0}% (Neutral)"
+			DamageScopeNeutralCalm: 100% (Neutral, Calm)
+			DamageScopePersonal: "{0}% (Personal)"
+			DamageScopePersonalClamped: "{0}% (Personal, clamped to host {1}-{2}%)"
+			DamageScopeWorldDenied: "{0}% (World, host disallows personal)"
+			DamageStatusNotice: "PvE damage: Outgoing {0}, Incoming {1}."
 		}
 		Configs: {
 			MoonlitNeighborsServerConfig: {
@@ -93,6 +100,30 @@ Mods: {
 				IncomingPvEDamage: {
 					Label: Incoming PvE damage
 					Tooltip: Damage taken by players from ordinary hostile enemies. 100 is normal, 50 is half damage, 150 is 150%. Neutral (100) bypasses the modifier entirely.
+				}
+				AllowPersonalOutgoingPvEDamage: {
+					Label: Allow personal outgoing PvE damage
+					Tooltip: When on, players can replace the world outgoing PvE damage setting with their own percentage within the host limits below. Off by default.
+				}
+				PersonalOutgoingPvEDamageMin: {
+					Label: Personal outgoing PvE damage minimum
+					Tooltip: Lowest outgoing PvE damage percentage a player may set when personal tuning is allowed.
+				}
+				PersonalOutgoingPvEDamageMax: {
+					Label: Personal outgoing PvE damage maximum
+					Tooltip: Highest outgoing PvE damage percentage a player may set when personal tuning is allowed.
+				}
+				AllowPersonalIncomingPvEDamage: {
+					Label: Allow personal incoming PvE damage
+					Tooltip: When on, players can replace the world incoming PvE damage setting with their own percentage within the host limits below. Off by default.
+				}
+				PersonalIncomingPvEDamageMin: {
+					Label: Personal incoming PvE damage minimum
+					Tooltip: Lowest incoming PvE damage percentage a player may set when personal tuning is allowed.
+				}
+				PersonalIncomingPvEDamageMax: {
+					Label: Personal incoming PvE damage maximum
+					Tooltip: Highest incoming PvE damage percentage a player may set when personal tuning is allowed.
 				}
 				Level: {
 					Label: Pressure level
@@ -199,6 +230,7 @@ Mods: {
 				DisplayName: Personal Settings
 				Headers: {
 					PersonalPressure: Just you
+					PersonalBalance: Personal PvE damage
 				}
 				PersonalPressure: {
 					Label: Personal pressure
@@ -207,6 +239,22 @@ Mods: {
 				ChattinessLevel: {
 					Label: Chattiness
 					Tooltip: Silent means no messages from this mod. Vanilla means warnings and outcomes only. Chatty adds dawn aftermath and leader callouts.
+				}
+				OverrideOutgoingPvEDamage: {
+					Label: Override outgoing PvE damage
+					Tooltip: Off inherits the world outgoing PvE damage setting. On replaces it with your personal percentage when allowed by the host, clamped to host limits.
+				}
+				PersonalOutgoingPvEDamage: {
+					Label: Personal outgoing PvE damage
+					Tooltip: Damage you deal to ordinary hostile enemies when personal override is on and allowed by the host. 100 is neutral. Never multiplies with the world setting.
+				}
+				OverrideIncomingPvEDamage: {
+					Label: Override incoming PvE damage
+					Tooltip: Off inherits the world incoming PvE damage setting. On replaces it with your personal percentage when allowed by the host, clamped to host limits.
+				}
+				PersonalIncomingPvEDamage: {
+					Label: Personal incoming PvE damage
+					Tooltip: Damage you take from ordinary hostile enemies when personal override is on and allowed by the host. 100 is neutral. Never multiplies with the world setting.
 				}
 			}
 		}

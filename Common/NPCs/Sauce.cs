@@ -64,6 +64,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		private string targetKey = "";
 		private float orbitSign = 1f;
 		private TroopPerception perception;
+		private int watchFacingDwellUntilTick;
+		private bool watchFacingWasAway;
 		// Report bookkeeping (#55): where it came from, whose it
 		// was, and whether the report already landed. Killing the
 		// watcher before Withdraw completes means no report:
@@ -85,6 +87,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			targetKey = "";
 			orbitSign = 1f;
 			perception = default;
+			watchFacingDwellUntilTick = 0;
+			watchFacingWasAway = false;
 			reportFaction = Faction.Wilds;
 			reportArc = EntryArc.West;
 			reported = true;
@@ -107,6 +111,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			reportFaction = ModCallApi.FactionFor(npc);
 			reportArc = ArcFrom(npc.Center - player.Center);
 			reported = false;
+			watchFacingDwellUntilTick = now + 60;
+			watchFacingWasAway = !PlayerFacingWatcher(npc, player);
 			// Era-scaled weirdness (#55): pre-hardmode is curious
 			// (orbit/watch only, no feints even from tacticians),
 			// hardmode tests you, post-Plantera may come paired
@@ -175,6 +181,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			};
 		}
 
+		private static bool PlayerFacingWatcher(NPC npc, Player player) =>
+			Math.Sign(npc.Center.X - player.Center.X) == player.direction;
+
 		public override void PostAI(NPC npc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -241,11 +250,19 @@ namespace MoonlitNeighbors.Common.NPCs
 
 			// Noticed: player turns toward it or closes in. Watchers
 			// do not want the fight, they want the report.
-			bool playerFacingIt =
-				Math.Sign(npc.Center.X - player.Center.X) == player.direction;
+			bool playerFacingIt = PlayerFacingWatcher(npc, player);
+			bool facingCueObservable =
+				verdict.State == PerceptionState.Perceived ||
+				verdict.State == PerceptionState.Disabled;
+			if (!playerFacingIt)
+				watchFacingWasAway = true;
+			else if (watchFacingWasAway && now >= watchFacingDwellUntilTick &&
+				facingCueObservable)
+				watchFacingWasAway = false;
 			if (phase == SaucePhase.Watch &&
-				(dist < 520f || (playerFacingIt && dist < 700f &&
-					perception.AgeTicks(now) > 60)))
+				(dist < 520f || (watchFacingWasAway == false &&
+					playerFacingIt && dist >= 520f && dist < 700f &&
+					now >= watchFacingDwellUntilTick && facingCueObservable)))
 			{
 				phase = SaucePhase.Withdraw;
 				phaseUntilTick = now + 60 * 4;

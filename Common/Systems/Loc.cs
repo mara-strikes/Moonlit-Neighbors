@@ -103,7 +103,14 @@ namespace MoonlitNeighbors.Common.Systems
 			["PresetSpiceDesc"] = "Your playthrough got boring. This fixes that, a bit rudely.",
 			["PresetHardcoreDesc"] = "Everything on, minimal mercy. You knew what you clicked.",
 			["PresetHoldTheTownDesc"] = "Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.",
-			["PresetCustomDesc"] = "Your own mix."
+			["PresetCustomDesc"] = "Your own mix.",
+			["DamageScopeWorld"] = "{0}% (World)",
+			["DamageScopeNeutral"] = "{0}% (Neutral)",
+			["DamageScopeNeutralCalm"] = "100% (Neutral, Calm)",
+			["DamageScopePersonal"] = "{0}% (Personal)",
+			["DamageScopePersonalClamped"] = "{0}% (Personal, clamped to host {1}-{2}%)",
+			["DamageScopeWorldDenied"] = "{0}% (World, host disallows personal)",
+			["DamageStatusNotice"] = "PvE damage: Outgoing {0}, Incoming {1}."
 		};
 
 		public static LocMsg M(string key, params object[] args)

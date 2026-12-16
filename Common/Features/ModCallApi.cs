@@ -13,11 +13,10 @@ namespace MoonlitNeighbors.Common.Features
 	// ambient fallback, so registering is an upgrade, never a
 	// requirement. No compat patches needed to coexist.
 	//
-	// INTEGRATION NOTE: MoonlitNeighbors.cs must route Mod.Call here:
-	//   public override object Call(params object[] args) =>
-	//       ModCallApi.HandleCall(args);
-	// Until that one line lands, calls return null and nothing
-	// breaks; the classifier fallback covers unregistered enemies.
+	// Routed from MoonlitNeighbors.Call(params object[] args) in
+	// MoonlitNeighbors.cs. See docs/mod-call.md for a working
+	// integration example (optional discovery, version check,
+	// RegisterEnemy, RegisterFaction, OptOut).
 	//
 	// Calls (first arg is the verb, string, case-insensitive):
 	//   "RegisterEnemy", int npcType, string movement, string attack,
@@ -51,6 +50,12 @@ namespace MoonlitNeighbors.Common.Features
 		// vanilla seed table.
 		private static readonly Dictionary<int, Faction> FactionOverrides =
 			new Dictionary<int, Faction>();
+
+		public static void ResetContent()
+		{
+			FactionOverrides.Clear();
+			lastAddAttentionTick = -100000;
+		}
 
 		public static object HandleCall(object[] args)
 		{
