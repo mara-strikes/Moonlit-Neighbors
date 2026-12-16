@@ -144,8 +144,11 @@ namespace MoonlitNeighbors.Common.NPCs
 		private struct LightCell { public float Value; public int Tick; }
 		private static readonly Dictionary<long, LightCell> LightCache =
 			new Dictionary<long, LightCell>(512);
+		private static readonly Queue<long> LightEvictionQueue =
+			new Queue<long>(LightCacheCap);
 		private const int LightTtl = 30;
 		private const int LightCacheCap = 4096;
+		public static int LightCacheCount => LightCache.Count;
 
 		public static float LightAt(Vector2 worldPos)
 		{
@@ -162,23 +165,16 @@ namespace MoonlitNeighbors.Common.NPCs
 			float v = SampleLight(tx, ty);
 			if (!LightCache.ContainsKey(key) && LightCache.Count >= LightCacheCap)
 			{
-				long oldestKey = 0;
-				int oldestTick = int.MaxValue;
-				bool found = false;
-				int scanned = 0;
-				foreach (var entry in LightCache)
+				while (LightEvictionQueue.Count > 0)
 				{
-					if (!found || entry.Value.Tick < oldestTick)
-					{
-						oldestKey = entry.Key;
-						oldestTick = entry.Value.Tick;
-						found = true;
-					}
-					if (++scanned >= 64)
+					long evictKey = LightEvictionQueue.Dequeue();
+					if (LightCache.Remove(evictKey))
 						break;
 				}
-				if (found)
-					LightCache.Remove(oldestKey);
+			}
+			if (!LightCache.ContainsKey(key))
+			{
+				LightEvictionQueue.Enqueue(key);
 			}
 			LightCache[key] = new LightCell { Value = v, Tick = now };
 			return v;
@@ -221,7 +217,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			return Math.Max(engine, fallback * 0.9f);
 		}
 
-		public static void ClearLightCache() => LightCache.Clear();
+		public static void ClearLightCache()
+		{
+			LightCache.Clear();
+			LightEvictionQueue.Clear();
+		}
 
 		// Strongest placed light source within 12 tiles, linear
 		// falloff. Only runs on a light-cache miss (4-tile cell,
