@@ -1814,6 +1814,12 @@ namespace MoonlitNeighbors.Common.Debug
 		//  phase 1 torch at player: Perceived, closes
 		//  phase 2 torch at enemy only, player dark: still
 		//          Unperceived (max(light) regression check)
+		//  phases 3-5 (#127 split): same cave, pure-function
+		//          PerceptionRange logs at detection 0, 1, 2
+		//          for a light-hating profile (zombie) and a
+		//          light-loving one, plus avoidance scaling
+		//          logged as visible config values. Rig runs
+		//          these headless; no live claim is made here.
 		private static void RunDarkSetup()
 		{
 			int sx = Main.spawnTileX;
@@ -1831,6 +1837,15 @@ namespace MoonlitNeighbors.Common.Debug
 			Main.dayTime = false;
 			Main.time = 1000;
 			Log($"dark setup caveTile={sx},{darkCaveY} level={config.Level} mutualDarkness={config.MutualDarknessEnabled}");
+			// #127 fixture: detection bend vs avoidance, pure
+			// function, log-only (rig fixture section of #127).
+			var hater = new AffinityProfile { Light = -0.8f };
+			var lover = new AffinityProfile { Light = 0.9f };
+			foreach (float det in new[] { 0f, 1f, 2f })
+			{
+				Log($"light127 det={det} haterDarkRange={Affinities.PerceptionRange(0.1f, 0.1f, hater, det):F0} haterLitRange={Affinities.PerceptionRange(0.1f, 0.9f, hater, det):F0} loverLitRange={Affinities.PerceptionRange(0.1f, 0.9f, lover, det):F0} loverDarkRange={Affinities.PerceptionRange(0.9f, 0.1f, lover, det):F0}");
+			}
+			Log($"light127 config detection={config.LightDetectionStrength} avoidance={config.LightAvoidanceStrength} affinity={config.AffinityStrength}");
 		}
 
 		public override void PostUpdateWorld()

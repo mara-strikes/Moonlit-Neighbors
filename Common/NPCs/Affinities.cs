@@ -285,19 +285,60 @@ namespace MoonlitNeighbors.Common.NPCs
 		public static float PerceptionRange(float lightNpc,
 			float lightPlayer, AffinityProfile profile)
 		{
+			// Detection tuning (#127) reads the live config so
+			// every consumer agrees: Perception.Evaluate,
+			// Behaviour sight range, and CanPerceive all funnel
+			// through here. Null config (early load) means 1.
+			return PerceptionRange(lightNpc, lightPlayer, profile,
+				LightDetectionStrength());
+		}
+
+		// Pure form, testable without a loaded config: scales
+		// ONLY the taste bend on range. At 0 the bend is flat
+		// (light-lovers and light-haters see equally far) but
+		// base mutual-darkness sight still applies, so a dark
+		// player stays hard to spot however this is tuned.
+		public static float PerceptionRange(float lightNpc,
+			float lightPlayer, AffinityProfile profile,
+			float detectionStrength)
+		{
 			float vis = MathHelper.Clamp(lightPlayer, 0f, 1f);
 			float range = MathHelper.Lerp(130f, 1500f, MathF.Sqrt(vis));
 			// Observer adaptation: dark-adapted eyes pick a lit
 			// target out further; glare-adapted eyes lose a dark
-			// one sooner.
+			// one sooner. This is seeing, not taste, so the
+			// detection knob (#127) does not scale it.
 			float glare = MathHelper.Clamp(lightNpc - lightPlayer, 0f, 1f);
 			float beacon = MathHelper.Clamp(lightPlayer - lightNpc, 0f, 1f);
 			range *= 1f - 0.35f * glare + 0.15f * beacon;
-			// Element adaptation from taste.
-			range *= profile.Light >= 0f
-				? 0.85f + 0.35f * vis * profile.Light
-				: 1.25f - 0.45f * vis * -profile.Light;
+			// Element adaptation from taste, scaled by the
+			// separate detection knob (#127): 0 flattens the
+			// bend to a neutral 1x, 1 is the old behaviour.
+			// Rebasing the old factors as 1 + bend keeps strength
+			// 1 exact and makes strength 0 a true neutral 1x:
+			// lovers 0.85 + 0.35*vis*Light, haters 1.25 -
+			// 0.45*vis*-Light.
+			float bend = profile.Light >= 0f
+				? -0.15f + 0.35f * vis * profile.Light
+				: 0.25f - 0.45f * vis * -profile.Light;
+			range *= 1f + bend * MathHelper.Clamp(detectionStrength, 0f, 2f);
 			return MathHelper.Clamp(range, 90f, 1800f);
+		}
+
+		internal static float LightDetectionStrength()
+		{
+			var config = ModContent.GetInstance<
+				MoonlitNeighborsServerConfig>();
+			return config == null ? 1f
+				: MathHelper.Clamp(config.LightDetectionStrength, 0f, 2f);
+		}
+
+		internal static float LightAvoidanceStrength()
+		{
+			var config = ModContent.GetInstance<
+				MoonlitNeighborsServerConfig>();
+			return config == null ? 1f
+				: MathHelper.Clamp(config.LightAvoidanceStrength, 0f, 2f);
 		}
 
 		public static bool CanPerceive(NPC npc, Player player,
@@ -700,9 +741,16 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Light: haters in bright light want out; lovers in
 			// darkness drift toward glow. Direction from cached
 			// neighbour probes, no new sampling cost class.
-			float lightPain = profile.Light < 0f
+			// Avoidance has its own knob (#127), independent of
+			// the detection bend in PerceptionRange: 0 removes
+			// light steering while leaving aquifer, ground,
+			// armor, and weapon tastes, and all sight, intact.
+			// 1 is the old behaviour; the shared AffinityStrength
+			// still applies on the final steer weight below.
+			float lightPain = (profile.Light < 0f
 				? -profile.Light * MathHelper.Clamp((light - 0.45f) / 0.55f, 0f, 1f)
-				: profile.Light * MathHelper.Clamp((0.25f - light) / 0.25f, 0f, 1f);
+				: profile.Light * MathHelper.Clamp((0.25f - light) / 0.25f, 0f, 1f))
+				* Affinities.LightAvoidanceStrength();
 			if (lightPain > discomfort)
 			{
 				Vector2 dir = LightGradient(npc.Center,

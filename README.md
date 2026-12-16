@@ -96,7 +96,8 @@ the mod argues with you only as much as you let it.
   repeated damage from one weapon class teaches an enemy to keep
   its distance from that class. Dumb enemies barely feel any of
   this; unknown modded enemies get a capped, weather-only version.
-  Optional, with a strength slider.
+  Optional, with a strength slider. Light steering has its own
+  strength slider, separate from how light bends sight (#127).
 - **Darkness cuts both ways.** Vanilla enemies home in on you in
   pitch black for no reason. Here, perception range depends on
   the light on you: stand in darkness and smart enemies genuinely
@@ -105,7 +106,8 @@ the mod argues with you only as much as you let it.
   into darkness is glare-blinded like you would be. Go dark
   mid-fight and they head for your last seen spot and hesitate.
   Optional toggle; dumb enemies, bosses, and event enemies keep
-  vanilla behaviour.
+  vanilla behaviour. How much light taste bends sight has its
+  own slider, separate from light steering (#127).
 - **Tower defence, if you want it.** Defence rating from walls,
   traps, doors, and lights. Campfires and lanterns slow raiders.
   Doors barricade during raids and reopen after. Drop a gold

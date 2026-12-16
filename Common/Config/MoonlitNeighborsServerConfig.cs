@@ -173,6 +173,25 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float AffinityStrength;
 
+		// Issue #127: light taste, tuned on its two uses
+		// independently. Both default to 1, which is exactly the
+		// old single-taste behaviour. Detection strength scales
+		// only the profile bend on perception range (mutual
+		// darkness base sight still applies at 0); avoidance
+		// strength scales only the light steering in
+		// affinities (other tastes still apply at 0).
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float LightDetectionStrength;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float LightAvoidanceStrength;
+
 		// Default on.
 		[DefaultValue(true)]
 		public bool ScentEnabled;
