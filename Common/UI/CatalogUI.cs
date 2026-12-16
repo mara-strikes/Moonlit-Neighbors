@@ -46,6 +46,28 @@ namespace MoonlitNeighbors.Common.UI
 
 		public bool IsOpen => open;
 
+		// World boundary (#152): one state instance is created at
+		// mod load and reused across worlds, so world-specific
+		// editor state (scope, selection, pending edit, focus,
+		// query, status and the internal clipboard) must be
+		// dropped here, otherwise world A's choices leak into
+		// world B - including a World-scope apply and a keyboard
+		// capture - when the mod is never unloaded. Same-world
+		// Close/Open is untouched: deliberate reopen keeps the
+		// editor exactly as left.
+		public override void ClearWorld() => ResetForWorldExit();
+
+		public override void OnWorldUnload() => ResetForWorldExit();
+
+		private void ResetForWorldExit()
+		{
+			if (open)
+				Close();
+			userInterface?.SetState(null);
+			state?.ResetForWorldExit();
+			CatalogClipboard.Clear();
+		}
+
 		public void Toggle()
 		{
 			if (open)
@@ -72,7 +94,8 @@ namespace MoonlitNeighbors.Common.UI
 
 		public void Close()
 		{
-			userInterface.SetState(null);
+			if (userInterface != null)
+				userInterface.SetState(null);
 			open = false;
 		}
 
@@ -170,6 +193,7 @@ namespace MoonlitNeighbors.Common.UI
 		private UITextPanel<string> pasteButton;
 
 		private string query = "";
+		public string QueryForTest => query;
 		public bool SearchFocused { get; private set; }
 		private CreatureCategory filterCategory = CreatureCategory.None;
 		private bool filterRecent;
@@ -177,12 +201,26 @@ namespace MoonlitNeighbors.Common.UI
 		private int scroll;
 		private int selectedType;
 		private bool hasSelection;
+		public bool HasSelectionForTest => hasSelection;
+		public int SelectedTypeForTest => selectedType;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
+		public AiScope ScopeForTest => scope;
 		private int pendingSetting;
+		public int PendingSettingForTest => pendingSetting;
 		private int lastRevision = -1;
 		private string lastQuery;
+		public int LastRevisionForTest => lastRevision;
+		public string LastQueryForTest => lastQuery;
+		public int ResultsCountForTest => results.Count;
 		private readonly List<int> results = new List<int>();
 		private KeyboardState previousKeys;
+
+		// World-boundary frame (#152): the editor reset by
+		// ResetForWorldExit cleared everything listed here, and
+		// no world-A frame has been read since. Used only to tell
+		// "editor already clean" (first open after exit) from
+		// "editor deliberately changed this world".
+		private bool resetForWorldExit;
 
 		private static readonly string[] FilterNames =
 			{ "All", "Recent", "Changed", "Hostile", "Town", "Critter" };
@@ -206,7 +244,11 @@ namespace MoonlitNeighbors.Common.UI
 			searchBox.Top.Set(38f, 0f);
 			searchBox.Width.Set(530f, 0f);
 			searchBox.Height.Set(30f, 0f);
-			searchBox.OnLeftClick += (evt, el) => SearchFocused = true;
+			searchBox.OnLeftClick += (evt, el) =>
+			{
+				SearchFocused = true;
+				resetForWorldExit = false;
+			};
 			panel.Append(searchBox);
 
 			for (int i = 0; i < filterButtons.Length; i++)
@@ -253,7 +295,11 @@ namespace MoonlitNeighbors.Common.UI
 				button.Top.Set(420f, 0f);
 				button.Width.Set(62f, 0f);
 				button.Height.Set(26f, 0f);
-				button.OnLeftClick += (evt, el) => pendingSetting = captured;
+				button.OnLeftClick += (evt, el) =>
+				{
+					pendingSetting = captured;
+					resetForWorldExit = false;
+				};
 				panel.Append(button);
 				settingButtons[i] = button;
 			}
@@ -261,11 +307,14 @@ namespace MoonlitNeighbors.Common.UI
 			scopeButton = MakeButton(346f, "Scope: Session", (evt, el) =>
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
+				resetForWorldExit = false;
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
+				if (resetForWorldExit)
+					return;
 				AiMutationSystem.SendUndo();
 				SetStatus("Undo sent.");
 				lastRevision = -1;
@@ -273,11 +322,12 @@ namespace MoonlitNeighbors.Common.UI
 			resetButton = MakeButton(78f, "Reset", (evt, el) =>
 			{
 				pendingSetting = 0;
+				resetForWorldExit = false;
 				ApplyPending();
 			});
 			copyButton = MakeButton(144f, "Copy", (evt, el) =>
 			{
-				if (!hasSelection)
+				if (!hasSelection || resetForWorldExit)
 					return;
 				CatalogClipboard.CopyFrom(selectedType, CategoryOf(selectedType));
 				SetStatus("Copied this creature's behaviour settings.");
@@ -311,6 +361,7 @@ namespace MoonlitNeighbors.Common.UI
 		private void SetFilter(int index)
 		{
 			SearchFocused = false;
+			resetForWorldExit = false;
 			filterRecent = index == 1;
 			filterChanged = index == 2;
 			filterCategory = index switch
@@ -324,11 +375,56 @@ namespace MoonlitNeighbors.Common.UI
 			lastRevision = -1;
 		}
 
+		// World exit (#152): drop every world-specific editor
+		// choice and release text input, so nothing staged in
+		// world A can be applied, pasted or typed into world B.
+		// ClearWorld and OnWorldUnload both land here (the repo
+		// pattern for stateless resolvers is unchanged: AiPolicy
+		// is not touched). The catalog index refilters on the
+		// next Open via Refresh(true). Same-world reopen keeps
+		// all of this exactly as left - only this reset clears.
+		public void ResetForWorldExit()
+		{
+			hasSelection = false;
+			selectedType = 0;
+			pendingSetting = 0;
+			scope = AiScope.Session;
+			SearchFocused = false;
+			previousKeys = default(KeyboardState);
+			query = "";
+			filterCategory = CreatureCategory.None;
+			filterRecent = false;
+			filterChanged = false;
+			scroll = 0;
+			lastRevision = -1;
+			lastQuery = null;
+			results.Clear();
+			status?.SetText("");
+			scopeButton?.SetText("Session");
+			searchBox?.SetText("Search: ");
+			detail?.SetText("");
+			for (int i = 0; i < settingButtons.Length; i++)
+				settingButtons[i]?.SetText("");
+			for (int i = 0; i < rows.Length; i++)
+			{
+				rows[i]?.SetEntry(-1, "");
+				if (rows[i] != null)
+					rows[i].Selected = false;
+			}
+			for (int i = 0; i < filterButtons.Length; i++)
+				filterButtons[i]?.SetText(FilterNames[i]);
+			resetForWorldExit = true;
+		}
+
 		public void Refresh(bool force)
 		{
+			// A world exit since the last frame means the editor
+			// was already reset; refresh the rows only.
+			bool forceRows = force || resetForWorldExit;
+			resetForWorldExit = false;
 			if (!CreatureCatalog.IsBuilt)
 				return;
-			bool dirty = force || lastRevision != AiPolicy.Revision ||
+			bool dirty = forceRows || lastRevision != AiPolicy.Revision ||
 				lastQuery != query;
 			if (dirty)
 			{
@@ -413,6 +509,7 @@ namespace MoonlitNeighbors.Common.UI
 		private void SelectEntry(int entryIndex)
 		{
 			CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
+			resetForWorldExit = false;
 			selectedType = e.Type;
 			hasSelection = true;
 			pendingSetting = (int)WinningForCategory(e);
@@ -430,6 +527,13 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void RefreshDetail()
 		{
+			if (resetForWorldExit)
+			{
+				detail?.SetText("");
+				for (int i = 0; i < settingButtons.Length; i++)
+					settingButtons[i]?.SetText("");
+				return;
+			}
 			if (!hasSelection)
 			{
 				detail.SetText(results.Count == 0
@@ -476,7 +580,7 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void ApplyPending()
 		{
-			if (!hasSelection)
+			if (!hasSelection || resetForWorldExit)
 				return;
 			CreatureCategory category = CategoryOf(selectedType);
 			AiRuleKind kind = (category & CreatureCategory.Town) != 0
@@ -507,6 +611,8 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void PasteToSelection()
 		{
+			if (resetForWorldExit)
+				return;
 			if (!hasSelection || !CatalogClipboard.Copied.Has)
 			{
 				SetStatus("Nothing copied yet.");
@@ -545,7 +651,11 @@ namespace MoonlitNeighbors.Common.UI
 			lastRevision = -1;
 		}
 
-		private void SetStatus(string text) => status.SetText(text);
+		private void SetStatus(string text)
+		{
+			resetForWorldExit = false;
+			status.SetText(text);
+		}
 
 		public override void Update(GameTime gameTime)
 		{
@@ -561,6 +671,7 @@ namespace MoonlitNeighbors.Common.UI
 			KeyboardState keys = Keyboard.GetState();
 			if (SearchFocused)
 			{
+				resetForWorldExit = false;
 				foreach (Keys key in keys.GetPressedKeys())
 				{
 					if (previousKeys.IsKeyDown(key))

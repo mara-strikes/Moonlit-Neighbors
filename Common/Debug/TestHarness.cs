@@ -488,6 +488,118 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunCatalogExitFixtures();
+		}
+
+		// #152 fixtures: world A leaves World scope, a staged
+		// pending edit, search focus/query, a selection and a
+		// clipboard copy behind; exiting to world B must drop
+		// all of it while leaving world A's rules untouched.
+		// The rig is a dedicated server, so the editor state is
+		// built un-activated and dirtied/checked via its fields
+		// (the same reflection pattern RunScent uses).
+		private static void RunCatalogExitFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGEXITFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGEXITFIXTURE FAIL {name}"); }
+			}
+			System.Reflection.FieldInfo stateSlot = null;
+			System.Reflection.FieldInfo openF = null;
+			CatalogUISystem system = null;
+			object origState = null;
+			object origOpen = null;
+			try
+			{
+				const System.Reflection.BindingFlags priv =
+					System.Reflection.BindingFlags.NonPublic |
+					System.Reflection.BindingFlags.Instance;
+				var state = new CatalogUIState();
+				var scopeF = typeof(CatalogUIState).GetField("scope", priv);
+				var pendF = typeof(CatalogUIState).GetField("pendingSetting", priv);
+				var selF = typeof(CatalogUIState).GetField("selectedType", priv);
+				var hasF = typeof(CatalogUIState).GetField("hasSelection", priv);
+				var queryF = typeof(CatalogUIState).GetField("query", priv);
+				var focusF = typeof(CatalogUIState).GetField("<SearchFocused>k__BackingField", priv);
+				var resetF = typeof(CatalogUIState).GetField("resetForWorldExit", priv);
+				// World A: World scope, staged edit, focus+query,
+				// selection, stale status (via the frame flag).
+				scopeF.SetValue(state, AiScope.World);
+				pendF.SetValue(state, (int)HostileSetting.Tactician);
+				selF.SetValue(state, Terraria.ID.NPCID.CaveBat);
+				hasF.SetValue(state, true);
+				queryF.SetValue(state, "cave");
+				focusF.SetValue(state, true);
+				resetF.SetValue(state, false);
+				CatalogClipboard.CopyFrom(Terraria.ID.NPCID.CaveBat,
+					CreatureCategory.Hostile);
+				int worldRules = AiSettingsSystem.WorldRuleCount;
+				Check("worldA-staged",
+					state.ScopeForTest == AiScope.World &&
+					state.PendingSettingForTest == (int)HostileSetting.Tactician &&
+					state.HasSelectionForTest && state.SearchFocused &&
+					state.QueryForTest == "cave" && CatalogClipboard.Copied.Has);
+				// World exit driver: the system method, with a
+				// state wired in place of the (null) client one.
+				system = ModContent.GetInstance<CatalogUISystem>();
+				stateSlot = typeof(CatalogUISystem).GetField("state", priv);
+				openF = typeof(CatalogUISystem).GetField("open", priv);
+				origState = stateSlot.GetValue(system);
+				origOpen = openF.GetValue(system);
+				stateSlot.SetValue(system, state);
+				openF.SetValue(system, true);
+				system.OnWorldUnload();
+				Check("closed-on-exit", !system.IsOpen);
+				Check("scope-session", state.ScopeForTest == AiScope.Session);
+				Check("selection-cleared",
+					!state.HasSelectionForTest && state.SelectedTypeForTest == 0);
+				Check("pending-cleared", state.PendingSettingForTest == 0);
+				Check("focus-and-query-cleared",
+					!state.SearchFocused && state.QueryForTest == "");
+				Check("frame-flag", (bool)resetF.GetValue(state));
+				Check("clipboard-cleared", !CatalogClipboard.Copied.Has);
+				Check("results-cleared", state.ResultsCountForTest == 0 &&
+					state.LastRevisionForTest == -1 && state.LastQueryForTest == null);
+				Check("world-rules-untouched",
+					AiSettingsSystem.WorldRuleCount == worldRules);
+				// Same-world reopen is preserved: a deliberate
+				// selection after the reset survives Close (no
+				// world exit in between).
+				selF.SetValue(state, Terraria.ID.NPCID.DemonEye);
+				hasF.SetValue(state, true);
+				resetF.SetValue(state, false);
+				system.Close();
+				Check("same-world-kept",
+					state.HasSelectionForTest &&
+					state.SelectedTypeForTest == Terraria.ID.NPCID.DemonEye);
+				// Repeat with the panel closed before exit.
+				openF.SetValue(system, false);
+				system.ClearWorld();
+				Check("reset-when-closed",
+					!state.HasSelectionForTest &&
+					state.ScopeForTest == AiScope.Session);
+				CatalogClipboard.Clear();
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CATALOGEXITFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				// Restore the rig's (null) client slots so the
+				// fixture leaves no game state changed.
+				if (system != null)
+				{
+					stateSlot?.SetValue(system, origState);
+					if (origOpen != null)
+						openF?.SetValue(system, origOpen);
+				}
+				CatalogClipboard.Clear();
+			}
+			Log($"CATALOGEXITFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
