@@ -245,6 +245,7 @@ namespace MoonlitNeighbors.Common.UI
 			hasSelection = false;
 			scope = AiScope.Session;
 			pendingSetting = 0;
+			ClearPendingPaste();
 			lastRevision = -1;
 			lastQuery = null;
 			lastRecentRevision = -1;
@@ -255,6 +256,14 @@ namespace MoonlitNeighbors.Common.UI
 			detail?.SetText("Select a creature to see and change its behaviour.");
 			scopeButton?.SetText("Session");
 			SetSettingButtons(CreatureCategory.None, null);
+		}
+
+		private void ClearPendingPaste()
+		{
+			pendingPaste = null;
+			pendingPreview = "";
+			if (pasteButton != null)
+				pasteButton.SetText("Paste");
 		}
 
 		public override void OnInitialize()
