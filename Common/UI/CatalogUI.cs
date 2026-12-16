@@ -200,6 +200,11 @@ namespace MoonlitNeighbors.Common.UI
 		private bool hasSelection;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
+		// Built paste awaiting confirm (#103): the first Paste
+		// press only previews it, the second press applies it.
+		// Any selection, scope or copy change drops it.
+		private AiChangeRequest[] pendingPaste;
+		private string pendingPreview = "";
 		private int lastRevision = -1;
 		private string lastQuery;
 		private readonly List<int> results = new List<int>();
@@ -305,6 +310,7 @@ namespace MoonlitNeighbors.Common.UI
 			scopeButton = MakeButton(346f, "Scope: Session", (evt, el) =>
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
+				ClearPendingPaste();
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
@@ -324,6 +330,7 @@ namespace MoonlitNeighbors.Common.UI
 				if (!hasSelection)
 					return;
 				CatalogClipboard.CopyFrom(selectedType, CategoryOf(selectedType));
+				ClearPendingPaste();
 				SetStatus("Copied this creature's behaviour settings.");
 			});
 			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
@@ -454,8 +461,28 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
+		private void ClearPendingPaste()
+		{
+			pendingPaste = null;
+			pendingPreview = "";
+			if (pasteButton != null)
+				pasteButton.SetText("Paste");
+		}
+
+		private string NameOf(int type)
+		{
+			for (int i = 0; i < CreatureCatalog.Count; i++)
+			{
+				CatalogEntry e = CreatureCatalog.EntryAt(i);
+				if (e.Type == type)
+					return e.DisplayName;
+			}
+			return "";
+		}
+
 		private void SelectEntry(int entryIndex)
 		{
+			ClearPendingPaste();
 			CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
 			selectedType = e.Type;
 			hasSelection = true;
@@ -500,7 +527,8 @@ namespace MoonlitNeighbors.Common.UI
 				: "";
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope + source);
+				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope + source +
+				pendingPreview);
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
 			SetSettingButtons(e.Category);
 		}
@@ -551,6 +579,15 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void PasteToSelection()
 		{
+			// Second press applies the previewed batch (#103).
+			if (pendingPaste != null)
+			{
+				AiChangeRequest[] batch = pendingPaste;
+				ClearPendingPaste();
+				ApplyPasteBatch(batch);
+				RefreshDetail();
+				return;
+			}
 			if (!hasSelection || !CatalogClipboard.Copied.Has)
 			{
 				SetStatus("Nothing copied yet.");
@@ -568,6 +605,29 @@ namespace MoonlitNeighbors.Common.UI
 					: "Nothing to paste for this creature.");
 				return;
 			}
+			// Preview first (#103): show exactly what paste would
+			// write at the chosen scope, and apply only on the
+			// confirming second Paste press.
+			CatalogClipboard.PreviewLine[] lines =
+				CatalogClipboard.BuildPreview(batch);
+			pendingPaste = batch;
+			pendingPreview = "\nPaste preview (" + scope + "):";
+			bool anyChange = false;
+			foreach (CatalogClipboard.PreviewLine line in lines)
+			{
+				pendingPreview += "\n" + CatalogClipboard.FormatPreviewLine(line, NameOf(line.Type));
+				anyChange |= line.Changed;
+			}
+			pasteButton.SetText("Confirm");
+			RefreshDetail();
+			SetStatus(anyChange
+				? "Paste previewed. Press Paste again to apply."
+				: "Preview: copied settings already in force. Press Paste again to confirm.");
+			return;
+		}
+
+		private void ApplyPasteBatch(AiChangeRequest[] batch)
+		{
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);

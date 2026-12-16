@@ -504,6 +504,30 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("paste-undo-atomic",
 					AiMutation.UndoValidated(5) == MutationResult.Applied &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
+				// Paste preview (#103): describes the batch, flags
+				// the change, mutates nothing, and names the no-op.
+				var preview = CatalogClipboard.BuildPreview(batch);
+				Check("paste-preview-shape",
+					preview.Length == 1 && preview[0].Type == eye &&
+					preview[0].Kind == AiRuleKind.Hostile &&
+					preview[0].Setting == (int)HostileSetting.Vanilla);
+				Check("paste-preview-would-change",
+					preview[0].Changed &&
+					preview[0].Current == (int)HostileSetting.Inherit);
+				Check("paste-preview-no-mutation",
+					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
+				Check("paste-preview-format",
+					CatalogClipboard.FormatPreviewLine(preview[0], "Demon Eye")
+					.Contains("Inherit -> Vanilla"));
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Vanilla);
+				var noopPreview = CatalogClipboard.BuildPreview(batch);
+				Check("paste-preview-noop",
+					noopPreview.Length == 1 && !noopPreview[0].Changed &&
+					CatalogClipboard.FormatPreviewLine(noopPreview[0], "")
+					.Contains("(unchanged)"));
+				Check("paste-preview-empty",
+					CatalogClipboard.BuildPreview(null).Length == 0);
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Inherit);
 				AiSettingsSystem.ClearSession();
 				CatalogClipboard.Clear();
 			}

@@ -126,6 +126,68 @@ namespace MoonlitNeighbors.Common.UI
 			return requests.Count > 0 ? requests.ToArray() : null;
 		}
 
+		// One line of the paste preview (#103): the target type,
+		// the rule kind, and the setting that paste would write
+		// at the chosen scope. Built without mutating policy, so
+		// the panel can show it and wait for an explicit Apply.
+		public struct PreviewLine
+		{
+			public int Type;
+			public AiRuleKind Kind;
+			public int Setting;
+			public int Current;
+			public bool Changed;
+		}
+
+		public static string SettingName(AiRuleKind kind, int setting)
+		{
+			switch (kind)
+			{
+				case AiRuleKind.Hostile:
+					return ((HostileSetting)setting).ToString();
+				case AiRuleKind.Town:
+					return ((TownSetting)setting).ToString();
+				case AiRuleKind.Critter:
+					return ((CritterSetting)setting).ToString();
+				default:
+					return setting.ToString();
+			}
+		}
+
+		// Describe a batch before applying it: a line per change
+		// with the value currently at that scope, so a no-op paste
+		// (target already holds the copied setting) is visible
+		// instead of looking like an apply that did nothing.
+		public static PreviewLine[] BuildPreview(AiChangeRequest[] batch)
+		{
+			if (batch == null || batch.Length == 0)
+				return new PreviewLine[0];
+			var lines = new PreviewLine[batch.Length];
+			for (int i = 0; i < batch.Length; i++)
+			{
+				AiChangeRequest r = batch[i];
+				int current = AiMutation.CurrentSetting(r.Type, r.Kind, r.Scope);
+				lines[i] = new PreviewLine
+				{
+					Type = r.Type,
+					Kind = r.Kind,
+					Setting = r.Setting,
+					Current = current,
+					Changed = current != r.Setting
+				};
+			}
+			return lines;
+		}
+
+		public static string FormatPreviewLine(PreviewLine line, string typeName)
+		{
+			string name = typeName.Length > 0 ? typeName : "Type " + line.Type;
+			string what = line.Changed
+				? SettingName(line.Kind, line.Current) + " -> " + SettingName(line.Kind, line.Setting)
+				: SettingName(line.Kind, line.Setting) + " (unchanged)";
+			return name + " " + line.Kind + ": " + what;
+		}
+
 		public static void Clear() => Copied = default;
 	}
 }
