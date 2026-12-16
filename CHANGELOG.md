@@ -5,6 +5,14 @@ CalVer appears only as a build stamp in package filenames. Save compatibility is
 the adaptation ledger and leader records persist across saves unless a
 release says otherwise.
 
+## Unreleased
+
+- Tactics tuning (#120): repositioning now triggers on damage
+  taken from one attacker inside a 1 second window instead of
+  one hit (Instinct 10% of max life, Cunning/Tactician 6%,
+  thresholds unchanged), so sustained weak hits reposition an
+  enemy the way one heavy hit always did.
+
 ## 0.1.0 — first staged build (package stamp 26.12.15)
 
 First packaged build of Moonlit Neighbors from merged main. A living-world

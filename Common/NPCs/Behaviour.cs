@@ -100,6 +100,45 @@ namespace MoonlitNeighbors.Common.NPCs
 		public static Intelligence TierFor(NPC npc, EnemyTraits traits) =>
 			AiPolicy.Resolve(npc, traits).Tier;
 
+		// Damage needed before an enemy repositions (#120): a
+		// share of lifeMax taken inside one short window, not one
+		// hit. The thresholds themselves are unchanged from the
+		// old single-hit rule (Instinct 10%, Cunning/Tactician
+		// 6%); what changed is that sustained fire now adds up
+		// to them, so fast weak hits reposition an enemy the way
+		// one slow heavy hit always did, while a lone glancing
+		// hit still does not move it. Dumb never repositions.
+		// The window is fixed from its first hit (tumbling, not
+		// sliding): damage after it expires starts a fresh one.
+		public const int DamageWindowTicks = 60; // 1s at 60 ticks/s
+
+		public static float RepositionThreshold(Intelligence tier) => tier switch
+		{
+			Intelligence.Instinct => 0.10f,
+			Intelligence.Cunning => 0.06f,
+			Intelligence.Tactician => 0.06f,
+			_ => float.MaxValue
+		};
+
+		public static bool DamageTriggersReposition(Intelligence tier,
+			int lifeMax, int windowDamage) => lifeMax > 0 &&
+			windowDamage / (float)lifeMax >= RepositionThreshold(tier);
+
+		// Adds one hit to the rolling window. The window restarts
+		// (only this hit counts) when it has expired, when the
+		// attacker changes, or when no window is open; otherwise
+		// damage accumulates. Non-positive damage adds nothing.
+		public static int WindowDamage(int windowStartTick, int windowDamage,
+			int windowAttacker, int now, int attacker, int damageDone)
+		{
+			if (damageDone <= 0)
+				return windowDamage;
+			if (windowAttacker != attacker || windowStartTick <= 0 ||
+				now - windowStartTick > DamageWindowTicks)
+				return damageDone;
+			return windowDamage + damageDone;
+		}
+
 		// True when policy releases this NPC entirely (explicit
 		// Vanilla rule or a final safety exclusion): no Moonlit
 		// steering, panic, morale or perception may touch it.
@@ -594,6 +633,12 @@ namespace MoonlitNeighbors.Common.NPCs
 		private bool released;
 		private int repositionUntilTick;
 		private int repositionCooldownUntilTick;
+		// #120 damage window: hits from one attacker
+		// inside DamageWindowTicks add up toward the tier
+		// threshold instead of each being judged alone.
+		private int damageWindowStartTick;
+		private int damageWindowDamage;
+		private int damageWindowAttacker = -1;
 		private int panicUntilTick;
 		private PanicMode panic = PanicMode.None;
 		private int lastAttacker = -1;
@@ -626,6 +671,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			released = false;
 			repositionUntilTick = 0;
 			repositionCooldownUntilTick = 0;
+			damageWindowStartTick = 0;
+			damageWindowDamage = 0;
+			damageWindowAttacker = -1;
 			panicUntilTick = 0;
 			panic = PanicMode.None;
 			lastAttacker = -1;
@@ -815,28 +863,50 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (released)
 				return; // policy release (#75): no damage reaction
 			int now = (int)Main.GameUpdateCount;
+			// Accumulate before the cooldown gate so sustained
+			// fire keeps filling the window; it still cannot
+			// trigger mid-cooldown, and the window expires long
+			// before any cooldown does, so nothing stale fires
+			// when the cooldown lifts.
+			int windowDamage = Behaviour.WindowDamage(damageWindowStartTick,
+				damageWindowDamage, damageWindowAttacker, now, attacker,
+				damageDone);
+			if (damageWindowAttacker != attacker ||
+				damageWindowStartTick <= 0 ||
+				now - damageWindowStartTick > Behaviour.DamageWindowTicks)
+				damageWindowStartTick = now;
+			// After a trigger below the window is cleared, so
+			// this guard must not resurrect a cleared window's
+			// start tick for the next hit.
+			if (damageWindowDamage == 0 && windowDamage == damageDone &&
+				damageDone > 0)
+				damageWindowStartTick = now;
+			damageWindowDamage = windowDamage;
+			damageWindowAttacker = attacker;
 			if (now < repositionCooldownUntilTick || Panic != PanicMode.None)
 				return;
 			if (npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
 				return;
-
-			float burst = npc.lifeMax > 0 ? damageDone / (float)npc.lifeMax : 0f;
 
 			switch (tier)
 			{
 				case Intelligence.Dumb:
 					return;
 				case Intelligence.Instinct:
-					if (burst < 0.10f)
+					if (!Behaviour.DamageTriggersReposition(tier, npc.lifeMax, windowDamage))
 						return;
+					damageWindowDamage = 0;
+					damageWindowStartTick = 0;
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
 						p.Center, 0.20f, 25, 0f, SteerPriority.High,
 						SteerOwner.Behaviour);
 					repositionCooldownUntilTick = now + 90;
 					break;
 				default: // Cunning, Tactician
-					if (burst < 0.06f)
+					if (!Behaviour.DamageTriggersReposition(tier, npc.lifeMax, windowDamage))
 						return;
+					damageWindowDamage = 0;
+					damageWindowStartTick = 0;
 					// Step off the line: perpendicular anchor, side
 					// chosen per individual so a squad spreads
 					// instead of shuffling in unison.

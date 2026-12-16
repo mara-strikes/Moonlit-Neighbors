@@ -41,12 +41,12 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
+		private static bool DamageMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_DAMAGE") == "1";
 		private static bool FarMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
-		private static bool DamageMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_DAMAGE") == "1";
 		private static bool DamagePlayerMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_DAMAGEPLAYER") == "1";
 		private static bool ModCallMode =>
@@ -1202,6 +1202,86 @@ namespace MoonlitNeighbors.Common.Debug
 				Main.npc[1] = savedNpc1;
 			}
 			Log($"DAMAGEPLAYERFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #120 fixtures: pure window/threshold calls, no NPC or
+		// fight needed. Proves sustained weak hits add up to the
+		// old single-hit thresholds, an expired or foreign
+		// window restarts, and no hit size triggers Dumb.
+		private static void RunDamageFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"REPOSITIONFIXTURE PASS {name}"); }
+				else { fail++; Log($"REPOSITIONFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				const int life = 1000;
+				Check("cunning-single-at-threshold",
+					Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, 60));
+				Check("cunning-single-below-threshold",
+					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, 59));
+				Check("tactician-single-at-threshold",
+					Behaviour.DamageTriggersReposition(Intelligence.Tactician, life, 60));
+				Check("instinct-single-at-threshold",
+					Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, 100));
+				Check("instinct-single-below-threshold",
+					!Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, 99));
+				Check("dumb-never-triggers",
+					!Behaviour.DamageTriggersReposition(Intelligence.Dumb, life, 1000));
+				Check("zero-life-never-triggers",
+					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, 0, 9999));
+				// Sustained fire: three 20-damage hits inside the
+				// window reach the Cunning threshold only together.
+				int w = Behaviour.WindowDamage(0, 0, -1, 100, 0, 20);
+				w = Behaviour.WindowDamage(100, w, 0, 115, 0, 20);
+				Check("cunning-two-weak-hits-below",
+					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, w));
+				w = Behaviour.WindowDamage(100, w, 0, 130, 0, 20);
+				Check("cunning-three-weak-hits-trigger",
+					Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, w));
+				// Same idea at the Instinct threshold: 33+33+33
+				// stays under 10%, one more point crosses it.
+				w = Behaviour.WindowDamage(100, 66, 0, 140, 0, 33);
+				Check("instinct-sustained-below",
+					!Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, w));
+				w = Behaviour.WindowDamage(100, w, 0, 150, 0, 1);
+				Check("instinct-sustained-crosses",
+					Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, w));
+				// Edge of the window still counts; past it restarts.
+				Check("window-edge-inclusive",
+					Behaviour.WindowDamage(100, 50, 0, 160, 0, 10) == 60);
+				Check("window-expired-restarts",
+					Behaviour.WindowDamage(100, 50, 0, 161, 0, 10) == 10);
+				// A different attacker does not inherit the window.
+				Check("attacker-change-restarts",
+					Behaviour.WindowDamage(100, 50, 0, 110, 1, 20) == 20 &&
+					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, life,
+						Behaviour.WindowDamage(100, 50, 0, 110, 1, 20)));
+				// A cleared window (post-trigger) starts fresh.
+				Check("cleared-window-restarts",
+					Behaviour.WindowDamage(0, 0, 0, 500, 0, 30) == 30);
+				// Zero/negative damage (heal ticks, odd modded
+				// hits) never fills or restarts the window.
+				Check("zero-damage-adds-nothing",
+					Behaviour.WindowDamage(100, 50, 0, 110, 0, 0) == 50);
+				Check("negative-damage-adds-nothing",
+					Behaviour.WindowDamage(100, 50, 0, 110, 0, -25) == 50);
+				foreach (int lm in new[] { 40, 200, 1000, 10000 })
+					foreach (Intelligence t in new[] { Intelligence.Instinct,
+						Intelligence.Cunning, Intelligence.Tactician })
+						Log($"REPOSITIONFIXTURE threshold tier={t} lifeMax={lm} " +
+							$"damageNeeded>={(int)Math.Ceiling(Behaviour.RepositionThreshold(t) * lm)}");
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"REPOSITIONFIXTURE EXCEPTION: {e}");
+			}
+			Log($"REPOSITIONFIXTURE DONE pass={pass} fail={fail}");
+			Log("HARNESS DONE");
 		}
 
 		private static void Step(int ticks)
@@ -2618,7 +2698,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (!Enabled)
 				return;
 			if (PolicyMode) { RunPolicyFixtures(); return; }
-			if (DamageMode) { RunDamageWorldFixture(); return; }
+			if (DamageMode) { RunDamageFixtures(); RunDamageWorldFixture(); return; }
 			if (DamagePlayerMode) { RunDamagePlayerFixture(); return; }
 			if (ModCallMode) { RunModCallFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
