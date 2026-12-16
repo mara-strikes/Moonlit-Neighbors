@@ -76,6 +76,16 @@ namespace MoonlitNeighbors.Common.NPCs
 			(int)Main.GameUpdateCount < phaseUntilTick ? phase : SaucePhase.None;
 		public bool OnCooldown => (int)Main.GameUpdateCount < cooldownUntilTick;
 
+		// Test-harness arm (#154): the rig drives PostAI directly
+		// while GameUpdateCount stands still, so the fixture sets
+		// the phase and an already-expired tick the way the real
+		// schedule would: a Withdraw whose deadline has arrived.
+		internal void ArmWithdrawForTest()
+		{
+			phase = SaucePhase.Withdraw;
+			phaseUntilTick = (int)Main.GameUpdateCount;
+		}
+
 		private void ResetState()
 		{
 			phase = SaucePhase.None;
@@ -162,6 +172,46 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 		}
 
+		// Eligibility re-read at the moment of credit (#154):
+		// the scheduled checks in PostAI run every 20 ticks, and
+		// anything that changed since the last one (target left,
+		// died, or the slot was reused; watcher unusable or
+		// fleeing; Calm/PresenceEnabled switched off) must not
+		// retroactively earn a report. Vanilla release (#75)
+		// goes through the same resolver steering uses, so a
+		// type set to Vanilla mid-watch gets no credit either.
+		private bool WithdrawEligible(NPC npc)
+		{
+			if (targetPlayer < 0 || targetPlayer >= Main.maxPlayers)
+				return false;
+			Player player = Main.player[targetPlayer];
+			if (player == null || !player.active || player.dead)
+				return false;
+			if (player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey != targetKey)
+				return false;
+			if (!BehaviourSystem.Usable(npc) ||
+				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
+				return false;
+			if (Behaviour.IsReleased(npc, TraitClassifier.Classify(npc)))
+				return false;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			return config == null || (config.Level != MoonlitNeighborsLevel.Calm &&
+				config.PresenceEnabled);
+		}
+
+		// Ends the watch touching only watcher-owned state:
+		// the Sauce-owned steer is cleared, the pending report
+		// is dropped (reported = true, so no later tick can
+		// credit it), and the target slot/key are forgotten.
+		private void EndWatch(NPC npc)
+		{
+			phase = SaucePhase.None;
+			targetPlayer = -1;
+			targetKey = "";
+			reported = true;
+			SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+		}
+
 		private static TroopPerception Snapshot(NPC npc, Player player, int now)
 		{
 			float dist = Vector2.Distance(npc.Center, player.Center);
@@ -195,13 +245,15 @@ namespace MoonlitNeighbors.Common.NPCs
 				}
 				else
 				{
-					// Withdraw completed alive: it got away and
-					// the report lands. Death mid-phase never
-					// reaches here, so killing it is counterplay.
-					ReportEscape();
-					phase = SaucePhase.None;
-					targetPlayer = -1;
-					SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+					// Withdraw completed alive: revalidate on
+					// this tick before the report lands (#154).
+					// Eligibility changes since the last
+					// scheduled check cancel the credit; death
+					// mid-phase never reaches here, so killing
+					// it is still counterplay.
+					if (WithdrawEligible(npc))
+						ReportEscape();
+					EndWatch(npc);
 					return;
 				}
 			}
@@ -211,10 +263,10 @@ namespace MoonlitNeighbors.Common.NPCs
 			bool playerValid = player != null && player.active && !player.dead &&
 				player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey == targetKey;
 			if (!playerValid || !BehaviourSystem.Usable(npc) ||
-				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
+				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing ||
+				Behaviour.IsReleased(npc, TraitClassifier.Classify(npc)))
 			{
-				phase = SaucePhase.None;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				EndWatch(npc);
 				return;
 			}
 
@@ -222,8 +274,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (config != null && (config.Level == MoonlitNeighborsLevel.Calm ||
 				!config.PresenceEnabled))
 			{
-				phase = SaucePhase.None;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				EndWatch(npc);
 				return;
 			}
 

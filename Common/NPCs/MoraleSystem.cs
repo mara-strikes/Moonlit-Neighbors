@@ -139,6 +139,12 @@ namespace MoonlitNeighbors.Common.NPCs
 		public bool IsLeader { get; private set; }
 		public bool IsFleeing => (int)Main.GameUpdateCount < fleeUntilTick;
 
+		// Test-harness arm (#154): GameUpdateCount stands still
+		// under direct PostAI drives, so IsFleeing needs an
+		// already-live until-tick rather than a future deadline.
+		internal void ArmFleeingForTest() =>
+			fleeUntilTick = (int)Main.GameUpdateCount + 1;
+
 		// Slot reuse must never inherit marks/flee state (#37).
 		private void ResetState()
 		{

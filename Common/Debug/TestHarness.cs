@@ -43,6 +43,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
+		private static bool WatchMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_WATCH") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -1882,8 +1884,267 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// #154 fixture: a watcher whose Withdraw expiry has arrived
+		// is revalidated on that tick before any escape report can
+		// land. Each case arms a fresh watcher (BeginWatch plus a
+		// live Sauce-owned steer), snapshots DirectorSystem
+		// attention and every faction's ArcDeaths, flips exactly one
+		// eligibility condition, and calls PostAI once on the expiry
+		// tick (armed via the test hooks, since GameUpdateCount
+		// stands still in the harness); the uninterrupted case
+		// must credit exactly once.
+		// Every case calls PostAI again afterwards: a cancelled
+		// watch must stay cancelled (pending report dropped), and
+		// the credited case must not double-credit. Slot-reuse is
+		// simulated by swapping the stable identity behind the
+		// player's name fallback. Run with HYSTEST_WATCH=1.
+		private static void RunWatchExpiryFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"WATCHFIXTURE PASS {name}"); }
+				else { fail++; Log($"WATCHFIXTURE FAIL {name}"); }
+			}
+			Player player = Main.player[0];
+			// Captured before any mutation below, so the finally
+			// actually restores the slot it borrowed.
+			bool savedActive = player.active;
+			bool savedDead = player.dead;
+			string savedName = player.name;
+			Vector2 savedPosition = player.position;
+			int savedLife = player.statLife;
+			int savedLifeMax = player.statLifeMax;
+			bool savedImmune = player.immune;
+			int savedImmuneTime = player.immuneTime;
+			player.active = true;
+			player.dead = false;
+			player.name = "hystest-watch";
+			FarEnsureModPlayer(player);
+			player.position = new Vector2(Main.spawnTileX * 16f, Main.spawnTileY * 16f);
+			player.statLife = player.statLifeMax = 1000;
+			player.immune = true;
+			player.immuneTime = 100000;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			MoonlitNeighborsLevel savedCfgLevel = config.Level;
+			bool savedPresence = config.PresenceEnabled;
+			int slot = -1;
+			const System.Reflection.BindingFlags privInst =
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Instance;
+			var stableField = typeof(MoonlitNeighborsPlayer).GetField("stableId", privInst);
+			string savedStable = (string)stableField.GetValue(player.GetModPlayer<MoonlitNeighborsPlayer>());
+			void SetStable(string id) =>
+				stableField.SetValue(player.GetModPlayer<MoonlitNeighborsPlayer>(), id);
+			// Known ledger starting point: attention at zero and
+			// every ArcDeaths cell cleared, so one report is exactly
+			// one arc cell moving by -0.5 and a small attention gain.
+			// Capture first and restore in the finally: ClearWorld
+			// would wipe night/probe state that cannot be restored
+			// from here, and a reused rig world must keep its
+			// campaign memory. Zeroing via a negative AddAttention
+			// is exact (negative amounts bypass the preset gain).
+			var savedLedger = Snap();
+			DirectorSystem.AddAttention(-DirectorSystem.Attention);
+			foreach (Faction f in Enum.GetValues(typeof(Faction)))
+			{
+				FactionMemory mem = ThreatLedger.Instance.Of(f);
+				for (int a = 0; a < mem.ArcDeaths.Length; a++)
+					mem.ArcDeaths[a] = 0f;
+			}
+			NPC Arm()
+			{
+				// Fresh identity each case: the old occupant is gone.
+				player.active = true;
+				player.dead = false;
+				player.name = "hystest-watch";
+				SetStable("hystest-watch-a");
+				player.immune = true;
+				player.immuneTime = 100000;
+				player.position = new Vector2(Main.spawnTileX * 16f, Main.spawnTileY * 16f);
+				player.Center = player.position + player.Size / 2f;
+				config.Level = MoonlitNeighborsLevel.Stirring;
+				config.PresenceEnabled = true;
+				AiSettingsSystem.ClearSession();
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active && !Main.npc[i].townNPC)
+						Main.npc[i].active = false;
+				Vector2 west = player.Center + new Vector2(-900f, 0f);
+				// PostAI only acts on its scheduled tick, so keep
+				// spawning (decoys stay active) until a slot lands
+				// on the residue the gate wants this tick.
+				NPC npc = null;
+				var decoys = new System.Collections.Generic.List<NPC>();
+				int now0 = (int)Main.GameUpdateCount;
+				for (int attempt = 0; attempt < 40 && npc == null; attempt++)
+				{
+					slot = NPC.NewNPC(new EntitySource_Misc("hystest-watch"),
+						(int)west.X, (int)west.Y, NPCID.Zombie);
+					if (slot < 0 || slot >= Main.maxNPCs) break;
+					NPC spawned = Main.npc[slot];
+					if ((now0 + spawned.whoAmI) % 20 != 0)
+					{
+						decoys.Add(spawned);
+						continue;
+					}
+					npc = spawned;
+				}
+				if (npc == null) return null;
+				foreach (NPC decoy in decoys) decoy.active = false;
+				npc.Center = west;
+				npc.velocity = Vector2.Zero;
+				npc.despawnEncouraged = false;
+				npc.timeLeft = 60 * 60 * 10;
+				npc.target = 0;
+				var sauce = npc.GetGlobalNPC<SauceGlobalNPC>();
+				if (!sauce.BeginWatch(npc, player, Intelligence.Instinct)) return null;
+				// Live Sauce-owned steer, then the withdraw expiry
+				// the real schedule would reach on this tick. A
+				// refused order must fail the arm, not pass the
+				// steer-cleared checks vacuously.
+				bool planted = SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway, player.Center,
+					0.3f, 100000, 0f, SteerPriority.High, SteerOwner.Sauce);
+				if (!planted) return null;
+				sauce.ArmWithdrawForTest();
+				return npc;
+			}
+			(float att, float[] arcs) Snap()
+			{
+				var arcs = new float[Enum.GetValues(typeof(Faction)).Length * 4];
+				var ledger = ThreatLedger.Instance;
+				foreach (Faction f in Enum.GetValues(typeof(Faction)))
+				{
+					FactionMemory mem = ledger.Of(f);
+					for (int a = 0; a < 4 && a < mem.ArcDeaths.Length; a++)
+						arcs[(int)f * 4 + a] = mem.ArcDeaths[a];
+				}
+				return (DirectorSystem.Attention, arcs);
+			}
+			bool SameArcs(float[] a, float[] b)
+			{
+				for (int i = 0; i < a.Length; i++)
+					if (Math.Abs(a[i] - b[i]) > 0.001f) return false;
+				return true;
+			}
+			try
+			{
+				// Uninterrupted escape: exactly one report.
+				{
+					NPC npc = Arm();
+					Check("arm-clean", npc != null);
+					if (npc != null)
+					{
+						var before = Snap();
+						npc.GetGlobalNPC<SauceGlobalNPC>().PostAI(npc);
+						var mid = Snap();
+						bool steerCleared =
+							npc.GetGlobalNPC<SteerGlobalNPC>().Owner != SteerOwner.Sauce;
+						npc.GetGlobalNPC<SauceGlobalNPC>().PostAI(npc);
+						var after = Snap();
+						int changed = 0;
+						for (int i = 0; i < before.arcs.Length; i++)
+							if (Math.Abs(before.arcs[i] - mid.arcs[i]) > 0.001f) changed++;
+						Check("clean-one-report",
+							mid.att > before.att && changed == 1);
+						Check("clean-no-second-report",
+							Math.Abs(after.att - mid.att) <= 0.001f &&
+							SameArcs(mid.arcs, after.arcs));
+						Check("clean-steer-cleared", steerCleared);
+					}
+				}
+				// Each eligibility flip cancels the credit.
+				void CancelCase(string name, Action<NPC> flip)
+				{
+					NPC npc = Arm();
+					if (npc == null) { Check(name + "-arm", false); return; }
+					if (npc.GetGlobalNPC<SteerGlobalNPC>().Owner != SteerOwner.Sauce)
+					{
+						Check(name + "-steer-live", false);
+						// Fall through with the session clean, like
+						// a normal case, not a flipped one.
+						config.Level = MoonlitNeighborsLevel.Stirring;
+						config.PresenceEnabled = true;
+						player.active = true;
+						player.dead = false;
+						player.name = "hystest-watch";
+						SetStable("hystest-watch-a");
+						AiSettingsSystem.ClearSession();
+						return;
+					}
+					var before = Snap();
+					flip(npc);
+					npc.GetGlobalNPC<SauceGlobalNPC>().PostAI(npc);
+					npc.GetGlobalNPC<SauceGlobalNPC>().PostAI(npc);
+					var after = Snap();
+					Check(name + "-no-credit",
+						Math.Abs(after.att - before.att) <= 0.001f &&
+						SameArcs(before.arcs, after.arcs));
+					Check(name + "-steer-cleared",
+						npc.GetGlobalNPC<SteerGlobalNPC>().Owner != SteerOwner.Sauce);
+					config.Level = MoonlitNeighborsLevel.Stirring;
+					config.PresenceEnabled = true;
+					player.active = true;
+					player.dead = false;
+					player.name = "hystest-watch";
+					SetStable("hystest-watch-a");
+					AiSettingsSystem.ClearSession();
+				}
+				CancelCase("inactive-player", npc => player.active = false);
+				CancelCase("dead-player", npc => player.dead = true);
+				CancelCase("slot-reuse", npc =>
+				{
+					SetStable("hystest-watch-b");
+					player.name = "hystest-watch-other";
+				});
+				CancelCase("unusable-npc", npc => npc.life = 0);
+				CancelCase("fleeing", npc =>
+					npc.GetGlobalNPC<MoraleGlobalNPC>().ArmFleeingForTest());
+				CancelCase("calm", npc => config.Level = MoonlitNeighborsLevel.Calm);
+				CancelCase("presence-off", npc => config.PresenceEnabled = false);
+				CancelCase("vanilla-release", npc =>
+					AiSettingsSystem.SetSessionTypeRule(npc.type, HostileSetting.Vanilla));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("WATCHFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				config.Level = savedCfgLevel;
+				config.PresenceEnabled = savedPresence;
+				player.dead = savedDead;
+				player.name = savedName;
+				player.position = savedPosition;
+				player.statLife = savedLife;
+				player.statLifeMax = savedLifeMax;
+				player.immune = savedImmune;
+				player.immuneTime = savedImmuneTime;
+				SetStable(savedStable);
+				player.active = savedActive;
+				// Exact when the delta is negative (the usual case:
+				// only the fixture's own credit moved attention);
+				// a positive delta passes the preset gain, as any
+				// AddAttention call does.
+				DirectorSystem.AddAttention(
+					savedLedger.att - DirectorSystem.Attention);
+				foreach (Faction f in Enum.GetValues(typeof(Faction)))
+				{
+					FactionMemory mem = ThreatLedger.Instance.Of(f);
+					for (int a = 0; a < mem.ArcDeaths.Length && a < 4; a++)
+						mem.ArcDeaths[a] = savedLedger.arcs[(int)f * 4 + a];
+				}
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active && !Main.npc[i].townNPC)
+						Main.npc[i].active = false;
+				AiSettingsSystem.ClearSession();
+			}
+			Log($"WATCHFIXTURE DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (WatchMode) { RunWatchExpiryFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
