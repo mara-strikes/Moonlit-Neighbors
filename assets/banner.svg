@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 320" role="img" aria-label="Moonlit Neighbors: a hooded visitor stands at the edge of torchlight outside a lamplit cabin under a crescent moon">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#150b2e"/>
+      <stop offset="0.62" stop-color="#241145"/>
+      <stop offset="1" stop-color="#2e1a52"/>
+    </linearGradient>
+    <radialGradient id="torch" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffb84d" stop-opacity="0.55"/>
+      <stop offset="0.55" stop-color="#ff9a2e" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ff9a2e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="lamp" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#ffcf7a" stop-opacity="0.8"/>
+      <stop offset="1" stop-color="#ffcf7a" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1280" height="320" fill="url(#sky)"/>
+
+  <!-- stars -->
+  <g fill="#e8e4f5">
+    <circle cx="60" cy="38" r="1.6" opacity="0.8"/><circle cx="150" cy="80" r="1.2" opacity="0.5"/>
+    <circle cx="238" cy="30" r="1.4" opacity="0.7"/><circle cx="330" cy="64" r="1.1" opacity="0.45"/>
+    <circle cx="430" cy="26" r="1.5" opacity="0.75"/><circle cx="520" cy="88" r="1.1" opacity="0.4"/>
+    <circle cx="640" cy="40" r="1.3" opacity="0.6"/><circle cx="742" cy="72" r="1.1" opacity="0.45"/>
+    <circle cx="852" cy="28" r="1.5" opacity="0.7"/><circle cx="962" cy="84" r="1.1" opacity="0.4"/>
+    <circle cx="1064" cy="36" r="1.3" opacity="0.6"/><circle cx="1170" cy="70" r="1.2" opacity="0.5"/>
+    <circle cx="1236" cy="24" r="1.5" opacity="0.75"/><circle cx="700" cy="110" r="1" opacity="0.35"/>
+    <circle cx="90" cy="130" r="1" opacity="0.35"/><circle cx="1130" cy="130" r="1" opacity="0.3"/>
+  </g>
+
+  <!-- crescent moon, mint, from the workshop icon palette -->
+  <path d="M1124 36a52 52 0 1 0 30 100a40 40 0 1 1-30-100z" fill="#a8e6c9"/>
+  <circle cx="1152" cy="66" r="3.2" fill="#150b2e" opacity="0.25"/>
+  <circle cx="1166" cy="92" r="2.4" fill="#150b2e" opacity="0.2"/>
+
+  <!-- far hill -->
+  <path d="M0 252 Q 260 208 520 240 T 1280 232 V320 H0 Z" fill="#1d0f3a"/>
+
+  <!-- pine silhouettes -->
+  <g fill="#120826">
+    <path d="M96 262 l16-52 16 52 h-9 l14-40 12 40 h-8 l10-30 8 30 z"/>
+    <rect x="108" y="258" width="6" height="18"/>
+    <path d="M170 268 l13-42 13 42 h-7 l11-32 10 32 h-7 l8-24 7 24 z"/>
+    <rect x="180" y="264" width="5" height="14"/>
+    <path d="M1058 266 l15-48 15 48 h-8 l12-36 11 36 h-8 l9-27 8 27 z"/>
+    <rect x="1069" y="262" width="6" height="16"/>
+    <path d="M1140 260 l12-38 12 38 h-6 l10-29 9 29 h-6 l7-21 6 21 z"/>
+    <rect x="1149" y="256" width="5" height="13"/>
+  </g>
+
+  <!-- ground -->
+  <path d="M0 268 Q 400 250 760 262 T 1280 260 V320 H0 Z" fill="#170b31"/>
+
+  <!-- torchlight pool on the ground, visitor stands at its edge -->
+  <ellipse cx="806" cy="292" rx="330" ry="34" fill="url(#torch)"/>
+
+  <!-- cabin -->
+  <g>
+    <rect x="470" y="196" width="132" height="76" fill="#241243"/>
+    <path d="M456 198 L536 152 L616 198 Z" fill="#180b33"/>
+    <rect x="528" y="158" width="14" height="26" fill="#180b33"/>
+    <rect x="492" y="222" width="30" height="50" fill="#150826"/>
+    <!-- lamplit window -->
+    <circle cx="566" cy="232" r="30" fill="url(#lamp)"/>
+    <rect x="552" y="218" width="28" height="28" fill="#ffb84d"/>
+    <rect x="564" y="218" width="4" height="28" fill="#7a4a12"/>
+    <rect x="552" y="230" width="28" height="4" fill="#7a4a12"/>
+  </g>
+
+  <!-- torch post between cabin and visitor -->
+  <g>
+    <rect x="742" y="216" width="5" height="58" fill="#0f0620"/>
+    <circle cx="744" cy="208" r="24" fill="url(#lamp)"/>
+    <path d="M744 192 c7 10 7 16 0 24 c-7-8-7-14 0-24z" fill="#ffcf7a"/>
+    <circle cx="744" cy="210" r="4" fill="#ff9a2e"/>
+  </g>
+
+  <!-- the visitor, hooded, at the edge of the light -->
+  <g fill="#0d0519">
+    <path d="M1006 274 c0-34 4-58 14-72 c3-14 12-22 22-22 c10 0 19 8 22 22 c10 14 14 38 14 72 c0 4-3 6-7 6 l-58 0 c-4 0-7-2-7-6z"/>
+    <path d="M1024 200 c2-10 9-16 18-16 c9 0 16 6 18 16 c-5 6-11 9-18 9 c-7 0-13-3-18-9z" fill="#150b2e"/>
+  </g>
+  <!-- one amber eye, small, the icon's signature -->
+  <circle cx="1036" cy="197" r="2.6" fill="#ffb84d"/>
+
+  <!-- title -->
+  <text x="64" y="118" font-family="Georgia, 'Times New Roman', serif" font-size="58" fill="#f2edfb" letter-spacing="1">Moonlit Neighbors</text>
+  <text x="66" y="158" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-style="italic" fill="#cbbfe8">The enemies remember. Do you?</text>
+  <text x="66" y="196" font-family="Verdana, Geneva, sans-serif" font-size="15" fill="#9d8fc4">A living-world systems mod for Terraria, through tModLoader.</text>
+</svg>
