@@ -1,10 +1,11 @@
 # Changelog
 
-Versions are CalVer (YY.M.D). Save compatibility is noted per release;
+Versions are SemVer; build.txt is the single source of truth.
+CalVer appears only as a build stamp in package filenames. Save compatibility is noted per release;
 the adaptation ledger and leader records persist across saves unless a
 release says otherwise.
 
-## 26.12.15 — "0.1", first staged build
+## 0.1.0 — first staged build (package stamp 26.12.15)
 
 First packaged build of Moonlit Neighbors from merged main. A living-world
 AI mod for Terraria (tModLoader, Terraria 1.4.4.9): enemies scout your
