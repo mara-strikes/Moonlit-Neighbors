@@ -144,9 +144,12 @@ whether the player had seen the mod before.
 - [ ] Tags, dependencies (none), version compatibility stated.
 
 ### 8. Versioning and release hygiene
-- [ ] Version bump policy: CalVer (YY.M.D) from the first staged build
-      (26.12.15, working name "0.1"); Workshop launch only after
-      gates 1-4 pass.
+- [ ] Version policy: SemVer, with build.txt as the single source of
+      truth (0.1.0 for the first release candidate). Deliberate exception
+      to the fleet CalVer rule: the tModLoader/Workshop ecosystem reads
+      build.txt as SemVer, so SemVer wins here. CalVer survives only as
+      a build stamp in package filenames (e.g. the 26.12.15 stamp on
+      the first staged build). Workshop launch only after gates 1-4 pass.
 - [ ] Changelog per release, save-compatibility note per version
       (ledger/leader records persist; breaking changes called out).
 - [ ] Release build from clean checkout on rig, hash recorded.
