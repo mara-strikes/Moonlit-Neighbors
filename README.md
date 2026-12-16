@@ -4,7 +4,7 @@
 
 # Moonlit Neighbors
 
-**The birds scatter. Someone’s watching from the edge of your light.**
+**It smelled you before it saw you.**
 
 [![Static checks](https://img.shields.io/github/actions/workflow/status/mara-strikes/Moonlit-Neighbors/static-checks.yml?branch=main&style=flat-square)](https://github.com/mara-strikes/Moonlit-Neighbors/actions/workflows/static-checks.yml)
 [![License](https://img.shields.io/github/license/mara-strikes/Moonlit-Neighbors?style=flat-square)](LICENSE)
@@ -14,13 +14,22 @@
 
 </div>
 
-A wounded neighbor heads home. The birds go quiet. Something stops just
-outside the torchlight, then slips away when you turn to look.
+Put the torch out and it loses you. A smart enemy walks to
+where you were standing, not where you are. Kill enough of its
+faction and the survivors remember: grudges, truces, and the
+occasional gift left where you'll find it.
 
-Moonlit Neighbors changes how Terraria’s existing creatures notice danger,
-choose targets and remember encounters. Scouts can escape with information.
-Factions can hold a grudge, accept tribute or leave a gift. The visitor in
-the artwork represents that uncertainty. There’s no new NPC to find.
+Moonlit Neighbors is a Terraria mod about enemies that notice
+things. Scouts run home with what they saw. Factions hold scores
+across nights. Nothing here is omniscient, and nothing new spawns
+for you to grind. These are Terraria's own creatures, paying
+attention for the first time.
+
+And when one enemy type is ruining your run, you don't restart
+the world or uninstall the mod. Open the settings, find that
+enemy, change how it behaves. About five seconds, live, while
+the night is still going. Every system has a switch like that;
+the mod argues with you only as much as you let it.
 
 ### Pick your first night
 
