@@ -95,6 +95,20 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool FriendlyAIEnabled;
 
+		// Quiet gaps (#170): shared optional cooldown for
+		// cosmetic ambient vignettes in one locality. Ship
+		// disabled for 0.1.0; off preserves existing behaviour
+		// exactly. Per-family Inherit/Off/On below overrides
+		// this switch: Off never paces, On always paces.
+		[DefaultValue(false)]
+		public bool AmbientPacingEnabled;
+
+		[DefaultValue(AmbientPacingSetting.Inherit)]
+		public AmbientPacingSetting CritterPacing;
+
+		[DefaultValue(AmbientPacingSetting.Inherit)]
+		public AmbientPacingSetting DawnPacing;
+
 		[Header("OptionalExperimental")]
 		// Combat/world experiments, individually reversible.
 		// Kill switch for summon/minion sense (threat priority,
@@ -191,6 +205,10 @@ namespace MoonlitNeighbors.Common.Config
 				TownAll = TownSetting.Inherit;
 			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))
 				CritterAll = CritterSetting.Inherit;
+			if (!Enum.IsDefined(typeof(AmbientPacingSetting), CritterPacing))
+				CritterPacing = AmbientPacingSetting.Inherit;
+			if (!Enum.IsDefined(typeof(AmbientPacingSetting), DawnPacing))
+				DawnPacing = AmbientPacingSetting.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset

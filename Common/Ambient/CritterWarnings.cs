@@ -187,7 +187,18 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
 			{
-				if (!warningsOnly)
+				// Quiet gaps (#170): homeward drift is cosmetic,
+				// so one admitted drift per locality per cooldown.
+				// Only a critter actually drifting spends the
+				// admission: settled recentring and too-far home
+				// resets inside DriftHome are housekeeping, not a
+				// vignette, and must not starve real drifters.
+				// Off/Inherit-resolved-off admits everything.
+				float driftDist = Vector2.Distance(_home, npc.Center);
+				bool drifting = driftDist >= 8f * 16f && driftDist <= 90f * 16f;
+				if (!warningsOnly && (!drifting || AmbientPacing.Admit(
+					AmbientVignetteKind.CritterDrift, npc.Center,
+					(long)Main.GameUpdateCount, config, config.CritterPacing)))
 					DriftHome(npc, cls);
 				return;
 			}
@@ -201,6 +212,12 @@ namespace MoonlitNeighbors.Common.Ambient
 				// Freeze once, then a long cooldown: directionless
 				// nights must not freeze-loop critters all night.
 				if ((int)Main.GameUpdateCount < _freezeCooldownUntilTick)
+					return;
+				// Quiet gaps (#170): the alert freeze is the
+				// cosmetic tell; panic below stays safety.
+				if (!AmbientPacing.Admit(
+					AmbientVignetteKind.CritterFreeze, npc.Center,
+					(long)Main.GameUpdateCount, config, config.CritterPacing))
 					return;
 				npc.direction = awayFromThreat.X > 0f ? -1 : 1;
 				npc.spriteDirection = npc.direction;
