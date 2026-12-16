@@ -164,6 +164,36 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(HostileSetting.Inherit)]
 		public HostileSetting HostileAll;
 
+		// One field per named hostile group (#113), excluding
+		// AiGroup.None (unknown movement has no group rule).
+		// Defaults are Inherit, so a fresh config resolves
+		// exactly as before this section existed. Group choice
+		// derives from observed traits via AiPolicy.GroupFor at
+		// read time; nothing here classifies creatures itself.
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileFlyer;
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileSwimmer;
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileBurrower;
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileGround;
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileHumanoid;
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileCaster;
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileRanged;
+
+		[DefaultValue(HostileSetting.Inherit)]
+		public HostileSetting HostileSummoner;
+
 		[DefaultValue(TownSetting.Inherit)]
 		public TownSetting TownAll;
 
@@ -187,6 +217,22 @@ namespace MoonlitNeighbors.Common.Config
 				Preset = MoonlitNeighborsPreset.Vanilla;
 			if (!Enum.IsDefined(typeof(HostileSetting), HostileAll))
 				HostileAll = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileFlyer))
+				HostileFlyer = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileSwimmer))
+				HostileSwimmer = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileBurrower))
+				HostileBurrower = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileGround))
+				HostileGround = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileHumanoid))
+				HostileHumanoid = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileCaster))
+				HostileCaster = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileRanged))
+				HostileRanged = HostileSetting.Inherit;
+			if (!Enum.IsDefined(typeof(HostileSetting), HostileSummoner))
+				HostileSummoner = HostileSetting.Inherit;
 			if (!Enum.IsDefined(typeof(TownSetting), TownAll))
 				TownAll = TownSetting.Inherit;
 			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))

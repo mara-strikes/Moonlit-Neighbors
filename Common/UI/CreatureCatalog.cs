@@ -29,6 +29,10 @@ namespace MoonlitNeighbors.Common.UI
 		public string ModName; // "" for vanilla
 		public string SearchText; // normalized display + internal + mod
 		public CreatureCategory Category;
+		// #113: hostile group at index-build time, from the one
+		// classifier (AiPolicy.GroupFor over observed traits).
+		// Cached on the entry so filtering never reclassifies.
+		public AiGroup Group;
 	}
 
 	// Lazy creature index for the browser (#78). Nothing here
@@ -86,7 +90,9 @@ namespace MoonlitNeighbors.Common.UI
 					InternalName = name,
 					ModName = mod,
 					SearchText = Normalize(display + " " + name + " " + mod),
-					Category = category
+					Category = category,
+					Group = AiPolicy.GroupFor(
+						TraitClassifier.Classify(probe))
 				});
 			}
 			entries = list.ToArray();
@@ -117,7 +123,7 @@ namespace MoonlitNeighbors.Common.UI
 				if (recentOnly &&
 					(recentTypes == null || !recentTypes.Contains(e.Type)))
 					continue;
-				if (changedOnly && !HasExplicitRule(e.Type, e.Category))
+				if (changedOnly && !HasExplicitRule(e.Type, e.Category, e.Group))
 					continue;
 				if (hasQuery && !e.SearchText.Contains(q))
 					continue;
@@ -145,15 +151,26 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
-		public static bool HasExplicitRule(int type, CreatureCategory category)
+		public static bool HasExplicitRule(int type, CreatureCategory category) =>
+			HasExplicitRule(type, category, AiGroup.None);
+
+		public static bool HasExplicitRule(int type, CreatureCategory category,
+			AiGroup group)
 		{
 			if ((category & CreatureCategory.Town) != 0)
 				return FriendlyRuleSet(type, true);
 			if ((category & CreatureCategory.Critter) != 0)
 				return FriendlyRuleSet(type, false);
+			// Group rules count as changed only for the group
+			// this creature actually belongs to (#113); a None
+			// group never matches a named group's slot.
 			return AiPolicy.Server.ForType(type) != HostileSetting.Inherit ||
 				AiPolicy.World.ForType(type) != HostileSetting.Inherit ||
 				AiPolicy.Session.ForType(type) != HostileSetting.Inherit ||
+				(group != AiGroup.None &&
+					(AiPolicy.Server.Groups[(int)group] != HostileSetting.Inherit ||
+					 AiPolicy.World.Groups[(int)group] != HostileSetting.Inherit ||
+					 AiPolicy.Session.Groups[(int)group] != HostileSetting.Inherit)) ||
 				AiPolicy.Server.All != HostileSetting.Inherit ||
 				AiPolicy.World.All != HostileSetting.Inherit ||
 				AiPolicy.Session.All != HostileSetting.Inherit;

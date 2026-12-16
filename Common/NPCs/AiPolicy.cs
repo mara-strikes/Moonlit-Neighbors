@@ -319,6 +319,38 @@ namespace MoonlitNeighbors.Common.NPCs
 			return result;
 		}
 
+		// Uncapped winning rule for display (#113): the same layer
+		// walk Resolve uses, minus traits, caps and the leader
+		// floor. Requested/Layer/SourceKind are the visible
+		// source; Tier is only TierOfSetting(Requested), never
+		// the effective tier - callers must not steer from it.
+		public static EffectivePolicy WinningRule(int npcType, AiGroup group)
+		{
+			var result = new EffectivePolicy
+			{
+				Tier = Intelligence.Dumb,
+				Requested = HostileSetting.Inherit,
+				Layer = PolicyLayer.None,
+				SourceKind = PolicySourceKind.Inherited,
+				Clamp = PolicyClamp.None
+			};
+			HostileSetting winning = HostileSetting.Inherit;
+			PolicyLayer winLayer = PolicyLayer.None;
+			PolicySourceKind winKind = PolicySourceKind.Inherited;
+			// Same Session > World > Server walk Resolve uses.
+			if (!TryLayer(Session, PolicyLayer.Session, npcType, group,
+					ref winning, ref winLayer, ref winKind) &&
+				!TryLayer(World, PolicyLayer.World, npcType, group,
+					ref winning, ref winLayer, ref winKind))
+				TryLayer(Server, PolicyLayer.Server, npcType, group,
+					ref winning, ref winLayer, ref winKind);
+			result.Requested = winning;
+			result.Layer = winLayer;
+			result.SourceKind = winKind;
+			result.Tier = TierOfSetting(winning);
+			return result;
+		}
+
 		private static bool TryLayer(PolicyLayerRules rules, PolicyLayer layer,
 			int npcType, AiGroup group, ref HostileSetting winning,
 			ref PolicyLayer winLayer, ref PolicySourceKind winKind)
@@ -357,34 +389,28 @@ namespace MoonlitNeighbors.Common.NPCs
 		public static EffectivePolicy Resolve(NPC npc, EnemyTraits traits) =>
 			Resolve(npc, traits, false, HostileSetting.Inherit);
 
-		// Type-level Vanilla check for recruitment pools (#75),
-		// where no NPC instance exists yet to classify: true
-		// when the winning type rule, or the winning All rule in
-		// the highest layer that sets either, is Vanilla. Group
-		// rules need traits and are deliberately not guessed
-		// here; a group-Vanilla type is still released the
-		// moment it spawns, it is just not pre-filtered.
+		// Type-level Vanilla check for recruitment pools (#75):
+		// true when the winning rule (the same Session > World >
+		// Server, type > group > all walk Resolve uses) is
+		// Vanilla. Groups need traits, so classification runs on
+		// the instance when one exists, or on a throwaway probe
+		// (the CreatureCatalog.Build pattern) when only a type id
+		// is known yet - recruitment paths call this once per
+		// spawn/pool rebuild, never per tick.
 		public static bool TypeSetToVanilla(int npcType)
 		{
-			if (LayerDecides(Session, npcType))
-				return LayerVanillaValue(Session, npcType);
-			if (LayerDecides(World, npcType))
-				return LayerVanillaValue(World, npcType);
-			if (LayerDecides(Server, npcType))
-				return LayerVanillaValue(Server, npcType);
-			return false;
+			var probe = new NPC();
+			probe.SetDefaults(npcType);
+			return TypeSetToVanilla(probe);
 		}
 
-		private static bool LayerDecides(PolicyLayerRules rules, int npcType) =>
-			rules.ForType(npcType) != HostileSetting.Inherit ||
-			rules.All != HostileSetting.Inherit;
-
-		private static bool LayerVanillaValue(PolicyLayerRules rules, int npcType)
+		public static bool TypeSetToVanilla(NPC npc)
 		{
-			HostileSetting byType = rules.ForType(npcType);
-			if (byType != HostileSetting.Inherit)
-				return byType == HostileSetting.Vanilla;
-			return rules.All == HostileSetting.Vanilla;
+			if (npc == null)
+				return false;
+			return WinningRule(npc.type,
+				GroupFor(TraitClassifier.Classify(npc))).Requested ==
+					HostileSetting.Vanilla;
 		}
 	}
 }

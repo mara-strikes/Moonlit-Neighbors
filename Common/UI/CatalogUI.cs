@@ -365,27 +365,19 @@ namespace MoonlitNeighbors.Common.UI
 				return "Town: " + FriendlyPolicy.EffectiveTownFor(e.Type);
 			if ((e.Category & CreatureCategory.Critter) != 0)
 				return "Critter: " + FriendlyPolicy.EffectiveCritterFor(e.Type);
-			HostileSetting s = WinningHostile(e.Type);
-			return s == HostileSetting.Inherit ? "As designed" : s.ToString();
+			EffectivePolicy win = AiPolicy.WinningRule(e.Type, e.Group);
+			return win.Requested == HostileSetting.Inherit
+				? "As designed"
+				: win.Requested + " (" + win.SourceKind + ", " +
+					win.Layer + ")";
 		}
 
-		private static HostileSetting WinningHostile(int type)
-		{
-			HostileSetting s = AiPolicy.Session.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.World.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.Server.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			if (AiPolicy.Session.All != HostileSetting.Inherit)
-				return AiPolicy.Session.All;
-			if (AiPolicy.World.All != HostileSetting.Inherit)
-				return AiPolicy.World.All;
-			return AiPolicy.Server.All;
-		}
+		// The visible winning rule (#113): one walk in
+		// AiPolicy, Session > World > Server, type > group >
+		// all within a layer - the same order Resolve uses.
+		// Reporting only: it never steers anything.
+		private static HostileSetting WinningHostile(int type, AiGroup group) =>
+			AiPolicy.WinningRule(type, group).Requested;
 
 		private CreatureCategory CategoryOf(int type)
 		{
@@ -425,7 +417,7 @@ namespace MoonlitNeighbors.Common.UI
 				return (int)FriendlyPolicy.EffectiveTownFor(e.Type);
 			if ((e.Category & CreatureCategory.Critter) != 0)
 				return (int)FriendlyPolicy.EffectiveCritterFor(e.Type);
-			return (int)WinningHostile(e.Type);
+			return (int)WinningHostile(e.Type, e.Group);
 		}
 
 		private void RefreshDetail()
@@ -451,7 +443,8 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			if (!found)
 				return;
-			string source = AiPolicy.TypeSetToVanilla(e.Type)
+			string source = AiPolicy.WinningRule(e.Type, e.Group).Requested ==
+					HostileSetting.Vanilla
 				? " Set to Vanilla: it will not be recruited for raids or probes."
 				: "";
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +

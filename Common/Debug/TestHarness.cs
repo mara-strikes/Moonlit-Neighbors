@@ -207,7 +207,239 @@ namespace MoonlitNeighbors.Common.Debug
 				AiPolicy.BumpRevision();
 			}
 			Log($"POLICYFIXTURE DONE pass={pass} fail={fail}");
+			RunGroupSourceFixtures();
 			RunSettingsFixtures();
+		}
+
+		// #113 fixtures: table-test the eight named groups
+		// through the real server config path (RefreshServer),
+		// the flying-caster precedence, the None exclusion, a
+		// same-layer type exception, a higher-layer blanket, a
+		// live Vanilla toggle and back, one revision per
+		// refresh, and late-join parity (the client mirror is
+		// the same RefreshServer, driven from config values).
+		// Config fields are restored afterwards.
+		private static void RunGroupSourceFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"GROUPSOURCEFIXTURE PASS {name}"); }
+				else { fail++; Log($"GROUPSOURCEFIXTURE FAIL {name}"); }
+			}
+			EnemyTraits Traits(MovementFamily move, AttackStyle atk,
+				bool humanoid) => new EnemyTraits {
+				Movement = move, Attack = atk,
+				Handling = Handling.Steerable,
+				Humanoid = humanoid, LifeMax = 200, Damage = 20 };
+			EffectivePolicy Res(EnemyTraits t) => AiPolicy.Resolve(42, 0, t,
+				Intelligence.Dumb, false, HostileSetting.Inherit);
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null)
+			{
+				Log("GROUPSOURCEFIXTURE FAIL config-present");
+				Log("GROUPSOURCEFIXTURE DONE pass=0 fail=1");
+				return;
+			}
+			HostileSetting[] savedGroups = {
+				config.HostileFlyer, config.HostileSwimmer,
+				config.HostileBurrower, config.HostileGround,
+				config.HostileHumanoid, config.HostileCaster,
+				config.HostileRanged, config.HostileSummoner };
+			HostileSetting savedAll = config.HostileAll;
+			HostileSetting savedWorldAll = AiSettingsSystem.WorldAll;
+			var savedType42 = new System.Collections.Generic.List<AiTypeRule>();
+			if (config.TypeRules != null)
+				foreach (var r in config.TypeRules)
+					if (r != null && r.Npc != null && r.Npc.Type == 42)
+						savedType42.Add(r);
+			try
+			{
+				Check("config-present", config != null);
+				// Off-path comparison: all eight at Inherit
+				// resolves the native tier untouched.
+				config.HostileFlyer = HostileSetting.Inherit;
+				config.HostileSwimmer = HostileSetting.Inherit;
+				config.HostileBurrower = HostileSetting.Inherit;
+				config.HostileGround = HostileSetting.Inherit;
+				config.HostileHumanoid = HostileSetting.Inherit;
+				config.HostileCaster = HostileSetting.Inherit;
+				config.HostileRanged = HostileSetting.Inherit;
+				config.HostileSummoner = HostileSetting.Inherit;
+				config.HostileAll = HostileSetting.Inherit;
+				AiSettingsSystem.RefreshServer();
+				Check("defaults-native", Res(Traits(MovementFamily.Fly,
+					AttackStyle.Contact, false)).Tier ==
+					Intelligence.Dumb &&
+					Res(Traits(MovementFamily.Fly,
+						AttackStyle.Contact, false)).SourceKind ==
+						PolicySourceKind.Inherited);
+				// Table-test: one creature per named group, each
+				// set to Tactician, wins as (Group, Server).
+				config.HostileFlyer = HostileSetting.Tactician;
+				config.HostileSwimmer = HostileSetting.Tactician;
+				config.HostileBurrower = HostileSetting.Tactician;
+				config.HostileGround = HostileSetting.Tactician;
+				config.HostileHumanoid = HostileSetting.Tactician;
+				config.HostileCaster = HostileSetting.Tactician;
+				config.HostileRanged = HostileSetting.Tactician;
+				config.HostileSummoner = HostileSetting.Tactician;
+				int revBefore = AiPolicy.Revision;
+				AiSettingsSystem.RefreshServer();
+				Check("one-revision-all-groups",
+					AiPolicy.Revision == revBefore + 1);
+				(EnemyTraits, AiGroup)[] table = {
+					(Traits(MovementFamily.Fly, AttackStyle.Contact, false), AiGroup.Flyer),
+					(Traits(MovementFamily.Swim, AttackStyle.Contact, false), AiGroup.Swimmer),
+					(Traits(MovementFamily.Burrow, AttackStyle.Contact, false), AiGroup.Burrower),
+					(Traits(MovementFamily.Ground, AttackStyle.Contact, false), AiGroup.Ground),
+					(Traits(MovementFamily.Ground, AttackStyle.Contact, true), AiGroup.Humanoid),
+					(Traits(MovementFamily.Ground, AttackStyle.Caster, true), AiGroup.Caster),
+					(Traits(MovementFamily.Ground, AttackStyle.Ranged, false), AiGroup.Ranged),
+					(Traits(MovementFamily.Ground, AttackStyle.Summoner, false), AiGroup.Summoner) };
+				foreach (var row in table)
+				{
+					var p = Res(row.Item1);
+					Check($"group-{row.Item2}",
+						AiPolicy.GroupFor(row.Item1) == row.Item2 &&
+						p.Requested == HostileSetting.Tactician &&
+						p.Layer == PolicyLayer.Server &&
+						p.SourceKind == PolicySourceKind.Group &&
+						p.Tier == Intelligence.Tactician);
+					var win = AiPolicy.WinningRule(42, row.Item2);
+					Check($"source-{row.Item2}",
+						win.Requested == p.Requested &&
+						win.Layer == p.Layer &&
+						win.SourceKind == p.SourceKind);
+				}
+				// Flying caster: the Caster attack wins over the
+				// Flyer movement inside GroupFor (no second
+				// classifier), so the Caster slot decides.
+				config.HostileFlyer = HostileSetting.Instinct;
+				AiSettingsSystem.RefreshServer();
+				var flyCaster = Traits(MovementFamily.Fly,
+					AttackStyle.Caster, true);
+				var fc = Res(flyCaster);
+				Check("flying-caster", AiPolicy.GroupFor(flyCaster) ==
+					AiGroup.Caster && fc.Tier == Intelligence.Tactician &&
+					fc.SourceKind == PolicySourceKind.Group);
+				// None: unknown movement, no named group matches,
+				// so every named rule is bypassed and the native
+				// tier passes through. Groups[None] stays Inherit.
+				Check("none-slot-inherit",
+					AiPolicy.Server.Groups[(int)AiGroup.None] ==
+					HostileSetting.Inherit);
+				var noneP = Res(Traits(MovementFamily.Unknown,
+					AttackStyle.Unknown, false));
+				Check("none-native", noneP.Tier == Intelligence.Dumb &&
+					noneP.SourceKind == PolicySourceKind.Inherited &&
+					noneP.Layer == PolicyLayer.None);
+				// Same-layer type exception beats the server
+				// group rule; the creature rule stays editable
+				// independently of the group knob.
+				config.TypeRules.Add(new AiTypeRule {
+					Npc = new Terraria.ModLoader.Config.NPCDefinition(42),
+					Setting = HostileSetting.Instinct });
+				AiSettingsSystem.RefreshServer();
+				var tp = Res(Traits(MovementFamily.Fly,
+					AttackStyle.Contact, false));
+				Check("same-layer-type-beats-group",
+					tp.Tier == Intelligence.Instinct &&
+					tp.SourceKind == PolicySourceKind.Type &&
+					tp.Layer == PolicyLayer.Server);
+				// Remove the synthetic type rule so the live
+				// checks below read the group slot alone.
+				config.TypeRules.RemoveAll(r => r != null &&
+					r.Npc != null && r.Npc.Type == 42);
+				AiSettingsSystem.RefreshServer();
+				// Higher-layer blanket beats the server group:
+				// world All decided before server Group.
+				AiSettingsSystem.SetWorldAll(HostileSetting.Vanilla);
+				var wp = Res(Traits(MovementFamily.Fly,
+					AttackStyle.Contact, false));
+				var wWin = AiPolicy.WinningRule(42, AiPolicy.GroupFor(
+					Traits(MovementFamily.Fly, AttackStyle.Contact, false)));
+				Check("world-all-beats-server-group", wp.Released &&
+					wp.Layer == PolicyLayer.World &&
+					wp.SourceKind == PolicySourceKind.All &&
+					wWin.Requested == wp.Requested &&
+					wWin.Layer == wp.Layer &&
+					wWin.SourceKind == wp.SourceKind);
+				AiSettingsSystem.SetWorldAll(HostileSetting.Inherit);
+				// Live change: Flyer to Vanilla releases, back to
+				// Inherit restores the native tier. One revision
+				// per refresh, in both directions.
+				config.HostileFlyer = HostileSetting.Vanilla;
+				revBefore = AiPolicy.Revision;
+				AiSettingsSystem.RefreshServer();
+				var liveOff = Res(Traits(MovementFamily.Fly,
+					AttackStyle.Contact, false));
+				Check("live-vanilla-releases", liveOff.Released &&
+					liveOff.Tier == Intelligence.Dumb &&
+					liveOff.SourceKind == PolicySourceKind.Group &&
+					AiPolicy.Revision == revBefore + 1);
+				config.HostileFlyer = HostileSetting.Inherit;
+				revBefore = AiPolicy.Revision;
+				AiSettingsSystem.RefreshServer();
+				var liveBack = Res(Traits(MovementFamily.Fly,
+					AttackStyle.Contact, false));
+				Check("live-back-native", !liveBack.Released &&
+					liveBack.Tier == Intelligence.Dumb &&
+					liveBack.SourceKind == PolicySourceKind.Inherited &&
+					AiPolicy.Revision == revBefore + 1);
+				// Late-join parity: re-read the same config
+				// field values through a second refresh (the
+				// client mirror path) and confirm the compiled
+				// groups are identical.
+				config.HostileRanged = HostileSetting.Cunning;
+				AiSettingsSystem.RefreshServer();
+				var before = new HostileSetting[AiPolicy.Server.Groups.Length];
+				Array.Copy(AiPolicy.Server.Groups, before,
+					before.Length);
+				// Clear first so the parity check proves the
+				// refresh recompiles from config values, not
+				// that yesterday's compiled slots linger.
+				Array.Clear(AiPolicy.Server.Groups, 0,
+					AiPolicy.Server.Groups.Length);
+				AiSettingsSystem.RefreshServer();
+				bool parity = true;
+				for (int g = 0; g < before.Length; g++)
+					if (AiPolicy.Server.Groups[g] != before[g])
+						parity = false;
+				Check("late-join-parity", parity &&
+					AiPolicy.Server.Groups[(int)AiGroup.Ranged] ==
+					HostileSetting.Cunning);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("GROUPSOURCEFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				if (config != null)
+				{
+					config.HostileFlyer = savedGroups[0];
+					config.HostileSwimmer = savedGroups[1];
+					config.HostileBurrower = savedGroups[2];
+					config.HostileGround = savedGroups[3];
+					config.HostileHumanoid = savedGroups[4];
+					config.HostileCaster = savedGroups[5];
+					config.HostileRanged = savedGroups[6];
+					config.HostileSummoner = savedGroups[7];
+					config.HostileAll = savedAll;
+					if (config.TypeRules != null)
+					{
+						config.TypeRules.RemoveAll(r => r != null &&
+							r.Npc != null && r.Npc.Type == 42);
+						config.TypeRules.AddRange(savedType42);
+					}
+				}
+				AiSettingsSystem.SetWorldAll(savedWorldAll);
+				AiSettingsSystem.RefreshServer();
+				AiPolicy.BumpRevision();
+			}
+			Log($"GROUPSOURCEFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// #74 fixtures: stable identity round-trip, world rule

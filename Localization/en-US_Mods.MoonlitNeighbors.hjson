@@ -173,6 +173,38 @@ Mods: {
 					Label: Enemy tactics (all)
 					Tooltip: Default tactics for every enemy type without its own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for enemies: no steering, no panic, no morale. Instinct, Cunning and Tactician ask for that much brain where the creature's body supports it. World rules and in-game session changes layer over this.
 				}
+				HostileFlyer: {
+					Label: Enemy tactics (flyers)
+					Tooltip: Default tactics for flying enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
+				HostileSwimmer: {
+					Label: Enemy tactics (swimmers)
+					Tooltip: Default tactics for swimming enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
+				HostileBurrower: {
+					Label: Enemy tactics (burrowers)
+					Tooltip: Default tactics for burrowing enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
+				HostileGround: {
+					Label: Enemy tactics (ground creatures)
+					Tooltip: Default tactics for ground-moving enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
+				HostileHumanoid: {
+					Label: Enemy tactics (humanoids)
+					Tooltip: Default tactics for humanoid enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
+				HostileCaster: {
+					Label: Enemy tactics (casters)
+					Tooltip: Default tactics for caster enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
+				HostileRanged: {
+					Label: Enemy tactics (ranged)
+					Tooltip: Default tactics for ranged enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
+				HostileSummoner: {
+					Label: Enemy tactics (summoners)
+					Tooltip: Default tactics for summoner enemies without their own rule. Inherit is the designed behaviour for each creature. Vanilla turns off every Moonlit addition for them. A per-creature rule still wins over this, and world and session rules layer over this.
+				}
 				TownAll: {
 					Label: Town NPC behaviour (all)
 					Tooltip: Default behaviour for every town NPC type without its own rule. Inherit and Full reactions are the designed behaviour. Shelter only keeps their response to nearby danger and drops idle spacing and alert theatrics. Vanilla leaves town NPCs exactly as the base game.

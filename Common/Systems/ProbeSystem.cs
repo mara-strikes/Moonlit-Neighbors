@@ -58,7 +58,9 @@ namespace MoonlitNeighbors.Common.Systems
 			// A type set to Vanilla is never recruited for a
 			// special role that needs custom AI (#75): no probe
 			// this time, the director simply skips the scout.
-			if (global::MoonlitNeighbors.Common.NPCs.AiPolicy.TypeSetToVanilla(type))
+			var probeNpc = new NPC();
+			probeNpc.SetDefaults(type);
+			if (global::MoonlitNeighbors.Common.NPCs.AiPolicy.TypeSetToVanilla(probeNpc))
 				return;
 			Vector2 pos = global::MoonlitNeighbors.Common.Ledger.RaidSystem.FindOpenSpawn(TownAnchor.ArcSpawnPoint(arc));
 
@@ -101,6 +103,18 @@ namespace MoonlitNeighbors.Common.Systems
 		{
 			if (!isProbe || !npc.active)
 				return;
+			// Policy release mid-watch: a Vanilla rule (type,
+			// group or all) landed after spawn. Settle exactly
+			// once through the timeout-escape path instead of
+			// steering a released scout; its own Steer bypasses
+			// the central SteerGlobalNPC release gate.
+			if (global::MoonlitNeighbors.Common.NPCs.AiPolicy.TypeSetToVanilla(npc))
+			{
+				RecordOutcome(escaped: true, npc);
+				npc.active = false;
+				npc.netUpdate = true;
+				return;
+			}
 			// A scout stuck in rock or fallen off a sky base must not
 			// hang around forever: after 90s it is gone, outcome escaped.
 			if (++probeTicks > 60 * 90)

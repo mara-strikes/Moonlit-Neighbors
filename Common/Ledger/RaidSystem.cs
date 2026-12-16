@@ -1053,6 +1053,7 @@ namespace MoonlitNeighbors.Common.Ledger
 		private int lastHitTick = -100000;
 		private int lastHitDamage;
 		private bool releaseSettled;
+		private int releaseRevision = -1;
 		private int lastEnvHitTick = -100000;
 		private int retargetTimer;
 		private bool retargetPhased;
@@ -1074,6 +1075,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			lastHitTick = -100000;
 			lastHitDamage = 0;
 			releaseSettled = false;
+			releaseRevision = -1;
 			lastEnvHitTick = -100000;
 			retargetTimer = 0;
 			retargetPhased = false;
@@ -1101,10 +1103,17 @@ namespace MoonlitNeighbors.Common.Ledger
 			// once through the existing bounded retreat path: no
 			// kill credit, no escape report, no stuck wave. The
 			// NPC keeps its HP and position; only the role ends.
-			if (!releaseSettled && AiPolicy.TypeSetToVanilla(npc.type))
+			// The classification inside this check is cached per
+			// type after first sight, but only re-run it on a
+			// policy revision change, not every PostAI tick.
+			if (!releaseSettled && releaseRevision != AiPolicy.Revision)
 			{
-				releaseSettled = true;
-				Retreating = true;
+				releaseRevision = AiPolicy.Revision;
+				if (AiPolicy.TypeSetToVanilla(npc))
+				{
+					releaseSettled = true;
+					Retreating = true;
+				}
 			}
 			// Stuck in solid ground (underground arcs): rescue to
 			// open space instead of sitting in rock. A retreating

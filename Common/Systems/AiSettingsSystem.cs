@@ -51,6 +51,8 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public static int WorldRuleCount => WorldHostileRules.Count;
 
+		public static HostileSetting WorldAll => worldHostileAll;
+
 		public override void PostSetupContent() => RefreshServer();
 
 		public override void ClearWorld()
@@ -74,6 +76,29 @@ namespace MoonlitNeighbors.Common.Systems
 			if (config == null)
 				return;
 			AiPolicy.Server.All = config.HostileAll;
+			// #113: named groups (None excluded). A hand-edited
+			// invalid enum reads as Inherit, never as whatever
+			// integer happened to land in a Groups slot. One
+			// RefreshServer = one compiled revision for all
+			// eight, so no group can half-apply.
+			AiPolicy.Server.Groups[(int)AiGroup.None] =
+				HostileSetting.Inherit;
+			AiPolicy.Server.Groups[(int)AiGroup.Flyer] =
+				ValidGroupOrInherit(config.HostileFlyer);
+			AiPolicy.Server.Groups[(int)AiGroup.Swimmer] =
+				ValidGroupOrInherit(config.HostileSwimmer);
+			AiPolicy.Server.Groups[(int)AiGroup.Burrower] =
+				ValidGroupOrInherit(config.HostileBurrower);
+			AiPolicy.Server.Groups[(int)AiGroup.Ground] =
+				ValidGroupOrInherit(config.HostileGround);
+			AiPolicy.Server.Groups[(int)AiGroup.Humanoid] =
+				ValidGroupOrInherit(config.HostileHumanoid);
+			AiPolicy.Server.Groups[(int)AiGroup.Caster] =
+				ValidGroupOrInherit(config.HostileCaster);
+			AiPolicy.Server.Groups[(int)AiGroup.Ranged] =
+				ValidGroupOrInherit(config.HostileRanged);
+			AiPolicy.Server.Groups[(int)AiGroup.Summoner] =
+				ValidGroupOrInherit(config.HostileSummoner);
 			FriendlyPolicy.ServerTownAll = config.TownAll;
 			FriendlyPolicy.ServerCritterAll = config.CritterAll;
 
@@ -106,6 +131,10 @@ namespace MoonlitNeighbors.Common.Systems
 				n == settings.Length ? settings : Trim(settings, n));
 			AiPolicy.BumpRevision();
 		}
+
+		private static HostileSetting ValidGroupOrInherit(HostileSetting value) =>
+			Enum.IsDefined(typeof(HostileSetting), value) ?
+				value : HostileSetting.Inherit;
 
 		private static T[] Trim<T>(T[] source, int n)
 		{
