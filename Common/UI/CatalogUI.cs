@@ -233,7 +233,7 @@ namespace MoonlitNeighbors.Common.UI
 			status?.SetText("");
 			detail?.SetText("Select a creature to see and change its behaviour.");
 			scopeButton?.SetText("Session");
-			SetSettingButtons(CreatureCategory.None);
+			SetSettingButtons(CreatureCategory.None, null);
 		}
 
 		public override void OnInitialize()
@@ -506,7 +506,7 @@ namespace MoonlitNeighbors.Common.UI
 				detail.SetText(results.Count == 0
 					? "No creatures match. Try clearing the search or filter."
 					: "Select a creature to see and change its behaviour.");
-				SetSettingButtons(CreatureCategory.None);
+				SetSettingButtons(CreatureCategory.None, null);
 				return;
 			}
 			CatalogEntry e = default;
@@ -525,16 +525,46 @@ namespace MoonlitNeighbors.Common.UI
 			string source = AiPolicy.TypeSetToVanilla(e.Type)
 				? " Set to Vanilla: it will not be recruited for raids or probes."
 				: "";
+			string restriction = ControlRestriction(e);
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
 				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope + source +
-				pendingPreview);
+				pendingPreview +
+				(restriction == null ? "" : "\n" + restriction));
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
-			SetSettingButtons(e.Category);
+			SetSettingButtons(e.Category, restriction);
 		}
 
-		private void SetSettingButtons(CreatureCategory category)
+		private string ControlRestriction(CatalogEntry entry)
 		{
+			var probe = new NPC();
+			probe.SetDefaults(entry.Type);
+			EnemyTraits traits = TraitClassifier.Classify(probe);
+			if (traits.IsBoss)
+				return "Protected: boss AI and stats are not controlled.";
+			if (traits.IsTown)
+				return "Supported: town shelter reactions only.";
+			if (traits.IsCritter)
+				return "Supported: critter warning reactions only.";
+			if (traits.Handling == Handling.Exempt)
+				return "Protected: exempt enemy; no steering or recruitment controls apply.";
+			if (traits.Handling == Handling.AmbientOnly)
+				return "Limited: unknown content may use safe weather-only behavior.";
+			if (traits.Handling == Handling.MayFlee)
+				return "Supported: movement, panic and injury controls may apply.";
+			return "Supported: faction AI controls may apply.";
+		}
+
+		private void SetSettingButtons(CreatureCategory category, string restriction)
+		{
+			if (restriction != null &&
+				(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
+				 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+			{
+				for (int i = 0; i < settingButtons.Length; i++)
+					settingButtons[i].SetText("");
+				return;
+			}
 			string[] labels;
 			if ((category & CreatureCategory.Town) != 0)
 				labels = new[] { "Inherit", "Vanilla", "Shelter", "Full", "" };
@@ -551,6 +581,29 @@ namespace MoonlitNeighbors.Common.UI
 			if (!hasSelection)
 				return;
 			CreatureCategory category = CategoryOf(selectedType);
+			CatalogEntry entry = default;
+			bool found = false;
+			for (int i = 0; i < CreatureCatalog.Count; i++)
+			{
+				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
+				if (candidate.Type == selectedType)
+				{
+					entry = candidate;
+					found = true;
+					break;
+				}
+			}
+			if (found)
+			{
+				string restriction = ControlRestriction(entry);
+				if (restriction != null &&
+					(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
+					 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+				{
+					SetStatus(restriction);
+					return;
+				}
+			}
 			AiRuleKind kind = (category & CreatureCategory.Town) != 0
 				? AiRuleKind.Town
 				: (category & CreatureCategory.Critter) != 0
@@ -592,6 +645,29 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				SetStatus("Nothing copied yet.");
 				return;
+			}
+			CatalogEntry entry = default;
+			bool found = false;
+			for (int i = 0; i < CreatureCatalog.Count; i++)
+			{
+				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
+				if (candidate.Type == selectedType)
+				{
+					entry = candidate;
+					found = true;
+					break;
+				}
+			}
+			if (found)
+			{
+				string restriction = ControlRestriction(entry);
+				if (restriction != null &&
+					(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
+					 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+				{
+					SetStatus(restriction);
+					return;
+				}
 			}
 			var skipped = new List<int>();
 			AiChangeRequest[] batch = CatalogClipboard.BuildPaste(
