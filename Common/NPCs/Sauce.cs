@@ -193,6 +193,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			if (phase == SaucePhase.None)
 				return;
+			bool completingWithdrawal = false;
 			if (now >= phaseUntilTick)
 			{
 				// Watch/orbit/feint all end in Withdraw; completing it
@@ -204,14 +205,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				}
 				else
 				{
-					// Withdraw completed alive: it got away and
-					// the report lands. Death mid-phase never
-					// reaches here, so killing it is counterplay.
-					ReportEscape();
-					phase = SaucePhase.None;
-					targetPlayer = -1;
-					SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
-					return;
+					completingWithdrawal = true;
 				}
 			}
 
@@ -223,6 +217,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
 			{
 				phase = SaucePhase.None;
+				reported = true;
+				targetPlayer = -1;
 				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
 				return;
 			}
@@ -232,6 +228,31 @@ namespace MoonlitNeighbors.Common.NPCs
 				!config.PresenceEnabled))
 			{
 				phase = SaucePhase.None;
+				reported = true;
+				targetPlayer = -1;
+				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				return;
+			}
+
+			if (!npc.active ||
+				AiPolicy.TypeSetToVanilla(npc.type) ||
+				TraitClassifier.Classify(npc).Handling == Handling.Exempt)
+			{
+				phase = SaucePhase.None;
+				reported = true;
+				targetPlayer = -1;
+				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				return;
+			}
+
+			if (completingWithdrawal)
+			{
+				// Withdraw completed alive: it got away and the
+				// report lands. Eligibility was revalidated above;
+				// death or cancellation never reaches this point.
+				ReportEscape();
+				phase = SaucePhase.None;
+				targetPlayer = -1;
 				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
 				return;
 			}
