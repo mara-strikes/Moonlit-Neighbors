@@ -86,6 +86,13 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CritterWarningsEnabled;
 
+		// Optional experiment (#165), ships OFF: a wild bunny may
+		// pause to nibble vanilla grass. Per-type CritterSetting
+		// still wins (Vanilla = off for that type, WarningsOnly
+		// drops grazing). No tile, item, or catch change ever.
+		[DefaultValue(false)]
+		public bool BunnyGrazeEnabled;
+
 		// Default on.
 		[DefaultValue(true)]
 		public bool ForecastEnabled;

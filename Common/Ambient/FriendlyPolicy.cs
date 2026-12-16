@@ -17,7 +17,10 @@ namespace MoonlitNeighbors.Common.Ambient
 
 	// Critter behaviour choice (#76). WarningsOnly keeps the
 	// genuine warning cues (scatter, face trouble) and drops
-	// the extra homeward drift and dawn clustering.
+	// the extra homeward drift and dawn clustering. Vanilla
+	// is per-type Off for optional extras too: bunny grazing
+	// (#165, itself off by default) never runs under Vanilla
+	// or WarningsOnly; only FullReactions may graze.
 	public enum CritterSetting
 	{
 		Inherit,

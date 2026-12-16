@@ -43,6 +43,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
+		private static bool GrazeMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_GRAZE") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -1882,11 +1884,231 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// #165 bunny graze fixture: synthetic patches (safe grass,
+		// bare stone, player garden, platform edge) and a live
+		// bunny driven through PostAI only. Threat preempts on
+		// the same tick at first and last bite; tiles, drops and
+		// catchability are compared before/after. No NPC.UpdateNPC,
+		// so vanilla AI cannot mask what PostAI did.
+		private static void RunGrazeFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"GRAZEFIXTURE PASS {name}"); }
+				else { fail++; Log($"GRAZEFIXTURE FAIL {name}"); }
+			}
+			// ResetToType takes ushort (TileID constants convert;
+			// every other call site in this file passes one).
+			void SetTile(int x, int y, ushort type, short frameX = 0)
+			{
+				Tile t = Main.tile[x, y];
+				t.ResetToType(type);
+				t.TileFrameX = frameX;
+				t.TileFrameY = 0;
+			}
+			NPC SpawnBunny(int x, int y)
+			{
+				int i = NPC.NewNPC(new EntitySource_Misc("hystest-graze"), x * 16, y * 16, NPCID.Bunny);
+				if (i < 0 || i >= Main.maxNPCs) return null;
+				NPC n = Main.npc[i];
+				n.Center = new Vector2(x * 16f + 8f, y * 16f + 8f);
+				n.velocity = Vector2.Zero;
+				n.collideY = true;
+				n.despawnEncouraged = false;
+				n.timeLeft = 60 * 60 * 10;
+				return n;
+			}
+			// GameUpdateCount is read-only everywhere in this repo
+			// (only ever read/cast). A tight loop at one fixed count
+			// would never satisfy the 15-tick stagger gate in
+			// PostAI, so drive until the gate phase matches, then
+			// loop real-throttled ticks: the only way the count
+			// advances without writing it.
+			void Drive(NPC n, int ticks = 1)
+			{
+				void One()
+				{
+					if (n != null && n.active) n.GetGlobalNPC<CritterWarnings>().PostAI(n);
+				}
+				for (int k = 0; k < ticks; k++)
+				{
+					int guard = 0;
+					while (n != null && n.active && !n.GetGlobalNPC<CritterWarnings>().IsGrazing
+						&& (Main.GameUpdateCount + (uint)n.whoAmI) % 15 != 0
+						&& guard++ < 20000)
+					{
+						System.Threading.Thread.Sleep(1);
+						One();
+					}
+					One();
+					System.Threading.Thread.Sleep(17);
+				}
+			}
+			int ItemCount()
+			{
+				int c = 0;
+				for (int i = 0; i < Main.maxItems; i++)
+					if (Main.item[i] != null && Main.item[i].active) c++;
+				return c;
+			}
+			// Tiles captured before any bunny runs.
+			var tileBefore = new System.Collections.Generic.Dictionary<(int, int), (int, short, short)>();
+			(int, short, short) Snap(int x, int y)
+			{
+				Tile t = Main.tile[x, y];
+				var s = (t.TileType, t.TileFrameX, t.TileFrameY);
+				tileBefore[(x, y)] = s;
+				return s;
+			}
+			bool Unchanged(int x, int y)
+			{
+				Tile t = Main.tile[x, y];
+				var b = tileBefore[(x, y)];
+				return t.TileType == b.Item1 && t.TileFrameX == b.Item2 && t.TileFrameY == b.Item3;
+			}
+			// Originals restored in finally: the fixture must not
+			// leave the server config or world flags changed.
+			bool origCritterWarnings = true;
+			bool origBunnyGraze = false;
+			MoonlitNeighborsLevel origLevel = MoonlitNeighborsLevel.Stirring;
+			bool origBloodMoon = false;
+			bool origEclipse = false;
+			int origInvasion = 0;
+			try
+			{
+				int ax = Math.Clamp(Main.spawnTileX, 30, Main.maxTilesX - 60);
+				int ay = Math.Clamp(Main.spawnTileY, 30, Main.maxTilesY - 60);
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				origCritterWarnings = config.CritterWarningsEnabled;
+				origBunnyGraze = config.BunnyGrazeEnabled;
+				origLevel = config.Level;
+				origBloodMoon = Main.bloodMoon;
+				origEclipse = Main.eclipse;
+				origInvasion = Main.invasionType;
+				config.Level = MoonlitNeighborsLevel.Stirring;
+				config.CritterWarningsEnabled = true;
+				config.BunnyGrazeEnabled = true;
+				Main.bloodMoon = false; Main.eclipse = false; Main.invasionType = 0;
+				ThreatCache.ClearExternalThreat();
+				CritterWarnings.ClearGrazeCooldowns();
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active && !Main.npc[i].townNPC) Main.npc[i].active = false;
+				// Patches: [x, groundY] with 6 tiles of air above.
+				int gy = ay + 10;
+				var patches = new (string name, int x, ushort ground, ushort plant, short plantFrame)[]
+				{
+					("grass", ax, TileID.Grass, 0, (short)0),
+					("stone", ax + 6, TileID.StoneSlab, 0, (short)0),
+					("garden", ax + 12, TileID.Grass, TileID.Plants, (short)144),
+					("platform", ax + 18, TileID.Platforms, 0, (short)0),
+					("blade", ax + 24, TileID.Grass, TileID.Plants, (short)0),
+				};
+				// Wide apron so IsPenned (12-tile barrier scan) cannot
+				// misread a parked fixture bunny as penned decor.
+				for (int dx = -14; dx <= 38; dx++)
+					for (int dy = -6; dy <= 0; dy++) Clear(ax + dx, gy + dy);
+				foreach (var p in patches)
+				{
+					for (int dx = -2; dx <= 2; dx++)
+					{
+						SetTile(p.x + dx, gy + 1, p.ground);
+						SetTile(p.x + dx, gy + 2, TileID.StoneSlab);
+					}
+					if (p.plant != 0) SetTile(p.x, gy, p.plant, p.plantFrame);
+					Snap(p.x, gy + 1); Snap(p.x, gy);
+				}
+				// Sampled-foot-tile matrix (no bunny needed yet).
+				Check("sample-grass", CritterWarnings.TrySampleGrazeTile(new Vector2(ax * 16f + 8f, gy * 16f), out int sx1, out int sy1) && sx1 == ax && sy1 == gy + 1);
+				Check("sample-stone-rejected", !CritterWarnings.TrySampleGrazeTile(new Vector2((ax + 6) * 16f + 8f, gy * 16f), out _, out _));
+				Check("sample-garden-rejected", !CritterWarnings.TrySampleGrazeTile(new Vector2((ax + 12) * 16f + 8f, gy * 16f), out _, out _));
+				Check("sample-platform-rejected", !CritterWarnings.TrySampleGrazeTile(new Vector2((ax + 18) * 16f + 8f, gy * 16f), out _, out _));
+				Check("sample-blade-ok", CritterWarnings.TrySampleGrazeTile(new Vector2((ax + 24) * 16f + 8f, gy * 16f), out _, out _));
+				int itemsBefore = ItemCount();
+				// Grass bunny: grazes, then threat preempts first bite.
+				NPC bunny = SpawnBunny(ax, gy - 1);
+				Check("spawn-grass", bunny != null && bunny.type == NPCID.Bunny);
+				int catchBefore = bunny.catchItem;
+				var cw = bunny.GetGlobalNPC<CritterWarnings>();
+				uint startTick = Main.GameUpdateCount;
+				bunny.Center = new Vector2(ax * 16f + 8f, gy * 16f);
+				bunny.collideY = true;
+				// Non-zero start velocity, or the damped check below
+				// passes whatever PostAI does (SpawnBunny zeroes it).
+				bunny.velocity.X = 2f;
+				Drive(bunny, 5);
+				Check("graze-starts-on-grass", cw.IsGrazing);
+				Check("graze-leaves-velocity-damped", bunny.velocity.X < 2f);
+				int firstLeft = cw.GrazeTicksLeft;
+				ThreatCache.SetExternalThreat(bunny.Center + new Vector2(0f, 0f), 0.9f, 900);
+				Drive(bunny, 1);
+				Check("threat-preempts-first-bite", !cw.IsGrazing && firstLeft > 0);
+				ThreatCache.ClearExternalThreat();
+				// Last bite: restart on a fresh patch, run to final tick.
+				CritterWarnings.ClearGrazeCooldowns();
+				NPC bunny2 = SpawnBunny(ax + 24, gy - 1);
+				var cw2 = bunny2.GetGlobalNPC<CritterWarnings>();
+				bunny2.Center = new Vector2((ax + 24) * 16f + 8f, gy * 16f);
+				bunny2.collideY = true;
+				Drive(bunny2, 5);
+				Check("graze-starts-on-blade", cw2.IsGrazing);
+				while (cw2.IsGrazing && cw2.GrazeTicksLeft > 1) Drive(bunny2, 1);
+				Check("graze-near-last-bite", cw2.IsGrazing && cw2.GrazeTicksLeft == 1);
+				ThreatCache.SetExternalThreat(bunny2.Center, 0.9f, 900);
+				Drive(bunny2, 1);
+				// !IsGrazing alone cannot fail here: a final-tick
+				// decrement also reaches 0. The panic-tier bias
+				// (target ~2.9, lerped 0.35 from the damped 0) is
+				// what proves the threat response ran this tick.
+				Check("threat-preempts-last-bite", !cw2.IsGrazing && bunny2.velocity.X > 0.5f);
+				ThreatCache.ClearExternalThreat();
+				// Disabled: preserved behaviour, no graze, no patch rest.
+				config.BunnyGrazeEnabled = false;
+				CritterWarnings.ClearGrazeCooldowns();
+				NPC bunny3 = SpawnBunny(ax, gy - 1);
+				var cw3 = bunny3.GetGlobalNPC<CritterWarnings>();
+				bunny3.Center = new Vector2(ax * 16f + 8f, gy * 16f);
+				bunny3.collideY = true;
+				Drive(bunny3, 5);
+				Check("disabled-no-graze", !cw3.IsGrazing && CritterWarnings.GrazePatchCooldownCount == 0);
+				bool tilesOk = true;
+				foreach (var p in patches) tilesOk &= Unchanged(p.x, gy + 1) && Unchanged(p.x, gy);
+				Check("tiles-unchanged", tilesOk);
+				Check("no-items-created", ItemCount() == itemsBefore);
+				Check("catchitem-unchanged", catchBefore != 0 && bunny.catchItem == catchBefore && bunny2.catchItem == catchBefore && bunny3.catchItem == catchBefore);
+				Check("tick-advanced", Main.GameUpdateCount > startTick);
+				Log($"GRAZEFIXTUREDETAIL startTick={startTick} endTick={Main.GameUpdateCount} bunnyType={bunny.type} catch={bunny.catchItem} itemsBefore={itemsBefore} itemsAfter={ItemCount()}");
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"GRAZEFIXTURE EXCEPTION: {e}");
+			}
+			finally
+			{
+				ThreatCache.ClearExternalThreat();
+				CritterWarnings.ClearGrazeCooldowns();
+				var cfg = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				cfg.BunnyGrazeEnabled = origBunnyGraze;
+				cfg.CritterWarningsEnabled = origCritterWarnings;
+				cfg.Level = origLevel;
+				Main.bloodMoon = origBloodMoon;
+				Main.eclipse = origEclipse;
+				Main.invasionType = origInvasion;
+				// Mirror entry: town NPCs were spared, spare them again.
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active && !Main.npc[i].townNPC) Main.npc[i].active = false;
+			}
+			Log($"GRAZEFIXTURE DONE pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
 		private static void Run()
 		{
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
+			if (GrazeMode) { RunGrazeFixture(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }

@@ -37,6 +37,27 @@ namespace MoonlitNeighbors.Common.Ambient
 		// does not permanently empty an area of its critters.
 		private Vector2 _home;
 		private bool _hasHome;
+		// Grazing (#165): ticks left in a nibble pause, and the
+		// per-bunny rest before it may graze again. Patch rests
+		// are static/transient below; both die with slot reuse
+		// (ResetState) and world exit (ClearGrazeCooldowns).
+		private int _grazeTicks;
+		private int _grazeCooldownUntilTick;
+
+		public bool IsGrazing => _grazeTicks > 0;
+		public int GrazeTicksLeft => _grazeTicks;
+
+		private const int GrazeEntityCooldownTicks = 60 * 8;
+		private const int GrazePatchCooldownTicks = 60 * 30;
+
+		private static readonly Dictionary<long, int> GrazePatchCooldowns = new();
+
+		public static int GrazePatchCooldownCount => GrazePatchCooldowns.Count;
+
+		public static void ClearGrazeCooldowns() => GrazePatchCooldowns.Clear();
+
+		private static long PackTile(int x, int y) =>
+			((long)x << 32) | (uint)y;
 
 		// Slot reuse must never inherit freeze state (#37).
 		private void ResetState()
@@ -45,6 +66,8 @@ namespace MoonlitNeighbors.Common.Ambient
 			_freezeCooldownUntilTick = 0;
 			_home = Vector2.Zero;
 			_hasHome = false;
+			_grazeTicks = 0;
+			_grazeCooldownUntilTick = 0;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -95,6 +118,8 @@ namespace MoonlitNeighbors.Common.Ambient
 			[NPCID.GlowingSnail] = CritterClass.Crawler,
 		};
 
+		// Grazing (#165): a nibble pause is not a velocity bias, so
+		// it does not spend this budget; threat response still does.
 		// How many critters we may bias in one tick. With the stagger gate
 		// below this is a backstop, not the main limiter.
 		private const int MaxTouchedPerTick = 24;
@@ -129,7 +154,10 @@ namespace MoonlitNeighbors.Common.Ambient
 				return;
 			var config = Config;
 			if (config == null || !config.CritterWarningsEnabled)
+			{
+				_grazeTicks = 0; // live disable: no nibble left hanging
 				return;
+			}
 			// Per-type critter policy (#76): Vanilla releases
 			// this critter entirely (an in-flight freeze stops
 			// too); WarningsOnly keeps the genuine warnings and
@@ -139,9 +167,14 @@ namespace MoonlitNeighbors.Common.Ambient
 			if (critterSetting == CritterSetting.Vanilla)
 			{
 				_freezeTicks = 0;
+				_grazeTicks = 0;
 				return;
 			}
 			bool warningsOnly = critterSetting == CritterSetting.WarningsOnly;
+			bool grazeEnabled = config.BunnyGrazeEnabled && !warningsOnly
+				&& npc.type == NPCID.Bunny;
+			if (!grazeEnabled)
+				_grazeTicks = 0;
 			// Calm means calm: no freeze, no panic scatter, and an
 			// in-flight freeze stops instead of playing out. The
 			// threat may be real (boss, blood moon); on Calm the
@@ -152,6 +185,7 @@ namespace MoonlitNeighbors.Common.Ambient
 				// (#49), critters just turn to face nearby
 				// trouble. No velocity, no fake warning.
 				_freezeTicks = 0;
+				_grazeTicks = 0; // Calm: a nibble in flight just ends
 				if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 30 != 0)
 					return;
 				if (npc.SpawnedFromStatue || IsPenned(npc))
@@ -173,23 +207,57 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.velocity.X *= 0.8f;
 				return;
 			}
-			if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 15 != 0)
-				return;
-			// Statue-spawned and penned critters are decor/farm,
-			// not a warning language. Never panic them out.
-			if (npc.SpawnedFromStatue || IsPenned(npc))
-				return;
-			if (!_hasHome)
+			Vector2 awayFromThreat = Vector2.Zero;
+			float strength = 0f;
+			bool sampledThreat = false;
+			if (_grazeTicks > 0)
 			{
-				_home = npc.Center;
-				_hasHome = true;
+				// Grazing (#165): threat preempts immediately. Only a
+				// bunny mid-nibble pays a sample every tick (cached
+				// centres, cheap); everyone else stays on stagger.
+				// On threat the nibble is cancelled here and the
+				// existing freeze/panic response below runs now,
+				// not at the next stagger tick. No delayed scatter:
+				// _grazeTicks is already 0 when that code runs.
+				if (ThreatCache.TrySample(npc.Center, out awayFromThreat, out strength))
+				{
+					_grazeTicks = 0;
+					// The fall-through below skips the stagger path's
+					// exclusion check; keep it for a bunny penned (or
+					// statue-spawned) after its graze started.
+					if (npc.SpawnedFromStatue || IsPenned(npc))
+						return;
+					sampledThreat = true;
+				}
+				else
+				{
+					_grazeTicks--;
+					npc.velocity.X *= 0.8f;
+					return;
+				}
 			}
-			// Sample before spending budget: calm critters are free.
-			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
+			if (!sampledThreat)
 			{
-				if (!warningsOnly)
-					DriftHome(npc, cls);
-				return;
+				if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 15 != 0)
+					return;
+				// Statue-spawned and penned critters are decor/farm,
+				// not a warning language. Never panic them out.
+				if (npc.SpawnedFromStatue || IsPenned(npc))
+					return;
+				if (!_hasHome)
+				{
+					_home = npc.Center;
+					_hasHome = true;
+				}
+				// Sample before spending budget: calm critters are free.
+				if (!ThreatCache.TrySample(npc.Center, out awayFromThreat, out strength))
+				{
+					if (grazeEnabled && TryStartGraze(npc))
+						return;
+					if (!warningsOnly)
+						DriftHome(npc, cls);
+					return;
+				}
 			}
 			if (!TrySpendBudget())
 				return;
@@ -256,6 +324,80 @@ namespace MoonlitNeighbors.Common.Ambient
 					npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y, 0.8f, 0.2f);
 					break;
 			}
+		}
+
+		// Grazing (#165): ordinary wild bunny, grounded and calm,
+		// samples exactly the one tile under its feet. The tile
+		// below must be vanilla grass (forest/jungle/hallow)
+		// with plain plants or grass blades on top. Dirt is
+		// rejected even though plains grass is
+		// mostly dirt with a grass skin: vanilla growth masks
+		// it, and the proof cases need a bare-dirt negative.
+		// Excluded: statue spawns, penned bunnies, town bunnies
+		// (TownBunny is a different type, not allowlisted here),
+		// platforms (solidTop without a grass tile), corrupt/
+		// crimson grass (evil biome, not a meadow), and any
+		// tile with a plant that could be a crop --
+		// wheat/herb/blueberry style plants live on Tiles.Plants
+		// with non-zero frames or Plants2; those mean a player
+		// garden and a grazing bunny there would look like it is
+		// eating their crop. Leafy grass blades (Plants frame
+		// 0-ish, no crop) are fine. Never writes tile, item, or
+		// NPC ai[]: a pause is all.
+		private bool TryStartGraze(NPC npc)
+		{
+			if (npc.type != NPCID.Bunny || !npc.collideY)
+				return false;
+			if (npc.SpawnedFromStatue || IsPenned(npc))
+				return false;
+			if ((int)Main.GameUpdateCount < _grazeCooldownUntilTick)
+				return false;
+			if (!TrySampleGrazeTile(npc.Center, out int tx, out int ty))
+				return false;
+			long key = PackTile(tx, ty);
+			if (GrazePatchCooldowns.TryGetValue(key, out int until)
+				&& (int)Main.GameUpdateCount < until)
+				return false;
+			_grazeTicks = 45 + Main.rand.Next(45);
+			_grazeCooldownUntilTick =
+				(int)Main.GameUpdateCount + GrazeEntityCooldownTicks;
+			GrazePatchCooldowns[key] =
+				(int)Main.GameUpdateCount + GrazePatchCooldownTicks;
+			// Subtle posture cue: damp horizontal drift only. No
+			// frame forcing; vanilla bunny frames keep owning the
+			// sprite (unknown native graze frames, and #66 owns
+			// feel). Returned tick decrements next PostAI.
+			npc.velocity.X *= 0.5f;
+			return true;
+		}
+
+		public static bool TrySampleGrazeTile(Vector2 center, out int tx, out int ty)
+		{
+			tx = (int)(center.X / 16f);
+			// Below centre by 17px: the supporting tile under a
+			// grounded bunny's feet, exactly one tile sampled.
+			ty = (int)((center.Y + 17f) / 16f);
+			if (tx < 0 || ty < 1 || tx >= Main.maxTilesX || ty >= Main.maxTilesY)
+				return false;
+			Tile below = Main.tile[tx, ty];
+			if (below == null || !below.HasTile || !IsGrazeGrass(below.TileType))
+				return false;
+			Tile above = Main.tile[tx, ty - 1];
+			if (above != null && above.HasTile && !IsPlainGrassBlade(above))
+				return false;
+			return true;
+		}
+
+		private static bool IsGrazeGrass(int tileType) =>
+			tileType == TileID.Grass
+			|| tileType == TileID.JungleGrass
+			|| tileType == TileID.HallowedGrass;
+
+		private static bool IsPlainGrassBlade(Tile tile)
+		{
+			if (tile.TileType == TileID.Plants)
+				return tile.TileFrameX < 18;
+			return false;
 		}
 
 		// After a scatter, drift back toward where this critter
@@ -612,6 +754,7 @@ namespace MoonlitNeighbors.Common.Ambient
 			_threatCenters.Clear();
 			_directionless = false;
 			_externalTicks = 0;
+			CritterWarnings.ClearGrazeCooldowns();
 		}
 	}
 }

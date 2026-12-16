@@ -97,6 +97,10 @@ Mods: {
 					Label: Critter warnings
 					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read. On Calm they only turn to face trouble, no panic. On by default.
 				}
+				BunnyGrazeEnabled: {
+					Label: Bunny grazing (experimental)
+					Tooltip: Optional experiment, off by default. A wild bunny may pause to nibble vanilla grass, then lift its head the moment trouble is near. It never eats crops, changes tiles, or affects catching. Per-type critter rules still apply: Vanilla leaves that type alone and Warnings only drops grazing. Off preserves the base game.
+				}
 				ForecastEnabled: {
 					Label: Dusk forecast
 					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing. On by default.
