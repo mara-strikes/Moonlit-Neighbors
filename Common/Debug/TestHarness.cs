@@ -447,6 +447,10 @@ namespace MoonlitNeighbors.Common.Debug
 				}
 
 				// Recent ring: bounded, newest first, dedupes head.
+				// Types 100..116 are seeded into the real catalog
+				// index below, so rows map through it (#101).
+				try { CreatureCatalog.EnsureIndex(); }
+				catch (Exception e) { Log("CATALOGFIXTURE index build failed: " + e.Message); }
 				RecentCreatures.Clear();
 				for (int i = 0; i < 20; i++)
 					RecentCreatures.Record(100 + i, true, i);
@@ -457,6 +461,110 @@ namespace MoonlitNeighbors.Common.Debug
 					RecentCreatures.At(0).Tick == 99);
 				RecentCreatures.Record(0, false, 100);
 				Check("recent-unknown-kept", !RecentCreatures.At(0).Known);
+
+				// #101 rows: built from the ring, newest first,
+				// deduped. 17 distinct hits evict the first type
+				// (100 is gone from the rows, not kept forever),
+				// and every row lands at the top in ring order -
+				// the player finds the last thing that hit them
+				// as row 0.
+				RecentCreatures.Clear();
+				for (int i = 0; i < 17; i++)
+					RecentCreatures.Record(100 + i, true, i);
+				var built = new System.Collections.Generic.List<
+					CreatureCatalog.RecentRow>();
+				CreatureCatalog.BuildRecentRows(built);
+				bool evicted = true;
+				for (int i = 0; i < built.Count; i++)
+					if (built[i].Type == 100)
+						evicted = false;
+				Check("recent17-evicts-first", evicted &&
+					built.Count == RecentCreatures.Capacity);
+				bool newestFirst = built.Count == RecentCreatures.Capacity;
+				for (int i = 0; newestFirst && i < built.Count; i++)
+					newestFirst = built[i].Type == 116 - i &&
+						built[i].Known && built[i].EntryIndex >= 0 &&
+						CreatureCatalog.EntryAt(built[i].EntryIndex).Type == built[i].Type;
+				Check("recent17-newest-first", newestFirst &&
+					built.Count > 0 && built[0].Type == 116);
+
+				// A/B/A appears once, at the newest position:
+				// the older A never shadows the repeat.
+				RecentCreatures.Clear();
+				RecentCreatures.Record(101, true, 1); // A
+				RecentCreatures.Record(102, true, 2); // B
+				RecentCreatures.Record(101, true, 3); // A again
+				CreatureCatalog.BuildRecentRows(built);
+				Check("recent-aba-once-newest",
+					built.Count == 2 && built[0].Type == 101 &&
+					built[0].Tick == 3 && built[1].Type == 102);
+
+				// An unknown (projectile) hit is a row of its own:
+				// non-editable (no catalog entry, Type -1), shown
+				// once even when it repeats, and never mistaken
+				// for type 0.
+				RecentCreatures.Clear();
+				RecentCreatures.Record(103, true, 10);
+				RecentCreatures.Record(0, false, 11); // projectile hit
+				RecentCreatures.Record(0, false, 12); // same, head dedupe
+				RecentCreatures.Record(104, true, 13);
+				RecentCreatures.Record(0, false, 14); // again, older slot
+				CreatureCatalog.BuildRecentRows(built);
+				Check("recent-unknown-row",
+					built.Count == 3 && !built[0].Known &&
+					built[0].Type == -1 && built[0].EntryIndex == -1 &&
+					built[1].Type == 104 && built[2].Type == 103);
+
+				// Two hits while the tab is open: the revision
+				// bumps on every Record (including a head tick
+				// refresh), so the panel's dirty check sees them
+				// without reopening, newest first.
+				RecentCreatures.Clear();
+				RecentCreatures.Record(105, true, 20);
+				CreatureCatalog.BuildRecentRows(built);
+				int seenRevision = RecentCreatures.Revision;
+				RecentCreatures.Record(106, true, 21);
+				RecentCreatures.Record(107, true, 22);
+				Check("recent-open-tab-revision",
+					RecentCreatures.Revision > seenRevision);
+				CreatureCatalog.BuildRecentRows(built);
+				Check("recent-two-hits-while-open",
+					built.Count == 3 && built[0].Type == 107 &&
+					built[1].Type == 106 && built[2].Type == 105);
+				int headRevision = RecentCreatures.Revision;
+				RecentCreatures.Record(107, true, 23);
+				Check("recent-head-refresh-revision",
+					RecentCreatures.Revision > headRevision &&
+					RecentCreatures.Count == 3);
+
+				// Despawn: there is no live slot left to read,
+				// but the recorded type still resolves through
+				// the catalog index to a selectable entry.
+				Check("recent-despawned-selectable",
+					CreatureCatalog.TryFindEntryIndex(107, out int despawned) &&
+					CreatureCatalog.EntryAt(despawned).Type == 107);
+
+				// A known type with no catalog entry stays a
+				// non-editable row (EntryIndex -1) instead of
+				// guessing a position in the index.
+				RecentCreatures.Clear();
+				RecentCreatures.Record(999999, true, 30);
+				CreatureCatalog.BuildRecentRows(built);
+				Check("recent-uncatalogued-noneditable",
+					built.Count == 1 && built[0].Known &&
+					built[0].EntryIndex == -1 &&
+					!CreatureCatalog.TryFindEntryIndex(999999, out _));
+
+				// Switching worlds: Clear (the OnWorldUnload
+				// hook) empties the rows and bumps the revision,
+				// so an open panel cannot show the old world.
+				RecentCreatures.Record(108, true, 40);
+				int worldRevision = RecentCreatures.Revision;
+				RecentCreatures.Clear();
+				CreatureCatalog.BuildRecentRows(built);
+				Check("recent-world-change-clears",
+					built.Count == 0 && RecentCreatures.Count == 0 &&
+					RecentCreatures.Revision > worldRevision);
 				RecentCreatures.Clear();
 
 				// Copy/paste: two hostile types, one atomic batch,

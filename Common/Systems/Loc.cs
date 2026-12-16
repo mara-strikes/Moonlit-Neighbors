@@ -33,6 +33,9 @@ namespace MoonlitNeighbors.Common.Systems
 			new Dictionary<string, string>
 		{
 			["Join2"] = "{0} {1}",
+			["RecentUnknown"] = "Unknown assailant",
+			["RecentUnknownDetail"] = "Something hit you, but its source could not be proven, so there is nothing to inspect or change here.",
+			["RecentNotInCatalog"] = "Not in catalogue",
 			["ForecastScout"] = "A scout was seen near town today, so keep an eye out tonight.",
 			["ForecastFullMoonBusy"] = "The moon is full tonight and the town has drawn a lot of attention, so expect company.",
 			["ForecastFullMoonQuiet"] = "The moon is full tonight, but nothing unusual is expected.",

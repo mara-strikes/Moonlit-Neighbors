@@ -44,6 +44,14 @@ namespace MoonlitNeighbors.Common.UI
 			state = null;
 		}
 
+		// Recent history belongs to one world (#101): the last
+		// thing that killed you in the old world must not show
+		// up as the first thing to check in the new one.
+		public override void OnWorldUnload()
+		{
+			RecentCreatures.Clear();
+		}
+
 		public bool IsOpen => open;
 
 		public void Toggle()
@@ -180,8 +188,12 @@ namespace MoonlitNeighbors.Common.UI
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
 		private int lastRevision = -1;
+		private int lastRecentRevision = -1;
+		private bool showingUnknownDetail;
 		private string lastQuery;
 		private readonly List<int> results = new List<int>();
+		private readonly List<CreatureCatalog.RecentRow> recentRows =
+			new List<CreatureCatalog.RecentRow>();
 		private KeyboardState previousKeys;
 
 		private static readonly string[] FilterNames =
@@ -233,6 +245,8 @@ namespace MoonlitNeighbors.Common.UI
 				{
 					if (row.EntryIndex >= 0)
 						SelectEntry(row.EntryIndex);
+					else if (row.UnknownHit)
+						ShowUnknownDetail();
 				};
 				panel.Append(row);
 				rows[i] = row;
@@ -311,6 +325,7 @@ namespace MoonlitNeighbors.Common.UI
 		private void SetFilter(int index)
 		{
 			SearchFocused = false;
+			showingUnknownDetail = false;
 			filterRecent = index == 1;
 			filterChanged = index == 2;
 			filterCategory = index switch
@@ -330,11 +345,55 @@ namespace MoonlitNeighbors.Common.UI
 				return;
 			bool dirty = force || lastRevision != AiPolicy.Revision ||
 				lastQuery != query;
-			if (dirty)
+			// The Recent tab is built from the ring, not the
+			// catalog filter, so its history revision is part
+			// of the dirty check: a hit or inspect while the
+			// tab is open refreshes it at the top on its own.
+			bool recentDirty = force ||
+				lastRecentRevision != RecentCreatures.Revision;
+			if (filterRecent)
+			{
+				dirty = dirty || recentDirty;
+				if (recentDirty)
+				{
+					CreatureCatalog.BuildRecentRows(recentRows);
+					lastRecentRevision = RecentCreatures.Revision;
+				}
+				if (dirty)
+				{
+					results.Clear();
+					if (query.Length > 0)
+					{
+						// Search within Recent keeps the ring's
+						// order: filter the built rows, never
+						// the full catalog.
+						string q = CreatureCatalog.Normalize(query);
+						string unknownText = CreatureCatalog.Normalize(
+							Loc.T("RecentUnknown"));
+						for (int i = 0; i < recentRows.Count; i++)
+						{
+							CreatureCatalog.RecentRow row = recentRows[i];
+							if (row.Known && row.EntryIndex >= 0 &&
+								CreatureCatalog.EntryAt(
+									row.EntryIndex).SearchText.Contains(q))
+								results.Add(i);
+							else if (!row.Known && unknownText.Contains(q))
+								results.Add(i);
+						}
+					}
+					else
+					{
+						for (int i = 0; i < recentRows.Count; i++)
+							results.Add(i);
+					}
+					lastRevision = AiPolicy.Revision;
+					lastQuery = query;
+				}
+			}
+			else if (dirty)
 			{
 				CreatureCatalog.Filter(query, filterCategory,
-					filterChanged, filterRecent,
-					filterRecent ? RecentCreatures.Types : null, results);
+					filterChanged, results);
 				lastRevision = AiPolicy.Revision;
 				lastQuery = query;
 			}
@@ -345,18 +404,51 @@ namespace MoonlitNeighbors.Common.UI
 				int resultIndex = scroll + i;
 				if (resultIndex < results.Count)
 				{
-					int entryIndex = results[resultIndex];
-					CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
-					rows[i].SetEntry(entryIndex,
-						e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
-						"  -  " + EffectiveSummary(e));
-					rows[i].Selected = hasSelection && e.Type == selectedType;
+					if (filterRecent)
+						SetRecentRow(i, recentRows[results[resultIndex]]);
+					else
+					{
+						int entryIndex = results[resultIndex];
+						CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
+						rows[i].SetEntry(entryIndex,
+							e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
+							"  -  " + EffectiveSummary(e));
+						rows[i].Selected = hasSelection && e.Type == selectedType;
+					}
 				}
 				else
 					rows[i].SetEntry(-1, "");
 			}
 			searchBox.SetText("Search: " + query + (SearchFocused ? "|" : ""));
 			RefreshDetail();
+		}
+
+		// Recent rows are own data, not catalog rows: a known
+		// catalogued type renders from its entry, an unknown hit
+		// renders its localized label, and a known type with no
+		// catalog entry (rebuilt index, stale type) renders as
+		// non-editable instead of guessing a position.
+		private void SetRecentRow(int slot, CreatureCatalog.RecentRow row)
+		{
+			if (!row.Known)
+			{
+				rows[slot].SetEntry(-1, Loc.T("RecentUnknown"));
+				rows[slot].UnknownHit = true;
+				rows[slot].Selected = false;
+				return;
+			}
+			if (row.EntryIndex < 0)
+			{
+				rows[slot].SetEntry(-1,
+					"Type " + row.Type + "  -  " + Loc.T("RecentNotInCatalog"));
+				rows[slot].Selected = false;
+				return;
+			}
+			CatalogEntry e = CreatureCatalog.EntryAt(row.EntryIndex);
+			rows[slot].SetEntry(row.EntryIndex,
+				e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
+				"  -  " + EffectiveSummary(e));
+			rows[slot].Selected = hasSelection && e.Type == selectedType;
 		}
 
 		private string EffectiveSummary(CatalogEntry e)
@@ -389,25 +481,17 @@ namespace MoonlitNeighbors.Common.UI
 
 		private CreatureCategory CategoryOf(int type)
 		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry e = CreatureCatalog.EntryAt(i);
-				if (e.Type == type)
-					return e.Category;
-			}
-			return CreatureCategory.None;
+			return CreatureCatalog.TryFindEntryIndex(type, out int index)
+				? CreatureCatalog.EntryAt(index).Category
+				: CreatureCategory.None;
 		}
 
 		public void SelectType(int type)
 		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				if (CreatureCatalog.EntryAt(i).Type == type)
-				{
-					SelectEntry(i);
-					return;
-				}
-			}
+			// Through the type index, never a positional guess:
+			// an uncatalogued type simply has nothing to select.
+			if (CreatureCatalog.TryFindEntryIndex(type, out int index))
+				SelectEntry(index);
 		}
 
 		private void SelectEntry(int entryIndex)
@@ -415,6 +499,7 @@ namespace MoonlitNeighbors.Common.UI
 			CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
 			selectedType = e.Type;
 			hasSelection = true;
+			showingUnknownDetail = false;
 			pendingSetting = (int)WinningForCategory(e);
 			RefreshDetail();
 		}
@@ -428,8 +513,29 @@ namespace MoonlitNeighbors.Common.UI
 			return (int)WinningHostile(e.Type);
 		}
 
+		// Clicking an unknown Recent row explains itself and
+		// changes no selection: there is no creature to edit.
+		private void ShowUnknownDetail()
+		{
+			// RefreshDetail runs every frame, so the explanation
+			// is state, not a one-off write; selecting a real
+			// creature (or changing filter) clears it. There is
+			// no creature to edit here, so any previous selection
+			// is dropped: Apply/Copy/Paste must not act on it
+			// while this text claims nothing can be changed.
+			showingUnknownDetail = true;
+			hasSelection = false;
+			RefreshDetail();
+		}
+
 		private void RefreshDetail()
 		{
+			if (showingUnknownDetail)
+			{
+				detail.SetText(Loc.T("RecentUnknownDetail"));
+				SetSettingButtons(CreatureCategory.None);
+				return;
+			}
 			if (!hasSelection)
 			{
 				detail.SetText(results.Count == 0
@@ -439,16 +545,10 @@ namespace MoonlitNeighbors.Common.UI
 				return;
 			}
 			CatalogEntry e = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				if (CreatureCatalog.EntryAt(i).Type == selectedType)
-				{
-					e = CreatureCatalog.EntryAt(i);
-					found = true;
-					break;
-				}
-			}
+			bool found = CreatureCatalog.TryFindEntryIndex(
+				selectedType, out int entryIndex);
+			if (found)
+				e = CreatureCatalog.EntryAt(entryIndex);
 			if (!found)
 				return;
 			string source = AiPolicy.TypeSetToVanilla(e.Type)
@@ -588,6 +688,11 @@ namespace MoonlitNeighbors.Common.UI
 		private class RowElement : UIPanel
 		{
 			public int EntryIndex = -1;
+			// Only an actual unknown Recent hit, never an empty
+			// padding row or an uncatalogued known type: those
+			// also carry EntryIndex -1 but must not explain
+			// themselves as an unknown assailant when clicked.
+			public bool UnknownHit;
 			public bool Selected;
 			private readonly UIText label;
 
@@ -601,6 +706,7 @@ namespace MoonlitNeighbors.Common.UI
 
 			public void SetEntry(int entryIndex, string text)
 			{
+				UnknownHit = false;
 				EntryIndex = entryIndex;
 				label.SetText(text);
 			}
