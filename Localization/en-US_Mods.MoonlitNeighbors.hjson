@@ -111,7 +111,7 @@ Mods: {
 				}
 				RaidBudgetMultiplier: {
 					Label: Raid budget
-					Tooltip: Size of raid squads. 1 is normal, 0.5 is half, 2 is double. Behaviour, not enemy health or damage.
+					Tooltip: Size of raid squads. 1 is normal, 0.5 is half, 2 is double. 0 disables new raids entirely (probes and town reactions continue; a raid already under way still finishes). Behaviour, not enemy health or damage.
 				}
 				AdaptationSpeed: {
 					Label: Adaptation speed

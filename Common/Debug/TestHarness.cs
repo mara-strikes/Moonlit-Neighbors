@@ -336,6 +336,325 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("RELEASEFIXTURE EXCEPTION: " + e);
 			}
 			Log($"RELEASEFIXTURE DONE pass={pass} fail={fail}");
+			RunRaidGateFixtures();
+		}
+
+		// #105 fixtures: an empty raid must never start. Every
+		// recruit released to Vanilla, a single empty faction next
+		// to a valid one, a zero budget, and a policy change
+		// between the dusk decision and launch must all skip
+		// without stamping cooldown, spending attention, touching
+		// the leader, the raid id, or payout, or doors. A release
+		// after wave one must not stop a genuinely started raid
+		// from settling. The clock stays at morning so the
+		// natural server tick never decides anything itself; the
+		// private gates are driven by reflection, as in RunFar.
+		private static void RunRaidGateFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"RAIDGATEFIXTURE PASS {name}"); }
+				else { fail++; Log($"RAIDGATEFIXTURE FAIL {name}"); }
+			}
+			Presets.PresetBundle savedBundle = default;
+			MoonlitNeighborsPreset savedPreset = MoonlitNeighborsPreset.Vanilla;
+			HostileSetting savedServerAll = HostileSetting.Inherit;
+			bool savedOk = false;
+			var raid = ModContent.GetInstance<RaidSystem>();
+			void ClearRaidNpcs()
+			{
+				for (int i = 0; i < Main.maxNPCs; i++)
+				{
+					NPC n = Main.npc[i];
+					if (n.active && n.GetGlobalNPC<RaidNPC>().IsRaid)
+						n.active = false;
+				}
+			}
+			void ResetState()
+			{
+				ClearRaidNpcs();
+				raid.ClearWorld();
+				ThreatLedger.Instance.ClearWorld();
+				DirectorSystem.AddAttention(100f);
+			}
+			void ReleaseTypes(params int[] types)
+			{
+				foreach (int t in types)
+					AiSettingsSystem.SetSessionTypeRule(t, HostileSetting.Vanilla);
+			}
+			string SnapshotState(Faction faction)
+			{
+				LeaderRecord leader = ThreatLedger.Instance.Of(faction).Leader;
+				return $"raidId={RaidSystem.RaidId} night={RaidSystem.LastRaidNight} " +
+					$"active={RaidSystem.IsRaidActive} " +
+					$"factionDay={ThreatLedger.Instance.Of(faction).LastRaidDay} " +
+					$"leader={leader.Name}|{leader.Alive}|{leader.Scars}|" +
+					$"{leader.RaidsSurvived}|{leader.GrudgePlayerKey} " +
+					$"coins={CoinTotal()} doors=[{DoorStates()}]";
+			}
+			try
+			{
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				ThreatLedger ledger = ThreatLedger.Instance;
+				savedBundle = Presets.ReadBundleFromConfig(config);
+				savedPreset = config.Preset;
+				savedServerAll = AiPolicy.Server.All;
+				savedOk = true;
+				const System.Reflection.BindingFlags priv =
+					System.Reflection.BindingFlags.NonPublic |
+					System.Reflection.BindingFlags.Instance;
+				var decide = typeof(RaidSystem).GetMethod("DecideTonight", priv);
+				var validate = typeof(RaidSystem).GetMethod("ValidateScheduled", priv);
+				var factionCan = typeof(RaidSystem).GetMethod("FactionCanRaid", priv);
+				var budgetOf = typeof(RaidSystem).GetMethod("RaidBudget", priv);
+				var startRaid = typeof(RaidSystem).GetMethod("StartRaid", priv);
+				var spawnWave = typeof(RaidSystem).GetMethod("SpawnWave", priv);
+				bool CanRaid(Faction faction)
+				{
+					object[] args = { config, ledger, faction, 0f };
+					return (bool)factionCan.Invoke(raid, args);
+				}
+				int Budget(Faction faction) =>
+					(int)budgetOf.Invoke(raid, new object[] { config, ledger, faction });
+				bool BudgetEnabledNow() => Budget(Faction.Wilds) > 0;
+				void CheckUnstarted(string label, Faction faction)
+				{
+					string before = SnapshotState(faction);
+					// Global cooldown is private; capture it so the
+					// snapshot covers it too, not just LastRaidNight.
+					var lastRaidDayField = typeof(RaidSystem).GetField(
+						"lastRaidDay", priv);
+					object cooldownBefore = lastRaidDayField.GetValue(raid);
+					float attBefore = DirectorSystem.Attention;
+					startRaid.Invoke(raid, new object[] {
+						config, ledger, faction, EntryArc.West });
+					// Drive the observers: DefenceSystem barricades
+					// doors on a new raid id, so a stamped-but-empty
+					// raid would show up in the door snapshot here
+					// even though StartRaid itself never touches tiles.
+					Step(60);
+					string after = SnapshotState(faction);
+					int count = RaidCount(out int leaders, out _, Vector2.Zero);
+					Check(label + "-no-stamp",
+						before == after
+						&& cooldownBefore.Equals(lastRaidDayField.GetValue(raid))
+						&& !RaidSystem.IsRaidActive
+						&& !RaidSystem.ScheduledTonight
+						&& count == 0 && leaders == 0);
+					Check(label + "-no-attention-spend",
+						Math.Abs(DirectorSystem.Attention - attBefore) < 0.5f);
+				}
+
+				// Housed town + one present player, hardmode so every
+				// era gate except Crimson is open and Dungeon counts.
+				Presets.Apply(MoonlitNeighborsPreset.Vanilla);
+				config.Level = MoonlitNeighborsLevel.FullMoon;
+				config.RaidBudgetMultiplier = 1f;
+				Presets.SyncCurrentFromConfig(Presets.CurrentPreset);
+				ModContent.GetInstance<DirectorSystem>().ClearWorld();
+				Main.hardMode = true;
+				NPC.downedBoss3 = true;
+				WorldGen.crimson = false;
+				Main.bloodMoon = false;
+				Main.eclipse = false;
+				Main.invasionType = 0;
+				Main.dayTime = true;
+				Main.time = 1000;
+				int ax = Main.spawnTileX, ay = Main.spawnTileY;
+				// Tower defence on and doors built, so the door
+				// snapshot in CheckUnstarted can actually fail: an
+				// empty raid that stamped an id would barricade them.
+				config.TowerDefenceEnabled = true;
+				Presets.SyncCurrentFromConfig(Presets.CurrentPreset);
+				BuildDefences(ax, ay);
+				int[] townTypes = { NPCID.Guide, NPCID.Merchant, NPCID.Nurse };
+				for (int k = 0; k < townTypes.Length; k++)
+				{
+					int i = NPC.NewNPC(new EntitySource_Misc("hystest-raid105"),
+						ax * 16 + (k - 1) * 32, ay * 16, townTypes[k]);
+					if (i >= 0 && i < Main.maxNPCs)
+					{
+						Main.npc[i].homeless = false;
+						Main.npc[i].homeTileX = ax + (k - 1) * 2;
+						Main.npc[i].homeTileY = ay;
+						Main.npc[i].position = new Vector2(
+							(ax + (k - 1) * 2) * 16f, ay * 16f);
+					}
+				}
+				TownAnchor.Refresh();
+				Player player = Main.player[0];
+				FarEnsureModPlayer(player);
+				player.active = true;
+				player.dead = false;
+				player.name = "hystest-raid105";
+				player.position = TownAnchor.AnchorWorld;
+				player.statLife = player.statLifeMax = 1000;
+				player.immune = true;
+				player.immuneTime = 100000;
+				ResetState();
+				Check("setup-town", TownAnchor.HasTown);
+				Check("setup-recruits",
+					RaidSystem.HasRecruits(Faction.Wilds)
+					&& RaidSystem.HasRecruits(Faction.Dungeon));
+				Check("setup-can-raid",
+					CanRaid(Faction.Wilds) && CanRaid(Faction.Dungeon));
+				Check("setup-budget-positive", BudgetEnabledNow());
+				Check("setup-decide-someone",
+					decide.Invoke(raid, new object[] { config, ledger })
+					!= null);
+
+				// Positive-budget control: a valid raid starts,
+				// stamps its cooldown and spawns a leader.
+				ResetState();
+				int controlId = RaidSystem.RaidId;
+				startRaid.Invoke(raid, new object[] {
+					config, ledger, Faction.Wilds, EntryArc.West });
+				int controlCount = RaidCount(out int controlLeaders,
+					out _, RaidSystem.TownAnchor());
+				Check("control-starts",
+					RaidSystem.IsRaidActive
+					&& RaidSystem.RaidId == controlId + 1
+					&& controlCount > 0 && controlLeaders == 1
+					&& ledger.Of(Faction.Wilds).LastRaidDay == ledger.DayCount
+					&& RaidSystem.LastRaidNight == ledger.DayCount + 1);
+
+				// All Vanilla: nobody can be recruited, so the
+				// decision is empty and a launch attempt is a no-op.
+				ResetState();
+				AiPolicy.Server.All = HostileSetting.Vanilla;
+				AiPolicy.BumpRevision();
+				Check("all-vanilla-empty",
+					!RaidSystem.HasRecruits(Faction.Wilds)
+					&& !RaidSystem.HasRecruits(Faction.Dungeon)
+					&& !RaidSystem.HasRecruits(Faction.Hallow));
+				Check("all-vanilla-cannot-raid", !CanRaid(Faction.Wilds));
+				Check("all-vanilla-decide-null",
+					decide.Invoke(raid, new object[] { config, ledger })
+					== null);
+				CheckUnstarted("all-vanilla", Faction.Wilds);
+				AiPolicy.Server.All = HostileSetting.Inherit;
+				AiPolicy.BumpRevision();
+				Check("all-vanilla-restored",
+					RaidSystem.HasRecruits(Faction.Wilds));
+
+				// One empty faction alongside a valid one: the
+				// empty one is skipped, never chosen, never stamped.
+				ResetState();
+				ReleaseTypes(NPCID.AngryBones, NPCID.DungeonSlime,
+					NPCID.DarkCaster, NPCID.CursedSkull);
+				Check("empty-faction-skipped",
+					!RaidSystem.HasRecruits(Faction.Dungeon)
+					&& RaidSystem.HasRecruits(Faction.Wilds)
+					&& !CanRaid(Faction.Dungeon)
+					&& CanRaid(Faction.Wilds));
+				object picked = decide.Invoke(raid, new object[] { config, ledger });
+				Check("empty-faction-not-picked",
+					picked == null || (Faction)picked != Faction.Dungeon);
+				CheckUnstarted("empty-faction", Faction.Dungeon);
+				AiSettingsSystem.ClearSession();
+				Check("empty-faction-restored",
+					RaidSystem.HasRecruits(Faction.Dungeon));
+
+				// Zero budget: recruits exist but the slider zeroes
+				// the computed budget before the minimum clamp.
+				ResetState();
+				Check("zero-budget-recruits-valid",
+					RaidSystem.HasRecruits(Faction.Wilds));
+				config.RaidBudgetMultiplier = 0f;
+				Presets.SyncCurrentFromConfig(Presets.CurrentPreset);
+				Check("zero-budget-is-zero",
+					Budget(Faction.Wilds) == 0);
+				Check("zero-budget-decide-null",
+					decide.Invoke(raid, new object[] { config, ledger })
+					== null);
+				CheckUnstarted("zero-budget", Faction.Wilds);
+				config.RaidBudgetMultiplier = 1f;
+				Presets.SyncCurrentFromConfig(Presets.CurrentPreset);
+				Check("zero-budget-restored", BudgetEnabledNow());
+
+				// Change between dusk and launch: valid at the
+				// decision, released before nightfall. Validation
+				// fails and the launch guard no-ops.
+				ResetState();
+				Check("dusk-valid",
+					(bool)validate.Invoke(raid,
+						new object[] { config, ledger, Faction.Wilds }));
+				ReleaseTypes(NPCID.Zombie, NPCID.Skeleton,
+					NPCID.GoblinPeon, NPCID.GoblinWarrior,
+					NPCID.SkeletonArcher, NPCID.GoblinArcher,
+					NPCID.DemonEye, NPCID.CaveBat);
+				Check("dusk-released-invalid",
+					!RaidSystem.HasRecruits(Faction.Wilds)
+					&& !(bool)validate.Invoke(raid,
+						new object[] { config, ledger, Faction.Wilds }));
+				CheckUnstarted("dusk-to-launch", Faction.Wilds);
+				AiSettingsSystem.ClearSession();
+
+				// Release after wave one: the raid genuinely
+				// started, so no further wave spawns from released
+				// types, but settlement still runs whole -- cooldown
+				// kept, attention spent, kills recorded.
+				ResetState();
+				int startedId = RaidSystem.RaidId;
+				startRaid.Invoke(raid, new object[] {
+					config, ledger, Faction.Wilds, EntryArc.West });
+				int waveOne = RaidCount(out int waveLeaders, out _, RaidSystem.TownAnchor());
+				Check("wave-one-started",
+					RaidSystem.IsRaidActive && waveOne > 0 && waveLeaders == 1);
+				ReleaseTypes(NPCID.Zombie, NPCID.Skeleton,
+					NPCID.GoblinPeon, NPCID.GoblinWarrior,
+					NPCID.SkeletonArcher, NPCID.GoblinArcher,
+					NPCID.DemonEye, NPCID.CaveBat);
+				spawnWave.Invoke(raid, new object[] {
+					ledger, Faction.Wilds, EntryArc.West, 12, false });
+				int afterRelease = RaidCount(out _, out _, RaidSystem.TownAnchor());
+				Check("wave-two-suppressed", afterRelease == waveOne);
+				for (int i = 0; i < Main.maxNPCs; i++)
+				{
+					NPC n = Main.npc[i];
+					if (n.active && n.GetGlobalNPC<RaidNPC>().IsRaid)
+						KillNpc(n);
+				}
+				// Night, so UpdateRaid settles normally instead of
+				// taking the dawn forced-retreat deadline path.
+				Main.dayTime = false;
+				Main.time = 1000;
+				float attBeforeSettle = DirectorSystem.Attention;
+				long coinsBeforeSettle = CoinTotal();
+				Step(120);
+				Log($"raid105 settlement coinsBefore={coinsBeforeSettle} coinsAfter={CoinTotal()} att={attBeforeSettle:F1}->{DirectorSystem.Attention:F1}");
+				Check("settlement-preserved",
+					!RaidSystem.IsRaidActive
+					&& RaidSystem.RaidId == startedId + 1
+					&& RaidSystem.LastSpawned > 0
+					&& RaidSystem.LastKilled > 0
+					&& ledger.Of(Faction.Wilds).LastRaidDay == ledger.DayCount
+					&& RaidSystem.LastRaidNight == ledger.DayCount + 1
+					&& DirectorSystem.Attention < attBeforeSettle - 5f);
+				AiSettingsSystem.ClearSession();
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("RAIDGATEFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				if (config != null && savedOk)
+				{
+					Presets.WriteBundleToConfig(savedBundle, config);
+					config.Preset = savedPreset;
+					Presets.SyncCurrentFromConfig(savedPreset);
+				}
+				AiPolicy.Server.All = savedServerAll;
+				AiSettingsSystem.ClearSession();
+				AiPolicy.BumpRevision();
+				ClearRaidNpcs();
+				raid.ClearWorld();
+			}
+			Log($"RAIDGATEFIXTURE DONE pass={pass} fail={fail}");
 			RunMutationFixtures();
 		}
 

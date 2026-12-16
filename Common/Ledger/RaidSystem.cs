@@ -328,10 +328,20 @@ namespace MoonlitNeighbors.Common.Ledger
 				&& score > 0f;
 		}
 
+		// Zero budget disables new raids (#105): the slider's 0 used
+		// to clamp up to a 4-point raid in RaidBudget. Town reactions,
+		// probes, and an already-running raid are untouched; only
+		// deciding and launching new raids stops.
+		private static bool RaidBudgetEnabled(MoonlitNeighborsServerConfig config) =>
+			Features.Presets.Current.RaidBudgetMultiplier > 0f
+			&& config.RaidBudgetMultiplier > 0f;
+
 		private bool GlobalRaidGate(MoonlitNeighborsServerConfig config,
 			ThreatLedger ledger, float attentionScale)
 		{
 			if (NightExcluded())
+				return false;
+			if (!RaidBudgetEnabled(config))
 				return false;
 
 			// No town, no raid (#48): probes already gate on a housed
@@ -371,6 +381,12 @@ namespace MoonlitNeighbors.Common.Ledger
 		{
 			score = 0f;
 			if (!FactionAvailable(faction))
+				return false;
+			// Recruitability (#105): a faction whose every type was
+			// released to Vanilla cannot field a wave, so it is
+			// skipped here -- silently, with no telegraph -- instead
+			// of winning the decision and stamping cooldowns later.
+			if (!HasRecruits(faction))
 				return false;
 			FactionMemory mem = ledger.Of(faction);
 			if (ledger.DayCount - mem.LastRaidDay < MinGap(config))
@@ -467,6 +483,11 @@ namespace MoonlitNeighbors.Common.Ledger
 		// per-player weights shift it inside the band; fear shrinks it.
 		private int RaidBudget(MoonlitNeighborsServerConfig config, ThreatLedger ledger, Faction faction)
 		{
+			// Zero multiplier means zero budget (#105), returned
+			// before the at-least-four clamp below can resurrect a
+			// minimum raid the config asked to disable.
+			if (!RaidBudgetEnabled(config))
+				return 0;
 			int eraBase = ThreatLedger.CurrentEra() switch {
 				Era.PreBoss => 8,
 				Era.Probing => 14,
@@ -509,6 +530,13 @@ namespace MoonlitNeighbors.Common.Ledger
 
 		private void StartRaid(MoonlitNeighborsServerConfig config, ThreatLedger ledger, Faction faction, EntryArc arc)
 		{
+			// Final launch guard (#105): re-check recruitability
+			// before anything is stamped, in case the policy changed
+			// between the dusk decision and nightfall. An unstarted
+			// raid spends no cooldown, attention, leader state or
+			// raid id, and announces nothing.
+			if (!HasRecruits(faction))
+				return;
 			int budget = RaidBudget(config, ledger, faction);
 			if (budget <= 0)
 				return;
@@ -591,6 +619,17 @@ namespace MoonlitNeighbors.Common.Ledger
 				if (!AiPolicy.TypeSetToVanilla(source[i]))
 					result[j++] = source[i];
 			return result;
+		}
+
+		// Recruitability (#105): any category left in the eligible
+		// pool. Mutually consistent with SpawnWave's empty-pool
+		// early return, which still guards waves of a raid that
+		// genuinely started before a policy change.
+		internal static bool HasRecruits(Faction faction)
+		{
+			var pool = EligiblePool(faction);
+			return pool.melee.Length > 0 || pool.ranged.Length > 0
+				|| pool.flyer.Length > 0;
 		}
 
 		private static (short[] melee, short[] ranged, short[] flyer) EligiblePool(Faction faction)
