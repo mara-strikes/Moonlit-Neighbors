@@ -5,18 +5,18 @@ the repo: who assigns a watcher, what it knows, how it moves, what
 cancels it, and what its escape report actually credits. Four files
 carry the whole encounter:
 
-- [`Common/NPCs/Sauce.cs`](../Common/NPCs/Sauce.cs) — assignment and
+- [`Common/NPCs/Sauce.cs`](../Common/NPCs/Sauce.cs). Assignment and
   the per-NPC phase machine.
-- [`Common/NPCs/Behaviour.cs`](../Common/NPCs/Behaviour.cs) — tier
+- [`Common/NPCs/Behaviour.cs`](../Common/NPCs/Behaviour.cs). Tier
   reads and the shared `Usable` gate.
-- [`Common/NPCs/AiPolicy.cs`](../Common/NPCs/AiPolicy.cs) — the one
+- [`Common/NPCs/AiPolicy.cs`](../Common/NPCs/AiPolicy.cs). The one
   resolver behind tier and release.
-- [`Common/NPCs/SteerGlobalNPC.cs`](../Common/NPCs/SteerGlobalNPC.cs)
-  — steering arbitration and the capped velocity bias.
+- [`Common/NPCs/SteerGlobalNPC.cs`](../Common/NPCs/SteerGlobalNPC.cs).
+  Steering arbitration and the capped velocity bias.
 
 Line links below were verified against main at the SHA named in the
 PR that added this guide; they will drift as the files change. The
-symbol names are the durable part — search for those.
+symbol names are the durable part. Search for those.
 
 ## Who owns what
 
@@ -54,16 +54,15 @@ roll: base chance 0.10 per consideration, scaled by target weight,
 `PresenceFrequency` (clamped 0–2), and era.
 
 `TryAssignWatcher` then walks the NPC array. A candidate must pass,
-in order: `BehaviourSystem.Usable` ([Behaviour.cs:550](../Common/NPCs/Behaviour.cs#L550)
-— active, not boss/friendly/town, alive, not a retreating raider);
+in order: `BehaviourSystem.Usable` ([Behaviour.cs:550](../Common/NPCs/Behaviour.cs#L550), active, not boss/friendly/town, alive, not a retreating raider);
 distance 650–1300px from the player (closer is already fighting you,
 farther cannot read); handling `Steerable` or `MayFlee`; not a
 segment or event enemy; tier from `Behaviour.TierFor` is not `Dumb`
-(a slime that watches is just a slime — and this is also where a
+(a slime that watches is just a slime, and this is also where a
 per-type Vanilla policy rule excludes a type, since a released type
 resolves to `Dumb`); not raid, leader, scout, fleeing, panicking, or
 already steering; its faction is not at truce with this player; and
-perception is neither `Unperceived` nor `LostTrack` — a watcher must
+perception is neither `Unperceived` nor `LostTrack`. A watcher must
 be able to see what it watches.
 
 `BeginWatch` is the last gate: it refuses if the NPC is already in a
@@ -92,12 +91,12 @@ Each think, the phase issues one steer order as `SteerOwner.Sauce`
 with a 25-tick duration (refreshed every 20, so it does not lapse
 between thinks):
 
-- **Watch** — `HoldRange` at 780px from an offset anchor near the
+- **Watch**. `HoldRange` at 780px from an offset anchor near the
   snapshot, weight 0.24, Normal priority.
-- **Orbit** — `BiasToward` a point circling the snapshot, weight
+- **Orbit**. `BiasToward` a point circling the snapshot, weight
   0.18, Normal.
-- **Feint** — `BiasToward` a flank point, weight 0.26, Normal.
-- **Withdraw** — `BiasAway` from the snapshot, weight 0.30, High.
+- **Feint**. `BiasToward` a flank point, weight 0.26, Normal.
+- **Withdraw**. `BiasAway` from the snapshot, weight 0.30, High.
 
 `SetSteer` arbitrates against whatever steer is already live: lower
 priority never overwrites; equal priority overwrites only the same
@@ -108,7 +107,7 @@ owner. Two consequences worth knowing before changing anything here:
   does not know a watcher is on duty. It thinks on the same 20-tick
   stagger and issues its own Normal-priority orders as
   `SteerOwner.Behaviour`. Equal priority plus a rival owner means
-  whichever order landed first holds until it expires — the watcher
+  whichever order landed first holds until it expires. The watcher
   and the tactics layer take turns rather than flip-flopping, but
   neither is guaranteed the slot. Withdraw's High priority is what
   makes leaving reliable.
@@ -134,14 +133,14 @@ so read it top-down:
    to Withdraw for 4 seconds and falls through to the cancel checks
    below in the same think. Withdraw expiry completes the encounter:
    `ReportEscape()` runs, the phase clears, the Sauce steer is
-   cleared, and the think returns — before the player-validity and
+   cleared, and the think returns, before the player-validity and
    config checks. A watcher that finishes withdrawing credits its
    report even if the player logged off or Calm was flipped on that
    tick.
 2. **Cancels credit nothing.** If the target player is gone, dead,
    or no longer the same player key; if the NPC stops being
    `Usable`; if morale has it fleeing; or if the config is now Calm
-   or `PresenceEnabled` is off — the phase clears and the Sauce
+   or `PresenceEnabled` is off, the phase clears and the Sauce
    steer is cleared with `ClearSteer(npc, SteerOwner.Sauce)`
    ([SteerGlobalNPC.cs:199](../Common/NPCs/SteerGlobalNPC.cs#L199)),
    which by design cannot cancel another system's order. No report
@@ -160,7 +159,7 @@ so `SauceGlobalNPC`, `BehaviourGlobalNPC`, and `SteerGlobalNPC` each
 reset all per-encounter state in `ResetState`, called from both
 `SetDefaults` and `OnSpawn`. Without it, a fresh enemy inheriting
 the slot would inherit the phase, the target, the report flag, or a
-live steer — a watcher encounter leaking into an unrelated spawn.
+live steer. A watcher encounter leaking into an unrelated spawn.
 `IsSteering` ([SteerGlobalNPC.cs:103](../Common/NPCs/SteerGlobalNPC.cs#L103))
 likewise treats an expired-but-unswept steer as not steering, so
 exclusion checks in other systems do not count ghosts.
@@ -172,7 +171,7 @@ flag). It credits exactly two things:
 
 - Director attention via `DirectorSystem.AddAttention`, scaled by
   era: 0.4 pre-boss to 1.0 post-Plantera, against a probe threshold
-  of 10. Small on purpose — a watcher is not a scout.
+  of 10. Small on purpose. A watcher is not a scout.
 - A slight faction preference for the arc it entered from:
   `ArcDeaths[arc]` on that faction's `FactionMemory` in
   `ThreatLedger` is reduced by 0.5, floored at −2, so watchers can
@@ -181,7 +180,7 @@ flag). It credits exactly two things:
 To locate the report without reading the whole project: search for
 `ReportEscape` (the credit), `AddAttention` (where attention lands),
 and `ArcDeaths` (where the arc preference is read back). The
-bookkeeping fields — `reportFaction`, `reportArc`, `reported` — are
+bookkeeping fields, `reportFaction`, `reportArc`, `reported`, are
 set in `BeginWatch` and cleared in `ResetState`.
 
 ## 6. Disabling watchers
@@ -206,7 +205,7 @@ script:
 1. Server config: level Stirring or higher, `PresenceEnabled` on,
    `PresenceFrequency` at 2 (maximum; it is still a roll).
 2. Go out at night, more than 900px from the town anchor, and keep
-   moving occasionally — an idle player is skipped.
+   moving occasionally. An idle player is skipped.
 3. Stay lit. An unperceived player in the dark is never assigned a
    watcher; a lit player at the edge of the light is the intended
    case.
@@ -220,16 +219,16 @@ script:
    watch short; kill it before withdrawal completes to deny the
    report; let it leave to credit one.
 
-## Open issues on this path — unresolved until tested
+## Open issues on this path, unresolved until tested
 
-- [#153](https://github.com/mara-strikes/Moonlit-Neighbors/issues/153)
-  — turning to face a visible watcher may reset the very snapshot
+- [#153](https://github.com/mara-strikes/Moonlit-Neighbors/issues/153).
+  Turning to face a visible watcher may reset the very snapshot
   age the noticed check reads (`perception.AgeTicks(now) > 60`),
   because the perception refresh runs before the noticed check in
   the same think. The facing branch above is described as written,
   not as verified.
-- [#154](https://github.com/mara-strikes/Moonlit-Neighbors/issues/154)
-  — withdrawal is credited on timer expiry alone, without validating
+- [#154](https://github.com/mara-strikes/Moonlit-Neighbors/issues/154).
+  Withdrawal is credited on timer expiry alone, without validating
   that the watcher actually withdrew. The guard-order description in
   section 4 is the current behaviour, not an endorsement of it.
 
