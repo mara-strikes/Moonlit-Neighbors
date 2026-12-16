@@ -194,6 +194,36 @@ namespace MoonlitNeighbors.Common.Ledger
 			}
 		}
 
+		public override void ModifyHurt(ref Player.HurtInfo info)
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.IncomingPvEDamage == 100)
+				return;
+			if (info.PvP)
+				return;
+			int npcIndex = info.DamageSource?.SourceNPCIndex ?? -1;
+			if (npcIndex >= 0 && npcIndex < Main.maxNPCs)
+			{
+				NPC npc = Main.npc[npcIndex];
+				if (npc != null && npc.active && !npc.boss && !npc.friendly && !npc.townNPC && npc.catchItem == 0)
+				{
+					float mult = config.IncomingPvEDamage / 100f;
+					info.Damage = Math.Max(1, (int)Math.Round(info.Damage * mult));
+					return;
+				}
+			}
+			int projIndex = info.DamageSource?.SourceProjectileIndex ?? -1;
+			if (projIndex >= 0 && projIndex < Main.maxProjectiles)
+			{
+				Projectile proj = Main.projectile[projIndex];
+				if (proj != null && proj.active && proj.hostile)
+				{
+					float mult = config.IncomingPvEDamage / 100f;
+					info.Damage = Math.Max(1, (int)Math.Round(info.Damage * mult));
+				}
+			}
+		}
+
 		// Recent-encounter recording (#79): local player only,
 		// at event time, from the damage source itself. A direct
 		// NPC source is verified against the live slot right

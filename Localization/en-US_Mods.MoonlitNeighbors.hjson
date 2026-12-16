@@ -79,11 +79,20 @@ Mods: {
 				DisplayName: World Settings
 				Headers: {
 					Director: Director
+					Balance: Balance
 					PresetKnobs: Fine tuning
 					TownReactions: Town reactions
 					OptionalExperimental: Optional experimental combat and world rules
 					Preset: Preset
 					AiDefaults: Creature AI defaults
+				}
+				OutgoingPvEDamage: {
+					Label: Outgoing PvE damage
+					Tooltip: Damage dealt by players to ordinary hostile enemies. 100 is normal, 50 is half damage, 150 is 150%. Neutral (100) bypasses the modifier entirely.
+				}
+				IncomingPvEDamage: {
+					Label: Incoming PvE damage
+					Tooltip: Damage taken by players from ordinary hostile enemies. 100 is normal, 50 is half damage, 150 is 150%. Neutral (100) bypasses the modifier entirely.
 				}
 				Level: {
 					Label: Pressure level

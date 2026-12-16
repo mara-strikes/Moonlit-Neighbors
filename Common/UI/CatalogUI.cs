@@ -44,6 +44,23 @@ namespace MoonlitNeighbors.Common.UI
 			state = null;
 		}
 
+		public override void OnWorldUnload()
+		{
+			if (open)
+			{
+				userInterface.SetState(null);
+				open = false;
+			}
+			state?.ResetWorldBoundary();
+			CatalogClipboard.Clear();
+			CreatureCatalog.Invalidate();
+		}
+
+		public override void ClearWorld()
+		{
+			OnWorldUnload();
+		}
+
 		public bool IsOpen => open;
 
 		public void Toggle()
@@ -186,6 +203,29 @@ namespace MoonlitNeighbors.Common.UI
 
 		private static readonly string[] FilterNames =
 			{ "All", "Recent", "Changed", "Hostile", "Town", "Critter" };
+
+		public void ResetWorldBoundary()
+		{
+			query = "";
+			SearchFocused = false;
+			filterCategory = CreatureCategory.None;
+			filterRecent = false;
+			filterChanged = false;
+			scroll = 0;
+			selectedType = 0;
+			hasSelection = false;
+			scope = AiScope.Session;
+			pendingSetting = 0;
+			lastRevision = -1;
+			lastQuery = null;
+			results.Clear();
+			previousKeys = new KeyboardState();
+			searchBox?.SetText("Search: ");
+			status?.SetText("");
+			detail?.SetText("Select a creature to see and change its behaviour.");
+			scopeButton?.SetText("Session");
+			SetSettingButtons(CreatureCategory.None);
+		}
 
 		public override void OnInitialize()
 		{

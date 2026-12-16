@@ -45,6 +45,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
+		private static bool DamageMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_DAMAGE") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -568,6 +570,114 @@ namespace MoonlitNeighbors.Common.Debug
 				TraitClassifier.ClearCache();
 			}
 			Log($"OPTOUTFIXTURE DONE pass={pass} fail={fail}");
+			RunDamageWorldFixture();
+		}
+
+		private static void RunDamageWorldFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"DAMAGEFIXTURE PASS {name}"); }
+				else { fail++; Log($"DAMAGEFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				if (config == null) return;
+
+				config.OutgoingPvEDamage = 100;
+				config.IncomingPvEDamage = 100;
+
+				int npcType = Terraria.ID.NPCID.GreenSlime;
+				NPC npc = new NPC();
+				npc.SetDefaults(npcType);
+				npc.active = true;
+				npc.life = npc.lifeMax = 100;
+
+				Player player = Main.player[0];
+				player.active = true;
+
+				// 1. Melee outgoing hit test (150%)
+				config.OutgoingPvEDamage = 150;
+				int rawDamage = 40;
+				var hit = new NPC.HitInfo { Damage = rawDamage, Crit = false };
+				int damageDone = 0;
+
+				var globalNpc = new MoonlitNeighbors.Common.Features.DamageControlGlobalNPC();
+				int before = hit.Damage;
+				globalNpc.ModifyHitByItem(npc, player, new Item(Terraria.ID.ItemID.WoodenSword), ref hit, ref damageDone);
+				int after = hit.Damage;
+				Check("melee-outgoing-150", before == 40 && after == 60);
+				Log($"DAMAGEFIXTURE trace melee before={before} after={after} expected=60");
+
+				// 2. Projectile outgoing hit test (150%)
+				hit = new NPC.HitInfo { Damage = 40 };
+				var proj = new Projectile(); proj.active = true; proj.owner = 0; proj.damage = 40;
+				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
+				Check("projectile-outgoing-150", hit.Damage == 60);
+				Log($"DAMAGEFIXTURE trace projectile before=40 after={hit.Damage} expected=60");
+
+				// 3. Summon projectile hit test (150%)
+				hit = new NPC.HitInfo { Damage = 40 };
+				proj.minion = true;
+				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
+				Check("summon-outgoing-150", hit.Damage == 60);
+				Log($"DAMAGEFIXTURE trace summon before=40 after={hit.Damage} expected=60");
+
+				// 4. Criticals & defense / interaction
+				hit = new NPC.HitInfo { Damage = 40, Crit = true };
+				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
+				Check("critical-outgoing-150", hit.Damage == 60 && hit.Crit);
+
+				// 5. Excluded damage (Boss excluded)
+				npc.boss = true;
+				hit = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
+				Check("excluded-boss-damage", hit.Damage == 40);
+				npc.boss = false;
+
+				// 6. Incoming contact damage test (150%)
+				config.IncomingPvEDamage = 150;
+				npc.active = true;
+				int npcIndex = 1; Main.npc[npcIndex] = npc;
+				var hurtInfo = new Player.HurtInfo { Damage = 30, DamageSource = PlayerDeathReason.ByNPC(npcIndex) };
+				int hurtBefore = hurtInfo.Damage;
+				var modPlayer = player.GetModPlayer<MoonlitNeighborsPlayer>();
+				modPlayer.ModifyHurt(ref hurtInfo);
+				int hurtAfter = hurtInfo.Damage;
+				Check("contact-incoming-150", hurtBefore == 30 && hurtAfter == 45);
+				Log($"DAMAGEFIXTURE trace contact before={hurtBefore} after={hurtAfter} expected=45");
+
+				// 7. Excluded environment damage
+				hurtInfo = new Player.HurtInfo { Damage = 30, DamageSource = PlayerDeathReason.ByOther(0) };
+				modPlayer.ModifyHurt(ref hurtInfo);
+				Check("excluded-environment-damage", hurtInfo.Damage == 30);
+
+				// 8. Restore defaults / neutral (100%) bypasses entirely
+				config.OutgoingPvEDamage = 100;
+				config.IncomingPvEDamage = 100;
+				hit = new NPC.HitInfo { Damage = 40 };
+				globalNpc.ModifyHitByItem(npc, player, new Item(Terraria.ID.ItemID.WoodenSword), ref hit, ref damageDone);
+				Check("neutral-100-bypasses", hit.Damage == 40);
+
+				// 9. Test with another modifier enabled (RaidBudgetMultiplier)
+				config.OutgoingPvEDamage = 120;
+				config.RaidBudgetMultiplier = 1.5f;
+				hit = new NPC.HitInfo { Damage = 50 };
+				globalNpc.ModifyHitByItem(npc, player, new Item(Terraria.ID.ItemID.WoodenSword), ref hit, ref damageDone);
+				Check("with-other-modifier-enabled", hit.Damage == 60 && config.RaidBudgetMultiplier == 1.5f);
+
+				// Restore defaults
+				config.OutgoingPvEDamage = 100;
+				config.IncomingPvEDamage = 100;
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("DAMAGEFIXTURE EXCEPTION: " + e);
+			}
+			Log($"DAMAGEFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -1969,6 +2079,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (!Enabled)
 				return;
 			if (PolicyMode) { RunPolicyFixtures(); return; }
+			if (DamageMode) { RunDamageWorldFixture(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

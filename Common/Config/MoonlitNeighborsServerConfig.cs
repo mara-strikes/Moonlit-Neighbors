@@ -51,6 +51,19 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool ProbesEnabled;
 
+		[Header("Balance")]
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(100)]
+		public int OutgoingPvEDamage;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(100)]
+		public int IncomingPvEDamage;
+
 		[Header("PresetKnobs")]
 		[Range(0f, 2f)]
 		[Increment(0.05f)]

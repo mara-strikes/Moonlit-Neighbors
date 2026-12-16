@@ -2,6 +2,7 @@ using System.IO;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.Ledger;
 using MoonlitNeighbors.Common.Systems;
+using MoonlitNeighbors.Common.NPCs;
 using Terraria.ModLoader;
 
 namespace MoonlitNeighbors
@@ -16,6 +17,7 @@ namespace MoonlitNeighbors
 
 		public override void Load()
 		{
+			TraitClassifier.ResetContent();
 			BrowserKeybind = KeybindLoader.RegisterKeybind(this,
 				"Creature AI browser", Microsoft.Xna.Framework.Input.Keys.K);
 			InspectKeybind = KeybindLoader.RegisterKeybind(this,
@@ -24,6 +26,7 @@ namespace MoonlitNeighbors
 
 		public override void Unload()
 		{
+			TraitClassifier.ResetContent();
 			BrowserKeybind = null;
 			InspectKeybind = null;
 		}

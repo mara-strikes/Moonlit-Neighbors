@@ -160,8 +160,26 @@ namespace MoonlitNeighbors.Common.NPCs
 				return cell.Value;
 
 			float v = SampleLight(tx, ty);
-			if (LightCache.Count >= LightCacheCap)
-				LightCache.Clear(); // stale cells, start over; rare
+			if (!LightCache.ContainsKey(key) && LightCache.Count >= LightCacheCap)
+			{
+				long oldestKey = 0;
+				int oldestTick = int.MaxValue;
+				bool found = false;
+				int scanned = 0;
+				foreach (var entry in LightCache)
+				{
+					if (!found || entry.Value.Tick < oldestTick)
+					{
+						oldestKey = entry.Key;
+						oldestTick = entry.Value.Tick;
+						found = true;
+					}
+					if (++scanned >= 64)
+						break;
+				}
+				if (found)
+					LightCache.Remove(oldestKey);
+			}
 			LightCache[key] = new LightCell { Value = v, Tick = now };
 			return v;
 		}
