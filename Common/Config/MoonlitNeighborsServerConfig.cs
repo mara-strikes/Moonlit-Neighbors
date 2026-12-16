@@ -95,6 +95,14 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool FriendlyAIEnabled;
 
+		// Experiment (#180): a housed town cat naps where it
+		// already stopped on sunny ground during calm daytime.
+		// Default OFF; per-type TownAll Vanilla/ShelterOnly (or a
+		// per-type rule) is the per-type Off, since only
+		// FullReactions naps. Off leaves cats exactly as vanilla.
+		[DefaultValue(false)]
+		public bool CatNapEnabled;
+
 		[Header("OptionalExperimental")]
 		// Combat/world experiments, individually reversible.
 		// Kill switch for summon/minion sense (threat priority,

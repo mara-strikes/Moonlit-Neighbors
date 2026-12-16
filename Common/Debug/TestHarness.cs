@@ -33,6 +33,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static bool PolicyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1";
+		private static bool CatNapMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_CATNAP") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
@@ -1882,8 +1884,297 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// #180 fixtures: pure CanNap matrix (sun, rain, night,
+		// alert, petting, plus every other gate) with a permanent
+		// baseline row, then a live PostAI drive on a purpose-built
+		// flat sunny ground: ordinary idle stop starts a nap, damp
+		// holds it without moving it, player close wakes it before
+		// any chat, vanilla-speed motion wakes it untouched (no
+		// movement lock), alert/linger wakes it the same tick,
+		// rain and night never start one, two cats roll different
+		// nap lengths, housing and home tiles are never written,
+		// and live disable wakes on the next PostAI. Driven-phase
+		// calls are direct PostAI (GameUpdateCount moves slowly),
+		// so the cat's own _tick is the clock under test.
+		private static void RunCatNapFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATNAPFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATNAPFIXTURE FAIL {name}"); }
+			}
+			var nap = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool napEnabled = nap.CatNapEnabled;
+			TownSetting napTownAll = nap.TownAll;
+			MoonlitNeighborsLevel napLevel = nap.Level;
+			bool napDayTime = Main.dayTime;
+			double napTime = Main.time;
+			bool napWasRaining = Main.raining;
+			try
+			{
+				// Pure decision matrix: baseline is a sunny idle stop
+				// and every other row flips exactly one gate.
+				Check("sun-idle-naps", CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("rain-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: true, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("night-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: false, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("alert-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: true,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("petting-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: true));
+				Check("shade-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: false, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("moving-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: false, playerBusy: false));
+				Check("danger-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: true, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("hurt-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: true, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("indoors-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: true,
+					idleStop: true, playerBusy: false));
+				Check("homeless-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: false, housed: false,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("calm-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: true, calm: true, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("disabled-no-nap", !CatNap.CanNap(
+					enabled: false, fullTown: true, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+				Check("vanilla-town-no-nap", !CatNap.CanNap(
+					enabled: true, fullTown: false, calm: false, housed: true,
+					dayTime: true, raining: false, sunlit: true, alert: false,
+					dangerNear: false, hurt: false, indoors: false,
+					idleStop: true, playerBusy: false));
+
+				// Live drive on flat open ground above the surface.
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active && Main.npc[i].townNPC)
+						Main.npc[i].active = false;
+				int cx = Main.spawnTileX, cy = Math.Max((int)Main.worldSurface - 20, 20);
+				for (int x = cx - 30; x <= cx + 30; x++)
+					for (int y = cy - 8; y <= cy + 3; y++)
+						Clear(x, y);
+				for (int x = cx - 30; x <= cx + 30; x++)
+				{
+					Place(x, cy + 2, TileID.Grass);
+					Place(x, cy + 3, TileID.Dirt);
+				}
+				for (int i = 0; i < Main.maxPlayers; i++)
+					if (Main.player[i] != null)
+						Main.player[i].active = false;
+				Main.dayTime = true;
+				Main.time = 20000;
+				Main.raining = false;
+				Main.bloodMoon = false;
+				Main.eclipse = false;
+				Main.invasionType = 0;
+				TownLifeSystem.ClearAlert();
+				nap.CatNapEnabled = true;
+				nap.TownAll = TownSetting.Inherit;
+				AiSettingsSystem.RefreshServer();
+				nap.Level = MoonlitNeighborsLevel.Stirring;
+
+				NPC MakeCat(int slot)
+				{
+					int idx = NPC.NewNPC(new EntitySource_Misc("hystest-catnap"),
+						(cx + slot * 6) * 16, cy * 16, NPCID.TownCat);
+					if (idx < 0 || idx >= Main.maxNPCs)
+						return null;
+					NPC cat = Main.npc[idx];
+					cat.homeless = false;
+					cat.homeTileX = cx + slot * 6;
+					cat.homeTileY = cy;
+					cat.position = new Vector2(
+						(cx + slot * 6) * 16f, cy * 16f);
+					cat.velocity = Vector2.Zero;
+					cat.collideY = true;
+					cat.life = cat.lifeMax;
+					cat.despawnEncouraged = false;
+					cat.timeLeft = 60 * 60 * 10;
+					return cat;
+				}
+				NPC Drive(int driveTicks, NPC cat)
+				{
+					var g = cat.GetGlobalNPC<CatNap>();
+					for (int t = 0; t < driveTicks; t++)
+						g.PostAI(cat);
+					return cat;
+				}
+
+				NPC cat1 = MakeCat(-2);
+				NPC cat2 = MakeCat(2);
+				Check("live-cats-spawned", cat1 != null && cat2 != null
+					&& cat1.type == NPCID.TownCat && cat2.type == NPCID.TownCat
+					&& CatNap.IsSunlitSquare(cx - 12, cy + 1)
+					&& CatNap.IsSunlitSquare(cx + 12, cy + 1)
+					&& !TownLifeSystem.IsIndoors(cat1));
+				int homeX1 = cat1.homeTileX, homeY1 = cat1.homeTileY;
+				int homeX2 = cat2.homeTileX, homeY2 = cat2.homeTileY;
+				Drive(60, cat1);
+				Drive(60, cat2);
+				Check("live-idle-stop-naps", cat1.GetGlobalNPC<CatNap>().IsNapping);
+				Check("live-housing-untouched", cat1.homeTileX == homeX1
+					&& cat1.homeTileY == homeY1 && !cat1.homeless
+					&& cat2.homeTileX == homeX2 && cat2.homeTileY == homeY2
+					&& !cat2.homeless);
+
+				// Hold: damp only, the stop stays put. Velocity stays
+				// under the idle threshold so a mid-drive recheck
+				// cannot read this drift as vanilla motion.
+				Vector2 pos1 = cat1.Center;
+				cat1.velocity = new Vector2(0.04f, 0f);
+				Drive(5, cat1);
+				Check("live-nap-holds-stop", cat1.GetGlobalNPC<CatNap>().IsNapping
+					&& cat1.velocity.X < 0.04f
+					&& Vector2.Distance(cat1.Center, pos1) < 0.01f);
+
+				// Petting wakes immediately: a close active player
+				// ends the nap within one live recheck interval.
+				Player petter = Main.player[0];
+				petter.active = true;
+				petter.dead = false;
+				petter.position = cat1.position + new Vector2(80f, 0f);
+				bool pettingWoke = false;
+				for (int t = 0; t < 12 && !pettingWoke; t++)
+				{
+					cat1.GetGlobalNPC<CatNap>().PostAI(cat1);
+					pettingWoke = !cat1.GetGlobalNPC<CatNap>().IsNapping;
+				}
+				Check("live-petting-wakes", pettingWoke);
+				petter.active = false;
+
+				// No movement lock: vanilla-speed motion wakes the
+				// nap and the velocity is left exactly alone. The
+				// 600-tick drive outlasts the wake cooldown without
+				// expiring the fresh nap (8-20 s: 480-1200 ticks).
+				Drive(600, cat1);
+				Check("live-renaps-after-cooldown",
+					cat1.GetGlobalNPC<CatNap>().IsNapping);
+				cat1.velocity = new Vector2(1.5f, 0f);
+				Drive(1, cat1);
+				Check("live-vanilla-motion-wakes-untouched",
+					!cat1.GetGlobalNPC<CatNap>().IsNapping
+					&& cat1.velocity.X == 1.5f);
+				cat1.velocity = Vector2.Zero;
+
+				// Town alert (shelter logic's signal) wakes the same
+				// tick it appears, before FriendlyAI would steer.
+				// Setup drives with a harness player parked far away,
+				// otherwise the petter above stays an active blocker.
+				petter.position = new Vector2((cx - 20) * 16f, cy * 16f);
+				Drive(600, cat1);
+				Check("live-renaps-before-alert",
+					cat1.GetGlobalNPC<CatNap>().IsNapping);
+				TownLifeSystem.SetAlert(600);
+				ModContent.GetInstance<TownLifeSystem>().PostUpdateNPCs();
+				bool alertUp = TownLifeSystem.IsAlert;
+				Drive(1, cat1);
+				Check("live-alert-wakes", alertUp
+					&& !cat1.GetGlobalNPC<CatNap>().IsNapping);
+				TownLifeSystem.ClearAlert();
+				ModContent.GetInstance<TownLifeSystem>().OnWorldUnload();
+				Check("live-alert-cleared", !TownLifeSystem.IsAlert
+					&& !cat1.GetGlobalNPC<CatNap>().IsNapping);
+
+				// Rain and night never start a nap live either.
+				Main.raining = true;
+				Drive(600, cat1);
+				Check("live-rain-no-nap", !cat1.GetGlobalNPC<CatNap>().IsNapping);
+				Main.raining = false;
+				Main.dayTime = false;
+				Drive(600, cat1);
+				Check("live-night-no-nap", !cat1.GetGlobalNPC<CatNap>().IsNapping);
+				Main.dayTime = true;
+
+				// No synchronized naps: per-cat rolls of 13 values
+				// collide ~1/13 of runs, so re-roll both fresh
+				// until a pair differs (can-fail: 40 attempts).
+				bool unsynced = false;
+				for (int attempt = 0; attempt < 40 && !unsynced; attempt++)
+				{
+					Drive(1300, cat1);
+					Drive(1300, cat2);
+					int left1 = cat1.GetGlobalNPC<CatNap>().NapTicksLeft;
+					int left2 = cat2.GetGlobalNPC<CatNap>().NapTicksLeft;
+					Log($"CATNAPFIXTURE sync left1={left1} left2={left2}");
+					unsynced = left1 > 0 && left2 > 0 && left1 != left2;
+				}
+				Check("live-no-synced-naps", unsynced);
+
+				nap.CatNapEnabled = false;
+				Drive(1, cat1);
+				Check("live-disable-wakes", !cat1.GetGlobalNPC<CatNap>().IsNapping);
+				nap.CatNapEnabled = true;
+
+				cat1.active = false;
+				cat2.active = false;
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CATNAPFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				nap.CatNapEnabled = napEnabled;
+				nap.TownAll = napTownAll;
+				AiSettingsSystem.RefreshServer();
+				nap.Level = napLevel;
+				Main.dayTime = napDayTime;
+				Main.time = napTime;
+				Main.raining = napWasRaining;
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i] != null && Main.npc[i].active
+						&& Main.npc[i].type == NPCID.TownCat)
+						Main.npc[i].active = false;
+				TownLifeSystem.ClearAlert();
+			}
+			Log($"CATNAPFIXTURE DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (CatNapMode) { RunCatNapFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }

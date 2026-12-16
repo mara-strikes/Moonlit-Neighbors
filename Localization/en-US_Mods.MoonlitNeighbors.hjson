@@ -105,6 +105,10 @@ Mods: {
 					Label: Friendly AI
 					Tooltip: Town NPCs shelter, flee nearby danger, and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla. On by default.
 				}
+				CatNapEnabled: {
+					Label: Town cat naps
+					Tooltip: Experiment: a housed town cat settles where it already stopped and naps in the sun during calm daytime. It wakes at once for petting, danger, rain and nightfall, and never travels to find a spot. Off leaves cats exactly as vanilla. OFF by default.
+				}
 				SummonSenseEnabled: {
 					Label: Summon sense
 					Tooltip: Minions prioritise what is actually closing on you, lean toward where it is going, and drift back to guard you after a fight. No damage or speed changes. Off leaves them exactly as vanilla. Optional experimental, on by default; off leaves the core enemy AI game intact.

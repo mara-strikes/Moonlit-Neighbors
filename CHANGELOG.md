@@ -37,6 +37,12 @@ and its critters react as a place that notices you back.
 - Performance baseline harness: per-path timing and allocation probes
   with recorded p50/p95/p99 results, the yardstick the fixes above were
   graded against (#94, issue #69).
+- Town cat naps (experiment, OFF by default, #180): a housed town cat
+  settles where it already stopped on sunny ground during calm daytime
+  and wakes at once for petting, danger, rain or nightfall. It never
+  travels to find a spot, and there is no movement lock. No native
+  sleeping pose could be verified in-game, so vanilla's idle pose at the
+  stop is the resting pose; feel judgment is reserved for #66.
 
 ### Not in this build
 
