@@ -36,10 +36,12 @@ namespace MoonlitNeighbors.Common.UI
 			userInterface = new UserInterface();
 			state = new CatalogUIState();
 			state.Activate();
+			state.AttachOutcomeHandler();
 		}
 
 		public override void Unload()
 		{
+			state?.DetachOutcomeHandler();
 			userInterface = null;
 			state = null;
 		}
@@ -267,7 +269,11 @@ namespace MoonlitNeighbors.Common.UI
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
 				AiMutationSystem.SendUndo();
-				SetStatus("Undo sent.");
+				// The outcome arrives by ack (or synchronously in
+				// single-player) and sets the status; until then
+				// say only that it was sent, never that it landed.
+				if (Main.netMode == NetmodeID.MultiplayerClient)
+					SetStatus(Loc.T("EditUndoSent"));
 				lastRevision = -1;
 			});
 			resetButton = MakeButton(78f, "Reset", (evt, el) =>
@@ -280,7 +286,7 @@ namespace MoonlitNeighbors.Common.UI
 				if (!hasSelection)
 					return;
 				CatalogClipboard.CopyFrom(selectedType, CategoryOf(selectedType));
-				SetStatus("Copied this creature's behaviour settings.");
+				SetStatus(Loc.T("EditCopied"));
 			});
 			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
 			// Action row sits under the setting row.
@@ -428,13 +434,26 @@ namespace MoonlitNeighbors.Common.UI
 			return (int)WinningHostile(e.Type);
 		}
 
+		// Whether this client may edit at all: single-player
+		// and a listen-server host yes, anyone else is a
+		// read-only guest (#97). The server re-checks identity
+		// on every packet; this only drives the explanation.
+		private static bool CanEditHere()
+		{
+			if (Main.netMode == NetmodeID.SinglePlayer)
+				return true;
+			if (Main.netMode == NetmodeID.Server)
+				return Main.dedServ ? false : AiMutation.CanEdit(0);
+			return false;
+		}
+
 		private void RefreshDetail()
 		{
 			if (!hasSelection)
 			{
 				detail.SetText(results.Count == 0
-					? "No creatures match. Try clearing the search or filter."
-					: "Select a creature to see and change its behaviour.");
+					? Loc.T("EditNoMatch")
+					: Loc.T("EditSelectPrompt"));
 				SetSettingButtons(CreatureCategory.None);
 				return;
 			}
@@ -452,11 +471,18 @@ namespace MoonlitNeighbors.Common.UI
 			if (!found)
 				return;
 			string source = AiPolicy.TypeSetToVanilla(e.Type)
-				? " Set to Vanilla: it will not be recruited for raids or probes."
+				? " " + Loc.T("EditVanillaNote")
 				: "";
+			// Read-only guests see why up front (#97): only the
+			// host can edit, and a remote client's Apply would
+			// be denied by the server.
+			string readOnly = CanEditHere()
+				? ""
+				: " " + Loc.T("EditReadOnly");
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope + source);
+				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope +
+				source + readOnly);
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
 			SetSettingButtons(e.Category);
 		}
@@ -490,46 +516,102 @@ namespace MoonlitNeighbors.Common.UI
 				Kind = kind,
 				Scope = scope,
 				Setting = pendingSetting,
-				ExpectedRevision = AiPolicy.Revision
+				// The authority's edit revision, not the local
+				// cache revision (#97): on a client the two
+				// diverge after every mirrored delta.
+				ExpectedRevision = AiMutationSystem.ExpectedRevisionForNextEdit()
 			};
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
-				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
-				SetStatus("Apply: " + result);
+				// Fires OnMutationOutcome synchronously.
+				AiMutationSystem.SendApply(request);
+			}
+			else if (Main.netMode == NetmodeID.MultiplayerClient)
+			{
+				AiMutationSystem.SendApply(request);
+				SetStatus(Loc.T("EditApplySent"));
 			}
 			else
 			{
-				AiMutationSystem.SendApply(request);
-				SetStatus("Apply sent to the host.");
+				// Server-side panel (listen host): same
+				// authoritative path as single-player.
+				MutationOutcome outcome = AiMutation.Apply(request,
+					Main.myPlayer);
+				ShowOutcome(outcome);
 			}
 			lastRevision = -1;
+		}
+
+		// CatalogUISystem.Load activates the state once;
+		// subscribe exactly there and detach on unload, so
+		// a mod reload cannot stack duplicate handlers.
+		internal void AttachOutcomeHandler()
+		{
+			AiMutationSystem.OnOutcomeReceived -= OnMutationOutcome;
+			AiMutationSystem.OnOutcomeReceived += OnMutationOutcome;
+		}
+
+		internal void DetachOutcomeHandler()
+		{
+			AiMutationSystem.OnOutcomeReceived -= OnMutationOutcome;
+		}
+
+		// Authoritative outcomes (#97): the editor shows what
+		// the authority actually decided - applied, denied or
+		// stale - including in single-player, where SendApply
+		// and SendUndo fire the handler synchronously. Every
+		// outcome forces a refresh so the panel stops showing
+		// a value the authority did not commit.
+		private void OnMutationOutcome(MutationOutcome outcome)
+		{
+			ShowOutcome(outcome);
+			lastRevision = -1;
+		}
+
+		private void ShowOutcome(MutationOutcome outcome)
+		{
+			switch (outcome.Result)
+			{
+				case MutationResult.Applied:
+					SetStatus(Loc.T("EditApplied"));
+					break;
+				case MutationResult.Denied:
+					SetStatus(Loc.T("EditDenied"));
+					break;
+				case MutationResult.StaleRevision:
+					SetStatus(Loc.T("EditStale"));
+					break;
+				default:
+					SetStatus(Loc.T("EditInvalid"));
+					break;
+			}
 		}
 
 		private void PasteToSelection()
 		{
 			if (!hasSelection || !CatalogClipboard.Copied.Has)
 			{
-				SetStatus("Nothing copied yet.");
+				SetStatus(Loc.T("EditNothingCopied"));
 				return;
 			}
 			var skipped = new List<int>();
 			AiChangeRequest[] batch = CatalogClipboard.BuildPaste(
 				new[] { selectedType },
 				new[] { CategoryOf(selectedType) },
-				scope, AiPolicy.Revision, skipped);
+				scope, AiMutationSystem.ExpectedRevisionForNextEdit(),
+				skipped);
 			if (batch == null)
 			{
 				SetStatus(skipped.Count > 0
-					? "Paste skipped: different role."
-					: "Nothing to paste for this creature.");
+					? Loc.T("EditPasteSkipped")
+					: Loc.T("EditPasteNothing"));
 				return;
 			}
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
-				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);
-				SetStatus("Paste: " + result);
+				ShowOutcome(AiMutation.ApplyBatch(batch, Main.myPlayer));
 			}
-			else
+			else if (Main.netMode == NetmodeID.MultiplayerClient)
 			{
 				// Batch packets are a second protocol; remote
 				// paste sends the single-type batch as one Apply
@@ -537,10 +619,14 @@ namespace MoonlitNeighbors.Common.UI
 				if (batch.Length == 1)
 				{
 					AiMutationSystem.SendApply(batch[0]);
-					SetStatus("Paste sent to the host.");
+					SetStatus(Loc.T("EditPasteSent"));
 				}
 				else
-					SetStatus("Multi-field paste is host/single-player only for now.");
+					SetStatus(Loc.T("EditPasteMulti"));
+			}
+			else
+			{
+				ShowOutcome(AiMutation.ApplyBatch(batch, Main.myPlayer));
 			}
 			lastRevision = -1;
 		}

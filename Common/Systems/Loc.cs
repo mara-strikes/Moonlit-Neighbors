@@ -103,7 +103,23 @@ namespace MoonlitNeighbors.Common.Systems
 			["PresetSpiceDesc"] = "Your playthrough got boring. This fixes that, a bit rudely.",
 			["PresetHardcoreDesc"] = "Everything on, minimal mercy. You knew what you clicked.",
 			["PresetHoldTheTownDesc"] = "Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.",
-			["PresetCustomDesc"] = "Your own mix."
+			["PresetCustomDesc"] = "Your own mix.",
+			["EditApplied"] = "Change applied.",
+			["EditDenied"] = "Change denied: only the host can edit creature AI.",
+			["EditStale"] = "Change was out of date and was not applied. The panel has refreshed.",
+			["EditInvalid"] = "Change was invalid and was not applied.",
+			["EditApplySent"] = "Apply sent to the host.",
+			["EditUndoSent"] = "Undo sent.",
+			["EditPasteSent"] = "Paste sent to the host.",
+			["EditCopied"] = "Copied this creature's behaviour settings.",
+			["EditNothingCopied"] = "Nothing copied yet.",
+			["EditPasteSkipped"] = "Paste skipped: different role.",
+			["EditPasteNothing"] = "Nothing to paste for this creature.",
+			["EditPasteMulti"] = "Multi-field paste is host/single-player only for now.",
+			["EditReadOnly"] = "Read-only: only the host can change creature AI.",
+			["EditVanillaNote"] = "Set to Vanilla: it will not be recruited for raids or probes.",
+			["EditNoMatch"] = "No creatures match. Try clearing the search or filter.",
+			["EditSelectPrompt"] = "Select a creature to see and change its behaviour."
 		};
 
 		public static LocMsg M(string key, params object[] args)

@@ -363,27 +363,67 @@ namespace MoonlitNeighbors.Common.Debug
 					ExpectedRevision = AiPolicy.Revision
 				};
 				Check("dedicated-denies",
-					AiMutation.Apply(request, 3) == MutationResult.Denied);
+					AiMutation.Apply(request, 3).Result == MutationResult.Denied &&
+					AiMutation.Apply(request, 3).Changes.Length == 0);
+				MutationOutcome applied = AiMutation.ApplyValidated(request, 3);
 				Check("apply-validated",
-					AiMutation.ApplyValidated(request, 3) == MutationResult.Applied &&
+					applied.Result == MutationResult.Applied &&
 					AiPolicy.Session.ForType(slime) == HostileSetting.Vanilla);
+				// #97: the outcome carries the actual committed
+				// values and the authority revision, not the
+				// request's hopes.
+				Check("outcome-actual-values",
+					applied.Changes.Length == 1 &&
+					applied.Changes[0].Type == slime &&
+					applied.Changes[0].Setting == (int)HostileSetting.Vanilla &&
+					applied.Revision == AiPolicy.Revision);
+				MutationOutcome stale = AiMutation.ApplyValidated(request, 3);
 				Check("stale-rejected",
-					AiMutation.ApplyValidated(request, 3) ==
-					MutationResult.StaleRevision);
+					stale.Result == MutationResult.StaleRevision &&
+					stale.Changes.Length == 0 &&
+					stale.Revision == AiPolicy.Revision);
 				request.ExpectedRevision = AiPolicy.Revision;
 				request.Setting = 99;
 				Check("invalid-setting",
-					AiMutation.ApplyValidated(request, 3) == MutationResult.Invalid);
+					AiMutation.ApplyValidated(request, 3).Result ==
+					MutationResult.Invalid);
 				request.Setting = (int)HostileSetting.Cunning;
 				Check("second-apply",
-					AiMutation.ApplyValidated(request, 4) == MutationResult.Applied);
+					AiMutation.ApplyValidated(request, 4).Result ==
+					MutationResult.Applied);
 				// Sender 3's undo is now stale: sender 4 changed
 				// state after it.
 				Check("stale-undo",
-					AiMutation.UndoValidated(3) == MutationResult.StaleRevision);
+					AiMutation.UndoValidated(3).Result ==
+					MutationResult.StaleRevision);
+				// #97: undo reports the restored values observers
+				// must mirror, read back after the revert.
+				MutationOutcome undo = AiMutation.UndoValidated(4);
 				Check("undo-current",
-					AiMutation.UndoValidated(4) == MutationResult.Applied &&
+					undo.Result == MutationResult.Applied &&
 					AiPolicy.Session.ForType(slime) == HostileSetting.Vanilla);
+				Check("undo-actual-values",
+					undo.Changes.Length == 1 &&
+					undo.Changes[0].Setting == (int)HostileSetting.Vanilla &&
+					undo.Revision == AiPolicy.Revision);
+				// #97: Reset normalizes to Inherit (0); its
+				// outcome must carry 0, never the requested
+				// setting. Mirrors Reset's normalization through
+				// the validated core with a fresh sender.
+				MutationOutcome reset = AiMutation.ApplyValidated(
+					new AiChangeRequest
+					{
+						Type = slime,
+						Kind = AiRuleKind.Hostile,
+						Scope = AiScope.Session,
+						Setting = 0,
+						ExpectedRevision = AiPolicy.Revision
+					}, 6);
+				Check("reset-outcome-inherit",
+					reset.Result == MutationResult.Applied &&
+					reset.Changes.Length == 1 &&
+					reset.Changes[0].Setting == 0 &&
+					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);
 				AiSettingsSystem.ClearSession();
 				Check("cleared",
 					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);
@@ -474,10 +514,11 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("paste-builds", batch != null && batch.Length == 1);
 				Check("paste-skips-town", skipped.Count == 1 && skipped[0] == guide);
 				Check("paste-applies",
-					AiMutation.ApplyBatchValidated(batch, 5) == MutationResult.Applied &&
+					AiMutation.ApplyBatchValidated(batch, 5).Result ==
+					MutationResult.Applied &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Vanilla);
 				Check("paste-undo-atomic",
-					AiMutation.UndoValidated(5) == MutationResult.Applied &&
+					AiMutation.UndoValidated(5).Result == MutationResult.Applied &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
 				AiSettingsSystem.ClearSession();
 				CatalogClipboard.Clear();
