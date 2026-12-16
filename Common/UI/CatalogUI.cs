@@ -25,6 +25,7 @@ namespace MoonlitNeighbors.Common.UI
 		private UserInterface userInterface;
 		private CatalogUIState state;
 		private bool open;
+		private bool previousEscapeDown;
 
 		public static CatalogUISystem Instance =>
 			ModContent.GetInstance<CatalogUISystem>();
@@ -40,6 +41,8 @@ namespace MoonlitNeighbors.Common.UI
 
 		public override void Unload()
 		{
+			// Give text entry back before the state goes away (#150).
+			state?.BlurSearch();
 			userInterface = null;
 			state = null;
 		}
@@ -72,6 +75,7 @@ namespace MoonlitNeighbors.Common.UI
 
 		public void Close()
 		{
+			state?.BlurSearch();
 			userInterface.SetState(null);
 			open = false;
 		}
@@ -80,12 +84,24 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (Main.netMode == NetmodeID.Server)
 				return;
-			if (MoonlitNeighbors.BrowserKeybind != null &&
-				MoonlitNeighbors.BrowserKeybind.JustPressed)
-				Toggle();
-			if (MoonlitNeighbors.InspectKeybind != null &&
-				MoonlitNeighbors.InspectKeybind.JustPressed)
-				InspectAtCursor();
+			// Capture focus before the UI update runs: an Escape
+			// press that blurs the search field this frame must
+			// not also close the panel (#150). While the field owns
+			// text entry the gameplay keybinds stay silent, whatever
+			// key they are rebound to, so typing never toggles,
+			// inspects or reselects.
+			bool searchFocused = open && state != null &&
+				state.SearchFocused;
+			bool escapeDown = Keyboard.GetState().IsKeyDown(Keys.Escape);
+			if (!KeybindsSuppressed(searchFocused))
+			{
+				if (MoonlitNeighbors.BrowserKeybind != null &&
+					MoonlitNeighbors.BrowserKeybind.JustPressed)
+					Toggle();
+				if (MoonlitNeighbors.InspectKeybind != null &&
+					MoonlitNeighbors.InspectKeybind.JustPressed)
+					InspectAtCursor();
+			}
 			if (open)
 			{
 				userInterface.Update(gameTime);
@@ -93,11 +109,26 @@ namespace MoonlitNeighbors.Common.UI
 				// does not also swing weapons at the same clicks.
 				if (Main.LocalPlayer != null)
 					Main.LocalPlayer.mouseInterface = true;
-				if (Keyboard.GetState().IsKeyDown(Keys.Escape) &&
-					!state.SearchFocused)
+				if (EscapeClosesPanel(searchFocused, escapeDown,
+					previousEscapeDown))
 					Close();
 			}
+			previousEscapeDown = escapeDown;
 		}
+
+		// Pure input-ownership decisions (#150), shared with the
+		// harness fixtures. Escape closes only on a fresh press
+		// that began unfocused: holding the press which blurred
+		// the field does nothing further.
+		public static bool KeybindsSuppressed(bool searchFocused) =>
+			searchFocused;
+
+		public static bool EscapePressedEdge(bool down, bool wasDown) =>
+			down && !wasDown;
+
+		public static bool EscapeClosesPanel(bool wasFocused,
+			bool escapeDown, bool escapeWasDown) =>
+			EscapePressedEdge(escapeDown, escapeWasDown) && !wasFocused;
 
 		// Inspect (#79): one scan, only on the keypress, over
 		// active NPCs under the cursor. The selected type stays
@@ -171,6 +202,113 @@ namespace MoonlitNeighbors.Common.UI
 
 		private string query = "";
 		public bool SearchFocused { get; private set; }
+
+		public void BlurSearch()
+		{
+			SearchFocused = false;
+		}
+
+		// Dirty tracking shared with Refresh (#102): the catalog
+		// refilters only when the typed query actually changes.
+		public static bool QueryChanged(string before, string after) =>
+			before != after;
+
+		// Control chars never enter the query (any text that
+		// reaches the field passes through here first); the
+		// query is capped at 40 characters (#150).
+		public const int MaxQueryLength = 40;
+
+		public static string SanitizeQuery(string text)
+		{
+			if (string.IsNullOrEmpty(text))
+				return "";
+			var chars = new System.Text.StringBuilder(text.Length);
+			foreach (char c in text)
+			{
+				if (char.IsControl(c))
+					continue;
+				chars.Append(c);
+				if (chars.Length >= MaxQueryLength)
+					break;
+			}
+			return chars.ToString();
+		}
+
+		// Map one key to the character it types, or null for
+		// non-text keys. Shift state comes from the same
+		// KeyboardState snapshot as the key itself, so the shift
+		// key that produces an uppercase letter (or shifted
+		// digit/punctuation) is never read as a fresh press on
+		// its own. Pure Keyboard.GetState/Keys usage only - the
+		// APIs proven elsewhere in this file (#150).
+		public static char? KeyToChar(Keys key, bool shiftDown)
+		{
+			if (key >= Keys.A && key <= Keys.Z)
+			{
+				char c = (char)('a' + (key - Keys.A));
+				return shiftDown ? char.ToUpperInvariant(c) : c;
+			}
+			if (key >= Keys.D0 && key <= Keys.D9)
+			{
+				if (!shiftDown)
+					return (char)('0' + (key - Keys.D0));
+				return ")!@#$%^&*("[(key - Keys.D0)];
+			}
+			if (key >= Keys.NumPad0 && key <= Keys.NumPad9)
+				return (char)('0' + (key - Keys.NumPad0));
+			switch (key)
+			{
+				case Keys.Space: return ' ';
+				case Keys.OemMinus: return shiftDown ? '_' : '-';
+				case Keys.OemPlus: return shiftDown ? '+' : '=';
+				case Keys.OemComma: return shiftDown ? '<' : ',';
+				case Keys.OemPeriod: return shiftDown ? '>' : '.';
+				case Keys.OemQuestion: return shiftDown ? '?' : '/';
+				case Keys.OemSemicolon: return shiftDown ? ':' : ';';
+				case Keys.OemQuotes: return shiftDown ? '"' : '\'';
+				case Keys.OemPipe: return shiftDown ? '|' : '\\';
+				case Keys.OemOpenBrackets: return shiftDown ? '{' : '[';
+				case Keys.OemCloseBrackets: return shiftDown ? '}' : ']';
+				case Keys.OemTilde: return shiftDown ? '~' : '`';
+				default: return null;
+			}
+		}
+
+		// Apply one fresh key press to the query at the caret.
+		// Returns the new query and caret; caret clamps to the
+		// text, and edits leave it where the edit happened (#150).
+		public static (string Query, int Caret) ApplyKey(
+			string query, int caret, Keys key, bool shiftDown)
+		{
+			caret = Math.Max(0, Math.Min(caret, query.Length));
+			if (key == Keys.Back)
+			{
+				if (caret == 0)
+					return (query, caret);
+				return (query.Remove(caret - 1, 1), caret - 1);
+			}
+			if (key == Keys.Delete)
+			{
+				if (caret >= query.Length)
+					return (query, caret);
+				return (query.Remove(caret, 1), caret);
+			}
+			if (key == Keys.Left)
+				return (query, caret > 0 ? caret - 1 : 0);
+			if (key == Keys.Right)
+				return (query,
+					caret < query.Length ? caret + 1 : query.Length);
+			if (key == Keys.Home)
+				return (query, 0);
+			if (key == Keys.End)
+				return (query, query.Length);
+			char? typed = KeyToChar(key, shiftDown);
+			if (typed == null || query.Length >= MaxQueryLength)
+				return (query, caret);
+			return (query.Insert(caret, typed.Value.ToString()),
+				caret + 1);
+		}
+
 		private CreatureCategory filterCategory = CreatureCategory.None;
 		private bool filterRecent;
 		private bool filterChanged;
@@ -181,6 +319,7 @@ namespace MoonlitNeighbors.Common.UI
 		private int pendingSetting;
 		private int lastRevision = -1;
 		private string lastQuery;
+		private int caret;
 		private readonly List<int> results = new List<int>();
 		private KeyboardState previousKeys;
 
@@ -201,12 +340,15 @@ namespace MoonlitNeighbors.Common.UI
 			title.Top.Set(8f, 0f);
 			panel.Append(title);
 
+			// Panel text box (same element family as the buttons
+			// below); Update() reads keys into the query while it
+			// is focused (#150).
 			searchBox = new UITextPanel<string>("Search: ", 0.9f);
 			searchBox.Left.Set(12f, 0f);
 			searchBox.Top.Set(38f, 0f);
 			searchBox.Width.Set(530f, 0f);
 			searchBox.Height.Set(30f, 0f);
-			searchBox.OnLeftClick += (evt, el) => SearchFocused = true;
+			searchBox.OnLeftClick += (evt, el) => { caret = query.Length; SearchFocused = true; };
 			panel.Append(searchBox);
 
 			for (int i = 0; i < filterButtons.Length; i++)
@@ -310,7 +452,7 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void SetFilter(int index)
 		{
-			SearchFocused = false;
+			BlurSearch();
 			filterRecent = index == 1;
 			filterChanged = index == 2;
 			filterCategory = index switch
@@ -329,7 +471,7 @@ namespace MoonlitNeighbors.Common.UI
 			if (!CreatureCatalog.IsBuilt)
 				return;
 			bool dirty = force || lastRevision != AiPolicy.Revision ||
-				lastQuery != query;
+				QueryChanged(lastQuery, query);
 			if (dirty)
 			{
 				CreatureCatalog.Filter(query, filterCategory,
@@ -355,7 +497,11 @@ namespace MoonlitNeighbors.Common.UI
 				else
 					rows[i].SetEntry(-1, "");
 			}
-			searchBox.SetText("Search: " + query + (SearchFocused ? "|" : ""));
+			searchBox.SetText("Search: " + query +
+				(SearchFocused
+					? query.Substring(0, caret) + "|" +
+					query.Substring(caret)
+					: ""));
 			RefreshDetail();
 		}
 
@@ -561,25 +707,43 @@ namespace MoonlitNeighbors.Common.UI
 			KeyboardState keys = Keyboard.GetState();
 			if (SearchFocused)
 			{
+				bool shiftDown = keys.IsKeyDown(Keys.LeftShift) ||
+					keys.IsKeyDown(Keys.RightShift);
 				foreach (Keys key in keys.GetPressedKeys())
 				{
-					if (previousKeys.IsKeyDown(key))
+					// Fresh presses only: a held key never
+					// re-triggers, and Shift alone types nothing.
+					if (previousKeys.IsKeyDown(key) ||
+						key == Keys.LeftShift ||
+						key == Keys.RightShift)
 						continue;
-					if (key == Keys.Back && query.Length > 0)
-						query = query.Substring(0, query.Length - 1);
-					else if (key == Keys.Enter || key == Keys.Escape)
-						SearchFocused = false;
-					else if (key == Keys.Space)
-						query += " ";
-					else if (key >= Keys.A && key <= Keys.Z)
-						query += (char)('a' + (key - Keys.A));
-					else if (key >= Keys.D0 && key <= Keys.D9)
-						query += (char)('0' + (key - Keys.D0));
-					if (query.Length > 40)
-						query = query.Substring(0, 40);
+					// Blur keys are handled below; they are never
+					// text (ApplyKey also maps them to null).
+					if (key == Keys.Escape || key == Keys.Enter)
+						continue;
+					string before = query;
+					(query, caret) = ApplyKey(query, caret, key,
+						shiftDown);
+					query = SanitizeQuery(query);
+					if (caret > query.Length)
+						caret = query.Length;
+					if (QueryChanged(before, query))
+					{
+						scroll = 0;
+						lastQuery = null;
+					}
 				}
-				scroll = 0;
-				lastQuery = null;
+				// Escape/Enter blur on their fresh-press edge;
+				// the panel-level handler in CatalogUISystem
+				// sees the focus snapshot from before this
+				// update, so this press cannot also close (#150).
+				if (CatalogUISystem.EscapePressedEdge(
+					keys.IsKeyDown(Keys.Escape),
+					previousKeys.IsKeyDown(Keys.Escape)) ||
+					CatalogUISystem.EscapePressedEdge(
+					keys.IsKeyDown(Keys.Enter),
+					previousKeys.IsKeyDown(Keys.Enter)))
+					BlurSearch();
 			}
 			previousKeys = keys;
 			Refresh(false);

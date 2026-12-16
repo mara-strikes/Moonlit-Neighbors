@@ -488,6 +488,107 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunCatalogInputFixtures();
+		}
+
+		// #150 fixtures: pure input-ownership decisions. The live
+		// key-press path (typing "skeleton" under a creature, with
+		// remapped hotkeys, localized text and paste) can only be
+		// proven in game; here the gate logic is exercised as the
+		// UpdateUI order uses it: suppressed while focused, Escape
+		// blurs on its first press, and a held or second-stage
+		// press behaves exactly once.
+		private static void RunCatalogInputFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGINPUTFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGINPUTFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// While search owns entry, no keybind fires -
+				// whichever key it is rebound to.
+				Check("keybinds-suppressed-while-focused",
+					CatalogUISystem.KeybindsSuppressed(true));
+				Check("keybinds-live-when-unfocused",
+					!CatalogUISystem.KeybindsSuppressed(false));
+
+				// First Escape press (focused, fresh edge) blurs
+				// but never closes in the same frame.
+				Check("escape-first-press-blurs-only",
+					!CatalogUISystem.EscapeClosesPanel(true, true, false));
+				// Holding that press does nothing further.
+				Check("escape-held-does-nothing",
+					!CatalogUISystem.EscapeClosesPanel(false, true, true));
+				// A second, fresh press unfocused closes.
+				Check("escape-second-press-closes",
+					CatalogUISystem.EscapeClosesPanel(false, true, false));
+				// No press, no close; released key, no close.
+				Check("escape-up-never-closes",
+					!CatalogUISystem.EscapeClosesPanel(false, false, false) &&
+					!CatalogUISystem.EscapeClosesPanel(false, false, true));
+
+				// Typing that changes nothing must not dirty the
+				// catalog filter, and a changed query must (#102).
+				Check("query-unchanged-clean",
+					!CatalogUIState.QueryChanged("skeleton", "skeleton"));
+				Check("query-changed-dirty",
+					CatalogUIState.QueryChanged("skeleton", "skeleto"));
+				Check("query-first-entry-dirty",
+					CatalogUIState.QueryChanged(null, "skeleton"));
+
+				// Key-to-character mapping: plain and shifted keys.
+				Check("key-lower-letter",
+					CatalogUIState.KeyToChar(Microsoft.Xna.Framework.Input.Keys.S, false) == 's');
+				Check("key-shift-letter",
+					CatalogUIState.KeyToChar(Microsoft.Xna.Framework.Input.Keys.S, true) == 'S');
+				Check("key-shift-digit",
+					CatalogUIState.KeyToChar(Microsoft.Xna.Framework.Input.Keys.D1, true) == '!' &&
+					CatalogUIState.KeyToChar(Microsoft.Xna.Framework.Input.Keys.D0, true) == ')');
+				Check("key-space",
+					CatalogUIState.KeyToChar(Microsoft.Xna.Framework.Input.Keys.Space, false) == ' ');
+				Check("key-nontext-null",
+					CatalogUIState.KeyToChar(Microsoft.Xna.Framework.Input.Keys.F1, false) == null);
+
+				// Query editing at the caret: insert, backspace,
+				// delete, caret movement, cap.
+				var typed = CatalogUIState.ApplyKey("", 0, Microsoft.Xna.Framework.Input.Keys.S, false);
+				Check("apply-insert",
+					typed.Query == "s" && typed.Caret == 1);
+				var back = CatalogUIState.ApplyKey("sk", 2, Microsoft.Xna.Framework.Input.Keys.Back, false);
+				Check("apply-backspace",
+					back.Query == "s" && back.Caret == 1);
+				var del = CatalogUIState.ApplyKey("sk", 0, Microsoft.Xna.Framework.Input.Keys.Delete, false);
+				Check("apply-delete",
+					del.Query == "k" && del.Caret == 0);
+				var left = CatalogUIState.ApplyKey("sk", 2, Microsoft.Xna.Framework.Input.Keys.Left, false);
+				Check("apply-caret-left",
+					left.Query == "sk" && left.Caret == 1);
+				var capped = CatalogUIState.ApplyKey(new string('x', 40), 40, Microsoft.Xna.Framework.Input.Keys.S, false);
+				Check("apply-cap",
+					capped.Query.Length == 40 && capped.Caret == 40);
+
+				// Non-ASCII text already in the query survives the
+				// sanitize pass; control chars and overlong text
+				// are trimmed to the cap.
+				Check("nonascii-kept",
+					CatalogUIState.SanitizeQuery("Skélëton☠ bat") == "Skélëton☠ bat");
+				Check("control-chars-stripped",
+					CatalogUIState.SanitizeQuery("a\nb\tc") == "abc");
+				Check("paste-capped-40",
+					CatalogUIState.SanitizeQuery(new string('x', 90)).Length == 40);
+				Check("empty-query-safe",
+					CatalogUIState.SanitizeQuery(null) == "" &&
+					CatalogUIState.SanitizeQuery("") == "");
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CATALOGINPUTFIXTURE EXCEPTION: " + e);
+			}
+			Log($"CATALOGINPUTFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
