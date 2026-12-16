@@ -97,10 +97,13 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (Main.netMode == NetmodeID.Server)
 				return;
-			if (MoonlitNeighbors.BrowserKeybind != null &&
+			bool searchFocused = open && state != null && state.SearchFocused;
+			if (!searchFocused &&
+				MoonlitNeighbors.BrowserKeybind != null &&
 				MoonlitNeighbors.BrowserKeybind.JustPressed)
 				Toggle();
-			if (MoonlitNeighbors.InspectKeybind != null &&
+			if (!searchFocused &&
+				MoonlitNeighbors.InspectKeybind != null &&
 				MoonlitNeighbors.InspectKeybind.JustPressed)
 				InspectAtCursor();
 			if (open)
@@ -110,7 +113,8 @@ namespace MoonlitNeighbors.Common.UI
 				// does not also swing weapons at the same clicks.
 				if (Main.LocalPlayer != null)
 					Main.LocalPlayer.mouseInterface = true;
-				if (Keyboard.GetState().IsKeyDown(Keys.Escape) &&
+				if (!searchFocused &&
+					Keyboard.GetState().IsKeyDown(Keys.Escape) &&
 					!state.SearchFocused)
 					Close();
 			}
