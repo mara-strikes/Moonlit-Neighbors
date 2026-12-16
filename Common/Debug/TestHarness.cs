@@ -43,6 +43,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
+		private static bool LightMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_LIGHT") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -1882,8 +1884,163 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// Light-cache saturation check (#151). The bug: at the
+		// 4,096 cap, refreshing one expired cell used to Clear()
+		// the whole table, evicting 4,095 fresh cells and forcing
+		// a PlacedLight scan per displaced hot neighbor. This
+		// fixture fills one old cell and 4,095 fresh cells, expires
+		// only the first, refreshes it, and requires exactly one
+		// resample and zero evictions; then a new key at capacity
+		// must evict exactly one entry, and a moving crowd under
+		// repeated saturation must stay at cap with bounded
+		// evictions. Driven through Affinities.LightAt and its
+		// sample/eviction counters, so the pre-fix build fails the
+		// first check by construction (full clear, every fresh
+		// cell resampled). Expiry control: GameUpdateCount is
+		// read-only, and an empty rig server may hibernate
+		// without the clock advancing, so the first cell is aged
+		// by rewriting its Tick in Affinities' own cache via
+		// reflection (same pattern as the ScentSystem fields
+		// above); LightAt's own TTL check then expires it.
+		private static void RunLightCache()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"LIGHTFIXTURE PASS {name}"); }
+				else { fail++; Log($"LIGHTFIXTURE FAIL {name}"); }
+			}
+			const int Cap = 4096;
+			const int Ttl = 30;
+			// One world position per 4x4-tile cache cell, inside the
+			// world. Cells are laid out away from lights and edges;
+			// exact light values are not under test, only counts.
+			Vector2 CellPos(int index)
+			{
+				int cx = 1 + index % 64;
+				int cy = 1 + index / 64;
+				return new Vector2(cx * 64f + 8f, cy * 64f + 8f);
+			}
+			// Age one cached cell in place: backdate its Tick by
+			// ageTicks so LightAt's freshness check rejects it.
+			// The key replicates LightAt's cell-key formula; a
+			// wrong key throws here and fails the fixture loudly
+			// instead of silently ageing nothing.
+			void AgeCell(Vector2 pos, int ageTicks)
+			{
+				var cacheField = typeof(Affinities).GetField("LightCache",
+					System.Reflection.BindingFlags.NonPublic |
+					System.Reflection.BindingFlags.Static);
+				var cache = (System.Collections.IDictionary)
+					cacheField.GetValue(null);
+				int tx = (int)(pos.X / 16f);
+				int ty = (int)(pos.Y / 16f);
+				long key = ((long)(tx >> 2) << 32) | (uint)(ty >> 2);
+				object cell = cache[key];
+				cell.GetType().GetField("Tick").SetValue(cell,
+					(int)Main.GameUpdateCount - ageTicks);
+				cache[key] = cell;
+			}
+			int cellsX = Main.maxTilesX / 4;
+			int cellsY = Main.maxTilesY / 4;
+			// CellPos spans 64 columns and ceil((Cap+513)/64)=73
+			// rows of 4-tile cells; this check can actually fail
+			// on a too-small world (a constant minimum against
+			// cellsX never could) -- it does not guard the try
+			// block, which would fail loudly on out-of-world keys.
+			Check("field-fits-in-world", Cap <= cellsX * cellsY &&
+				64 <= cellsX && 73 <= cellsY);
+			try
+			{
+				Affinities.ClearLightCache();
+				long samples0 = Affinities.LightSampleCount;
+				long evictions0 = Affinities.LightEvictionCount;
+				// One old cell, then 4,095 fresh cells, so only the
+				// first is expired at refresh time.
+				Affinities.LightAt(CellPos(0));
+				AgeCell(CellPos(0), Ttl);
+				for (int i = 1; i < Cap; i++)
+					Affinities.LightAt(CellPos(i));
+				Check("fill-to-cap", Affinities.LightCacheCount == Cap &&
+					Affinities.LightSampleCount - samples0 == Cap);
+				// Refresh the expired cell in the same tick as the
+				// fresh fills: one resample, no eviction, no fresh
+				// cell disturbed.
+				long samplesBefore = Affinities.LightSampleCount;
+				Affinities.LightAt(CellPos(0));
+				Check("refresh-resamples-once",
+					Affinities.LightSampleCount - samplesBefore == 1);
+				Check("refresh-evicts-nothing",
+					Affinities.LightEvictionCount - evictions0 == 0);
+				Check("refresh-keeps-cap",
+					Affinities.LightCacheCount == Cap);
+				long samplesBeforeReread = Affinities.LightSampleCount;
+				for (int i = 1; i < Cap; i++)
+					Affinities.LightAt(CellPos(i));
+				Check("fresh-cells-not-evicted",
+					Affinities.LightSampleCount - samplesBeforeReread == 0);
+				// Genuinely new key at capacity: bounded eviction,
+				// size stays at cap.
+				long evictionsBefore = Affinities.LightEvictionCount;
+				Affinities.LightAt(CellPos(Cap));
+				Check("new-key-evicts-one",
+					Affinities.LightEvictionCount - evictionsBefore == 1);
+				Check("new-key-keeps-cap",
+					Affinities.LightCacheCount == Cap);
+				// Moving crowd under repeated saturation: 512 new
+				// cells, each insert evicts at most one, size never
+				// exceeds the cap, sampled values stay in range.
+				long evictionsCrowd = Affinities.LightEvictionCount;
+				long samplesCrowd = Affinities.LightSampleCount;
+				var sw = new System.Diagnostics.Stopwatch();
+				long[] insertTicks = new long[512];
+				// Baseline after the fixture's own allocations, so
+				// the crowd figure attributes to LightAt inserts
+				// only (Stopwatch.Restart may also JIT-allocate on
+				// the first insert; that is fixture overhead,
+				// unlike the baseline run's first-insert cost).
+				long allocBeforeCrowd = GC.GetAllocatedBytesForCurrentThread();
+				bool crowdInRange = true;
+				bool crowdCapped = true;
+				for (int i = 0; i < insertTicks.Length; i++)
+				{
+					sw.Restart();
+					float v = Affinities.LightAt(CellPos(Cap + 1 + i));
+					sw.Stop();
+					insertTicks[i] = sw.ElapsedTicks;
+					crowdInRange &= v >= 0f && v <= 1.2f;
+					crowdCapped &= Affinities.LightCacheCount <= Cap;
+				}
+				long allocCrowd = GC.GetAllocatedBytesForCurrentThread() - allocBeforeCrowd;
+				long crowdEvictions = Affinities.LightEvictionCount - evictionsCrowd;
+				Array.Sort(insertTicks);
+				double tickUs = 1000000.0 / System.Diagnostics.Stopwatch.Frequency;
+				Log($"lightcache crowd inserts={insertTicks.Length} samples={Affinities.LightSampleCount - samplesCrowd} evictions={crowdEvictions} allocBytes={allocCrowd} allocPerInsert={allocCrowd / (double)insertTicks.Length:F1} p50us={insertTicks[insertTicks.Length / 2] * tickUs:F1} p99us={insertTicks[(int)(insertTicks.Length * 0.99)] * tickUs:F1} maxus={insertTicks[insertTicks.Length - 1] * tickUs:F1} count={Affinities.LightCacheCount}");
+				Check("crowd-bounded-evictions",
+					crowdEvictions == insertTicks.Length);
+				Check("crowd-never-over-cap", crowdCapped &&
+					Affinities.LightCacheCount == Cap);
+				Check("crowd-values-in-range", crowdInRange);
+				// World clearing still empties the cache.
+				Affinities.ClearLightCache();
+				Check("clear-empties", Affinities.LightCacheCount == 0);
+				Log($"LIGHTFIXTURE DONE pass={pass} fail={fail}");
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("LIGHTFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				Affinities.ClearLightCache();
+			}
+			Log("HARNESS DONE");
+		}
+
 		private static void Run()
 		{
+			if (LightMode) { RunLightCache(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }

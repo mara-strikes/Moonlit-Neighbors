@@ -141,11 +141,32 @@ namespace MoonlitNeighbors.Common.NPCs
 		// ---- cached light sampling --------------------------------
 		// Shared 4x4-tile cells, 30-tick TTL, hard cap. A screen of
 		// enemies standing together costs one sample, not fifty.
+		// An expired entry refreshes in place: overwriting it
+		// needs no space, so it never displaces anyone. Only a
+		// genuinely new key at capacity evicts, and only one entry
+		// (see EvictOne): never a full-table clear, which used to
+		// throw away 4,095 fresh cells for one stale one.
 		private struct LightCell { public float Value; public int Tick; }
 		private static readonly Dictionary<long, LightCell> LightCache =
 			new Dictionary<long, LightCell>(512);
 		private const int LightTtl = 30;
 		private const int LightCacheCap = 4096;
+		// Entries examined per at-capacity insert when picking a
+		// victim. Fixed and small: the probe is incremental (it
+		// resumes where the last one stopped), never a sweep.
+		// Candidates come from a fixed ring of the keys most
+		// recently inserted as new entries: Dictionary has no
+		// indexed skip, so enumerating to a cursor position would
+		// walk every skipped entry on each eviction. The ring is
+		// allocated once; recording a key allocates nothing.
+		private const int LightEvictProbeCap = 32;
+		private static readonly long[] lightEvictRing =
+			new long[LightCacheCap];
+		private static int lightEvictRingWrite;
+		private static int lightEvictRingCount;
+		private static int lightEvictCursor;
+		private static long lightSamples;
+		private static long lightEvictions;
 
 		public static float LightAt(Vector2 worldPos)
 		{
@@ -159,11 +180,75 @@ namespace MoonlitNeighbors.Common.NPCs
 				now - cell.Tick < LightTtl)
 				return cell.Value;
 
+			bool exists = LightCache.TryGetValue(key, out _);
+			lightSamples++;
 			float v = SampleLight(tx, ty);
-			if (LightCache.Count >= LightCacheCap)
-				LightCache.Clear(); // stale cells, start over; rare
+			// Existing (expired) key: refresh in place, evict
+			// nothing. New key at capacity: make room for exactly
+			// this one entry.
+			if (!exists && LightCache.Count >= LightCacheCap)
+				EvictOne(now);
 			LightCache[key] = new LightCell { Value = v, Tick = now };
+			if (!exists)
+			{
+				lightEvictRing[lightEvictRingWrite] = key;
+				lightEvictRingWrite =
+					(lightEvictRingWrite + 1) % LightCacheCap;
+				if (lightEvictRingCount < LightCacheCap)
+					lightEvictRingCount++;
+			}
 			return v;
+		}
+
+		// Bounded incremental replacement: probe a fixed window
+		// of entries starting where the last probe stopped, evict
+		// the oldest in the window (largest age, so an expired
+		// entry in the window always goes before a fresh one).
+		// One eviction per insert, no full scan, no allocation:
+		// the dictionary enumerator is a struct and the victim
+		// key is a plain long carried out of the loop.
+		private static void EvictOne(int now)
+		{
+			if (LightCache.Count == 0)
+				return;
+			long victimKey = 0;
+			int victimAge = 0;
+			bool found = false;
+			int probes = Math.Min(LightEvictProbeCap,
+				lightEvictRingCount);
+			if (lightEvictRingCount > 0)
+			{
+				int start = lightEvictCursor % lightEvictRingCount;
+				for (int i = 0; i < probes; i++)
+				{
+					long candidate = lightEvictRing[
+						(start + i) % lightEvictRingCount];
+					if (!LightCache.TryGetValue(candidate,
+						out LightCell cell))
+						continue; // ring slot for an evicted key
+					int age = now - cell.Tick;
+					if (!found || age > victimAge)
+					{
+						found = true;
+						victimAge = age;
+						victimKey = candidate;
+					}
+				}
+				lightEvictCursor = start + probes;
+			}
+			if (!found)
+			{
+				// Every probed ring slot was already evicted:
+				// take the first live entry (breaks at once).
+				foreach (KeyValuePair<long, LightCell> kv in LightCache)
+				{
+					victimKey = kv.Key;
+					found = true;
+					break;
+				}
+			}
+			if (found && LightCache.Remove(victimKey))
+				lightEvictions++;
 		}
 
 		private static float SampleLight(int tx, int ty)
@@ -203,7 +288,21 @@ namespace MoonlitNeighbors.Common.NPCs
 			return Math.Max(engine, fallback * 0.9f);
 		}
 
-		public static void ClearLightCache() => LightCache.Clear();
+		public static void ClearLightCache()
+		{
+			LightCache.Clear();
+			lightEvictRingWrite = 0;
+			lightEvictRingCount = 0;
+			lightEvictCursor = 0;
+		}
+
+		// Rig diagnostics for the light-cache saturation checks
+		// (#151): cache size, destructive samples taken (TTL
+		// misses past the freshness check), and entries evicted
+		// to make room. Read-only, no allocation.
+		public static int LightCacheCount => LightCache.Count;
+		public static long LightSampleCount => lightSamples;
+		public static long LightEvictionCount => lightEvictions;
 
 		// Strongest placed light source within 12 tiles, linear
 		// falloff. Only runs on a light-cache miss (4-tile cell,
