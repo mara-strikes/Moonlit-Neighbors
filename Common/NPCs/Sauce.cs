@@ -39,6 +39,70 @@ namespace MoonlitNeighbors.Common.NPCs
 		public int AgeTicks(int now) => HasSeen ? now - LastSeenTick : int.MaxValue;
 	}
 
+	// Watch facing dwell (#153): separate from the perception
+	// snapshot tick above, which refreshes on every perceived
+	// PostAI and so reset the old AgeTicks > 60 facing test to
+	// ~0 forever for a continuously visible player, while a
+	// stale snapshot could react to live facing through cover.
+	// Dwell here is how long the player has been continuously
+	// observable; facing only counts when observable right now
+	// (perceived verdict, clear line), never from a stale
+	// snapshot. Callers pass in the verdict they already
+	// computed: no new light sampling in here.
+	public static class WatchFacing
+	{
+		public const int DwellTicks = 60;
+		public const float CloseDistance = 520f;
+		public const float FacingDistance = 700f;
+
+		public static bool ObservableFor(PerceptionState state, bool lineBlocked) =>
+			(state == PerceptionState.Perceived ||
+				state == PerceptionState.Disabled) && !lineBlocked;
+
+		// dwellSinceTick < 0 means no current dwell. Observability
+		// lapsing (darkness, lost track, facing seen through a
+		// wall) resets the dwell; snapshot refreshes never touch it.
+		public static int AdvanceDwell(int dwellSinceTick, bool observable, int now) =>
+			!observable ? -1 :
+			dwellSinceTick >= 0 ? dwellSinceTick : now;
+
+		public static bool ShouldWithdraw(bool watching, float dist,
+			bool observable, bool playerFacingIt, int now, int dwellSinceTick)
+		{
+			if (!watching)
+				return false;
+			if (dist < CloseDistance)
+				return true;
+			return dist < FacingDistance && observable && playerFacingIt &&
+				dwellSinceTick >= 0 && now - dwellSinceTick > DwellTicks;
+		}
+
+		// Solid-tile check along a segment, endpoints excluded
+		// (centres sit inside bodies / on feet). The caller passes
+		// the tile predicate so this stays pure and testable.
+		public static bool LineBlocked(Vector2 a, Vector2 b,
+			Func<int, int, bool> isSolid)
+		{
+			float dist = Vector2.Distance(a, b);
+			int steps = Math.Max(1, (int)(dist / 8f));
+			for (int i = 1; i < steps; i++)
+			{
+				Vector2 p = Vector2.Lerp(a, b, i / (float)steps);
+				if (isSolid((int)(p.X / 16f), (int)(p.Y / 16f)))
+					return true;
+			}
+			return false;
+		}
+
+		public static bool SolidTileAt(int tx, int ty)
+		{
+			if (tx < 0 || ty < 0 || tx >= Main.maxTilesX || ty >= Main.maxTilesY)
+				return false;
+			Tile t = Main.tile[tx, ty];
+			return t != null && t.HasTile && Main.tileSolid[t.TileType];
+		}
+	}
+
 	public enum SaucePhase
 	{
 		None,
@@ -64,6 +128,10 @@ namespace MoonlitNeighbors.Common.NPCs
 		private string targetKey = "";
 		private float orbitSign = 1f;
 		private TroopPerception perception;
+		// #153: continuously-observable dwell for the facing test,
+		// independent of perception's snapshot tick (which
+		// refreshes whenever the player is seen). -1 = no dwell.
+		private int watchDwellSinceTick = -1;
 		// Report bookkeeping (#55): where it came from, whose it
 		// was, and whether the report already landed. Killing the
 		// watcher before Withdraw completes means no report:
@@ -85,6 +153,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			targetKey = "";
 			orbitSign = 1f;
 			perception = default;
+			watchDwellSinceTick = -1;
 			reportFaction = Faction.Wilds;
 			reportArc = EntryArc.West;
 			reported = true;
@@ -104,6 +173,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			targetKey = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			orbitSign = npc.whoAmI % 2 == 0 ? 1f : -1f;
 			perception = Snapshot(npc, player, now);
+			watchDwellSinceTick = -1;
 			reportFaction = ModCallApi.FactionFor(npc);
 			reportArc = ArcFrom(npc.Center - player.Center);
 			reported = false;
@@ -240,12 +310,32 @@ namespace MoonlitNeighbors.Common.NPCs
 				perception = Snapshot(npc, player, now);
 
 			// Noticed: player turns toward it or closes in. Watchers
-			// do not want the fight, they want the report.
+			// do not want the fight, they want the report. The
+			// facing branch needs the player observably faced
+			// (perceived verdict + clear line, this tick) for the
+			// full dwell; the old perception.AgeTicks test reset
+			// to ~0 on every refresh, so a continuously visible
+			// player at 600px could never trigger it, yet a stale
+			// snapshot let live facing through cover trigger it.
 			bool playerFacingIt =
 				Math.Sign(npc.Center.X - player.Center.X) == player.direction;
-			if (phase == SaucePhase.Watch &&
-				(dist < 520f || (playerFacingIt && dist < 700f &&
-					perception.AgeTicks(now) > 60)))
+			// Gate the line sample on the verdict first: as a
+			// method argument it would be evaluated (eagerly)
+			// even for Unperceived/LostTrack, where ObservableFor
+			// discards the result anyway.
+			bool perceivable =
+				verdict.State == PerceptionState.Perceived ||
+				verdict.State == PerceptionState.Disabled;
+			bool lineBlocked = phase == SaucePhase.Watch && perceivable &&
+				WatchFacing.LineBlocked(npc.Center, player.Center,
+					WatchFacing.SolidTileAt);
+			bool observable = phase == SaucePhase.Watch &&
+				WatchFacing.ObservableFor(verdict.State, lineBlocked);
+			watchDwellSinceTick = WatchFacing.AdvanceDwell(
+				watchDwellSinceTick, observable, now);
+			if (WatchFacing.ShouldWithdraw(phase == SaucePhase.Watch,
+				dist, observable, playerFacingIt, now,
+				watchDwellSinceTick))
 			{
 				phase = SaucePhase.Withdraw;
 				phaseUntilTick = now + 60 * 4;

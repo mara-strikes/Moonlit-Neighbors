@@ -41,6 +41,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
 		private static bool FarMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
+		private static bool WatchFacingMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_WATCHFACING") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		// Earned-progression state machine (#64): natural ticking
@@ -488,6 +490,144 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunWatchFacingFixtures();
+		}
+
+		// #153 watch facing: pure WatchFacing dwell logic at
+		// 600px, no NPC instances and no light sampling. The
+		// dwell clock is separate from the perception snapshot
+		// tick, so continuous visibility must let the facing
+		// branch fire exactly once, after the dwell, and a
+		// lapse (wall / darkness / lost track) must reset it.
+		private static void RunWatchFacingFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"WATCHFACINGFIXTURE PASS {name}"); }
+				else { fail++; Log($"WATCHFACINGFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// Observable set: perceived/disabled, never through
+				// cover, darkness or a lost track.
+				Check("observable-perceived-clear",
+					WatchFacing.ObservableFor(PerceptionState.Perceived, false));
+				Check("observable-disabled-clear",
+					WatchFacing.ObservableFor(PerceptionState.Disabled, false));
+				Check("not-observable-through-wall",
+					!WatchFacing.ObservableFor(PerceptionState.Perceived, true));
+				Check("not-observable-dark",
+					!WatchFacing.ObservableFor(PerceptionState.Unperceived, false));
+				Check("not-observable-lost-track",
+					!WatchFacing.ObservableFor(PerceptionState.LostTrack, false));
+
+				// Line sampling: a wall tile mid-segment blocks,
+				// open air does not. Endpoints are not sampled.
+				Vector2 a = new Vector2(0f, 0f), b = new Vector2(600f, 0f);
+				bool Wall(int x, int y) => x == 20 && y == 0;
+				bool Never(int x, int y) => false;
+				Check("line-clear", !WatchFacing.LineBlocked(a, b, Never));
+				Check("line-wall-blocks", WatchFacing.LineBlocked(a, b, Wall));
+
+				// Main scenario at 600px: face away, dwell builds,
+				// then turn after the dwell. Expect exactly one
+				// withdrawal, at the first facing-true tick.
+				{
+					int dwellSince = -1;
+					int withdrawals = 0, withdrawAt = -1;
+					bool watching = true;
+					for (int t = 0; t <= 200; t++)
+					{
+						bool obs = WatchFacing.ObservableFor(
+							PerceptionState.Perceived, false);
+						dwellSince = WatchFacing.AdvanceDwell(dwellSince, obs, t);
+						bool facing = t >= 100; // turns toward it at t=100
+						if (WatchFacing.ShouldWithdraw(watching, 600f, obs,
+							facing, t, dwellSince) && withdrawAt < 0)
+						{
+							withdrawals++;
+							withdrawAt = t;
+							watching = false; // Withdraw phase entered
+						}
+					}
+					Check("visible-600-fires-once-at-turn",
+						withdrawals == 1 && withdrawAt == 100);
+					Log($"WATCHFACINGFIXTURE visible600 withdrawAt={withdrawAt} dwellSince={dwellSince}");
+				}
+
+				// Before the dwell elapses, facing does nothing;
+				// the tick after the dwell it fires.
+				{
+					int dwellSince = WatchFacing.AdvanceDwell(-1, true, 0);
+					dwellSince = WatchFacing.AdvanceDwell(dwellSince, true, 20);
+					Check("dwell-holds-across-refresh",
+						dwellSince == 0 &&
+						!WatchFacing.ShouldWithdraw(true, 600f, true, true,
+							WatchFacing.DwellTicks, dwellSince) &&
+						WatchFacing.ShouldWithdraw(true, 600f, true, true,
+							WatchFacing.DwellTicks + 1, dwellSince));
+				}
+
+				// Through a wall: never observable, so a stale
+				// snapshot + live facing cannot fire, and the
+				// dwell resets instead of carrying over.
+				{
+					int dwellSince = -1;
+					int withdrawals = 0;
+					for (int t = 0; t <= 300; t++)
+					{
+						bool obs = WatchFacing.ObservableFor(
+							PerceptionState.Perceived, true);
+						dwellSince = WatchFacing.AdvanceDwell(dwellSince, obs, t);
+						if (WatchFacing.ShouldWithdraw(true, 600f, obs,
+							true, t, dwellSince))
+							withdrawals++;
+					}
+					Check("wall-never-fires-resets-dwell",
+						withdrawals == 0 && dwellSince == -1);
+				}
+
+				// Darkness / lost track each reset the dwell.
+				{
+					int dwellSince = WatchFacing.AdvanceDwell(-1, true, 0);
+					int dark = WatchFacing.AdvanceDwell(dwellSince,
+						WatchFacing.ObservableFor(PerceptionState.Unperceived, false), 70);
+					int lost = WatchFacing.AdvanceDwell(dwellSince,
+						WatchFacing.ObservableFor(PerceptionState.LostTrack, false), 70);
+					Check("darkness-resets-dwell", dark == -1);
+					Check("lost-track-resets-dwell", lost == -1);
+					// A resumed observable run starts a fresh dwell.
+					int resumed = WatchFacing.AdvanceDwell(dark, true, 80);
+					Check("dwell-restarts-after-lapse",
+						resumed == 80 &&
+						!WatchFacing.ShouldWithdraw(true, 600f, true, true, 140, resumed) &&
+						WatchFacing.ShouldWithdraw(true, 600f, true, true, 141, resumed));
+				}
+
+				// Distance bands: under 520 the close exit is
+				// preserved (no facing / dwell needed); over 700
+				// facing never withdraws; 520-700 needs facing.
+				Check("close-exit-under-520",
+					WatchFacing.ShouldWithdraw(true, 519f, false, false, 0, -1));
+				Check("close-exit-not-over-520",
+					!WatchFacing.ShouldWithdraw(true, 520f, false, false, 0, -1));
+				Check("facing-over-700-never",
+					!WatchFacing.ShouldWithdraw(true, 701f, true, true, 100000, 0));
+				Check("facing-at-700-never",
+					!WatchFacing.ShouldWithdraw(true, 700f, true, true, 100000, 0));
+				Check("facing-in-band-needs-facing",
+					!WatchFacing.ShouldWithdraw(true, 600f, true, false, 100000, 0) &&
+					WatchFacing.ShouldWithdraw(true, 699f, true, true, 100000, 0));
+				Check("not-watching-never-withdraws",
+					!WatchFacing.ShouldWithdraw(false, 400f, true, true, 100000, 0));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("WATCHFACINGFIXTURE EXCEPTION: " + e);
+			}
+			Log($"WATCHFACINGFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -1886,6 +2026,7 @@ namespace MoonlitNeighbors.Common.Debug
 		{
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
+			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
