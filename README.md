@@ -14,14 +14,15 @@
 
 </div>
 
-Put the torch out and it loses you — a smart enemy walks to
-where you were standing, not where you are. Kill enough of its faction and the survivors remember:
-grudges, truces, and the occasional gift left where you'll find it.
+Put the torch out and it loses you. A smart enemy walks to
+where you were standing, not where you are. Kill enough of its
+faction and the survivors remember: grudges, truces, and the
+occasional gift left where you'll find it.
 
 Moonlit Neighbors is a Terraria mod about enemies that notice
 things. Scouts run home with what they saw. Factions hold scores
 across nights. Nothing here is omniscient, and nothing new spawns
-for you to grind — these are Terraria's own creatures, paying
+for you to grind. These are Terraria's own creatures, paying
 attention for the first time.
 
 And when one enemy type is ruining your run, you don't restart
