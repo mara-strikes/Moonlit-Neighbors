@@ -23,6 +23,28 @@ namespace MoonlitNeighbors.Common.Systems
 		public int Setting; // HostileSetting, TownSetting or CritterSetting by list
 	}
 
+	// Complete snapshot of the world+session layers (#98):
+	// every stored rule plus the six global (All) defaults.
+	// Rules travel in live type-id form; a stored rule whose
+	// content is not loaded here cannot be encoded and is
+	// counted as unresolved by the collector, never silently
+	// dropped from the stored lists.
+	public sealed class AiSnapshotData
+	{
+		public HostileSetting WorldHostileAll = HostileSetting.Inherit;
+		public TownSetting WorldTownAll = TownSetting.Inherit;
+		public CritterSetting WorldCritterAll = CritterSetting.Inherit;
+		public HostileSetting SessionHostileAll = HostileSetting.Inherit;
+		public TownSetting SessionTownAll = TownSetting.Inherit;
+		public CritterSetting SessionCritterAll = CritterSetting.Inherit;
+		public readonly System.Collections.Generic.List<AiChangeRequest> Rules =
+			new System.Collections.Generic.List<AiChangeRequest>();
+		// Sender-side only: stored rules skipped because their
+		// mod/content is not loaded on the sender (inactive
+		// there exactly as here). Kept on the sender untouched.
+		public int UnresolvedRules;
+	}
+
 	// Owns the three policy layers' data (#74): server defaults
 	// come from the native ServerSide ModConfig, world deltas
 	// live in versioned world save data, and the session layer
@@ -36,12 +58,19 @@ namespace MoonlitNeighbors.Common.Systems
 	{
 		public const int WorldDataVersion = 1;
 		public const int MaxTypeRules = 512;
+		// Consistent total cap (#98): six stored lists (world +
+		// session, one per kind), each capped at MaxTypeRules at
+		// edit time, so a complete snapshot is always at most
+		// this many rules and is never truncated to fit.
+		public const int MaxSnapshotRules = MaxTypeRules * 6;
 
 		private static readonly List<StoredAiRule> WorldHostileRules =
 			new List<StoredAiRule>();
 		private static readonly List<StoredAiRule> WorldTownRules =
 			new List<StoredAiRule>();
 		private static readonly List<StoredAiRule> WorldCritterRules =
+			new List<StoredAiRule>();
+		private static readonly List<StoredAiRule> SessionHostileRules =
 			new List<StoredAiRule>();
 		private static readonly List<StoredAiRule> SessionTownRules =
 			new List<StoredAiRule>();
@@ -50,6 +79,11 @@ namespace MoonlitNeighbors.Common.Systems
 		private static HostileSetting worldHostileAll = HostileSetting.Inherit;
 
 		public static int WorldRuleCount => WorldHostileRules.Count;
+
+		public static int StoredRuleCount =>
+			WorldHostileRules.Count + WorldTownRules.Count +
+			WorldCritterRules.Count + SessionHostileRules.Count +
+			SessionTownRules.Count + SessionCritterRules.Count;
 
 		public override void PostSetupContent() => RefreshServer();
 
@@ -335,18 +369,22 @@ namespace MoonlitNeighbors.Common.Systems
 			return true;
 		}
 
-		public static void SetSessionTownTypeRule(int type, TownSetting setting)
+		public static bool SetSessionTownTypeRule(int type, TownSetting setting)
 		{
-			SetRuleInList(SessionTownRules, type, (int)setting, (int)TownSetting.Inherit);
+			if (!SetRuleInList(SessionTownRules, type, (int)setting, (int)TownSetting.Inherit))
+				return false;
 			CompileFriendlyList(SessionTownRules, 2, true);
 			AiPolicy.BumpRevision();
+			return true;
 		}
 
-		public static void SetSessionCritterTypeRule(int type, CritterSetting setting)
+		public static bool SetSessionCritterTypeRule(int type, CritterSetting setting)
 		{
-			SetRuleInList(SessionCritterRules, type, (int)setting, (int)CritterSetting.Inherit);
+			if (!SetRuleInList(SessionCritterRules, type, (int)setting, (int)CritterSetting.Inherit))
+				return false;
 			CompileFriendlyList(SessionCritterRules, 2, false);
 			AiPolicy.BumpRevision();
+			return true;
 		}
 
 		// ---- stable identity <-> live type id ----
@@ -459,37 +497,195 @@ namespace MoonlitNeighbors.Common.Systems
 
 		// ---- session layer ----
 
-		public static void SetSessionTypeRule(int type, HostileSetting setting)
+		// Session rules are stored in the same stable identity
+		// form as world rules (#98), even though they never
+		// persist: one bounded, directly enumerable list per
+		// kind shares the edit-time cap, the compile path and
+		// the atomic snapshot swap with the world layer.
+		public static bool SetSessionTypeRule(int type, HostileSetting setting)
 		{
-			// Session rules compile into the session layer's own
-			// table, keyed by live type id: they never persist,
-			// so identity stability across loads does not apply.
-			int capacity = Math.Max(NPCLoader.NPCCount, type + 1);
-			// Rebuild from the current table plus this change.
-			var ids = new List<int>();
-			var settings = new List<HostileSetting>();
-			for (int t = PolicyLayerRules.MinType;
-				t < AiPolicy.Session.MaxTypeExclusive; t++)
-			{
-				HostileSetting s = AiPolicy.Session.ForType(t);
-				if (s != HostileSetting.Inherit && t != type)
-				{
-					ids.Add(t);
-					settings.Add(s);
-				}
-			}
-			if (setting != HostileSetting.Inherit)
-			{
-				ids.Add(type);
-				settings.Add(setting);
-			}
-			AiPolicy.Session.Compile(capacity, ids.ToArray(), settings.ToArray());
+			if (!SetRuleInList(SessionHostileRules, type, (int)setting, (int)HostileSetting.Inherit))
+				return false;
+			CompileSessionHostile();
 			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		private static void CompileSessionHostile()
+		{
+			int capacity = NPCLoader.NPCCount;
+			var ids = new int[SessionHostileRules.Count];
+			var settings = new HostileSetting[SessionHostileRules.Count];
+			int n = 0;
+			for (int i = 0; i < SessionHostileRules.Count; i++)
+			{
+				StoredAiRule r = SessionHostileRules[i];
+				if (!TryResolveType(r.Mod, r.Name, out int type))
+					continue;
+				ids[n] = type;
+				settings[n] = (HostileSetting)r.Setting;
+				n++;
+			}
+			AiPolicy.Session.Compile(capacity,
+				n == ids.Length ? ids : Trim(ids, n),
+				n == settings.Length ? settings : Trim(settings, n));
+		}
+
+		// ---- complete snapshot (#98) ----
+
+		// Enumerate the stored lists directly: O(stored rules),
+		// never a walk of the whole type catalog searching the
+		// stored lists per id. Returns false (and sends
+		// nothing) if any list somehow exceeds its cap: the
+		// snapshot is complete or it is not sent at all.
+		// Duplicate stored identities (hand-edited saves only;
+		// the setters dedupe) collapse last-wins, exactly as
+		// the table compile resolves them.
+		public static bool TryCollectSnapshot(out AiSnapshotData snapshot)
+		{
+			snapshot = new AiSnapshotData
+			{
+				WorldHostileAll = worldHostileAll,
+				WorldTownAll = FriendlyPolicy.WorldTownAll,
+				WorldCritterAll = FriendlyPolicy.WorldCritterAll,
+				SessionHostileAll = AiPolicy.Session.All,
+				SessionTownAll = FriendlyPolicy.SessionTownAll,
+				SessionCritterAll = FriendlyPolicy.SessionCritterAll
+			};
+			if (WorldHostileRules.Count > MaxTypeRules ||
+				WorldTownRules.Count > MaxTypeRules ||
+				WorldCritterRules.Count > MaxTypeRules ||
+				SessionHostileRules.Count > MaxTypeRules ||
+				SessionTownRules.Count > MaxTypeRules ||
+				SessionCritterRules.Count > MaxTypeRules)
+			{
+				snapshot = null;
+				return false;
+			}
+			var byKey = new Dictionary<(int, byte, byte), AiChangeRequest>();
+			Collect(WorldHostileRules, AiRuleKind.Hostile, AiScope.World, byKey, snapshot);
+			Collect(WorldTownRules, AiRuleKind.Town, AiScope.World, byKey, snapshot);
+			Collect(WorldCritterRules, AiRuleKind.Critter, AiScope.World, byKey, snapshot);
+			Collect(SessionHostileRules, AiRuleKind.Hostile, AiScope.Session, byKey, snapshot);
+			Collect(SessionTownRules, AiRuleKind.Town, AiScope.Session, byKey, snapshot);
+			Collect(SessionCritterRules, AiRuleKind.Critter, AiScope.Session, byKey, snapshot);
+			snapshot.Rules.AddRange(byKey.Values);
+			return true;
+		}
+
+		private static void Collect(List<StoredAiRule> rules,
+			AiRuleKind kind, AiScope scope,
+			Dictionary<(int, byte, byte), AiChangeRequest> byKey,
+			AiSnapshotData snapshot)
+		{
+			for (int i = 0; i < rules.Count; i++)
+			{
+				StoredAiRule r = rules[i];
+				if (!TryResolveType(r.Mod, r.Name, out int type))
+				{
+					snapshot.UnresolvedRules++;
+					continue;
+				}
+				byKey[(type, (byte)kind, (byte)scope)] = new AiChangeRequest
+				{
+					Type = type,
+					Kind = kind,
+					Scope = scope,
+					Setting = r.Setting
+				};
+			}
+		}
+
+		// Validate into temporary sparse storage, then swap
+		// once (#98). Any invalid, duplicate or over-cap entry
+		// rejects the whole snapshot with no partial update;
+		// on success the absent entries are gone (this is a
+		// replacement, not an overlay) and the layers compile
+		// exactly once. The server layer, group rules and
+		// client-side preferences are local state and are
+		// never touched here.
+		public static bool TryReplaceSnapshot(AiSnapshotData snapshot)
+		{
+			if (snapshot == null || snapshot.Rules == null ||
+				snapshot.Rules.Count > MaxSnapshotRules)
+				return false;
+			if (!Enum.IsDefined(typeof(HostileSetting), snapshot.WorldHostileAll) ||
+				!Enum.IsDefined(typeof(TownSetting), snapshot.WorldTownAll) ||
+				!Enum.IsDefined(typeof(CritterSetting), snapshot.WorldCritterAll) ||
+				!Enum.IsDefined(typeof(HostileSetting), snapshot.SessionHostileAll) ||
+				!Enum.IsDefined(typeof(TownSetting), snapshot.SessionTownAll) ||
+				!Enum.IsDefined(typeof(CritterSetting), snapshot.SessionCritterAll))
+				return false;
+			var worldHostile = new List<StoredAiRule>();
+			var worldTown = new List<StoredAiRule>();
+			var worldCritter = new List<StoredAiRule>();
+			var sessionHostile = new List<StoredAiRule>();
+			var sessionTown = new List<StoredAiRule>();
+			var sessionCritter = new List<StoredAiRule>();
+			var seen = new HashSet<(int, byte, byte)>();
+			for (int i = 0; i < snapshot.Rules.Count; i++)
+			{
+				AiChangeRequest r = snapshot.Rules[i];
+				if (!Enum.IsDefined(typeof(AiRuleKind), r.Kind) ||
+					!Enum.IsDefined(typeof(AiScope), r.Scope) ||
+					!AiMutation.SettingInRange(r.Kind, r.Setting))
+					return false;
+				if (!TryIdentity(r.Type, out string mod, out string name))
+					return false;
+				if (!seen.Add((r.Type, (byte)r.Kind, (byte)r.Scope)))
+					return false;
+				List<StoredAiRule> list;
+				if (r.Scope == AiScope.World)
+				{
+					list = r.Kind switch
+					{
+						AiRuleKind.Hostile => worldHostile,
+						AiRuleKind.Town => worldTown,
+						_ => worldCritter
+					};
+				}
+				else
+				{
+					list = r.Kind switch
+					{
+						AiRuleKind.Hostile => sessionHostile,
+						AiRuleKind.Town => sessionTown,
+						_ => sessionCritter
+					};
+				}
+				if (list.Count >= MaxTypeRules)
+					return false;
+				list.Add(new StoredAiRule { Mod = mod, Name = name, Setting = r.Setting });
+			}
+			WorldHostileRules.Clear();
+			WorldHostileRules.AddRange(worldHostile);
+			WorldTownRules.Clear();
+			WorldTownRules.AddRange(worldTown);
+			WorldCritterRules.Clear();
+			WorldCritterRules.AddRange(worldCritter);
+			SessionHostileRules.Clear();
+			SessionHostileRules.AddRange(sessionHostile);
+			SessionTownRules.Clear();
+			SessionTownRules.AddRange(sessionTown);
+			SessionCritterRules.Clear();
+			SessionCritterRules.AddRange(sessionCritter);
+			worldHostileAll = snapshot.WorldHostileAll;
+			FriendlyPolicy.WorldTownAll = snapshot.WorldTownAll;
+			FriendlyPolicy.WorldCritterAll = snapshot.WorldCritterAll;
+			AiPolicy.Session.All = snapshot.SessionHostileAll;
+			FriendlyPolicy.SessionTownAll = snapshot.SessionTownAll;
+			FriendlyPolicy.SessionCritterAll = snapshot.SessionCritterAll;
+			CompileWorld(); // bumps the revision exactly once
+			CompileSessionHostile();
+			CompileFriendlyList(SessionTownRules, 2, true);
+			CompileFriendlyList(SessionCritterRules, 2, false);
+			return true;
 		}
 
 		public static void ClearSession()
 		{
 			AiPolicy.Session.Clear();
+			SessionHostileRules.Clear();
 			SessionTownRules.Clear();
 			SessionCritterRules.Clear();
 			FriendlyPolicy.ClearSession();

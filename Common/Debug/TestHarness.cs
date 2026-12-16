@@ -488,6 +488,215 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunSnapshotFixtures();
+		}
+
+		// #98 fixtures: complete atomic snapshot replacement on
+		// the real reader path (TryCollectSnapshot ->
+		// TryApplySnapshotForTest -> TryReplaceSnapshot), driven
+		// in-process because the rig has no second client.
+		private static void RunSnapshotFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"SNAPSHOTFIXTURE PASS {name}"); }
+				else { fail++; Log($"SNAPSHOTFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				int slime = Terraria.ID.NPCID.GreenSlime;
+				int guide = Terraria.ID.NPCID.Guide;
+				int bunny = Terraria.ID.NPCID.Bunny;
+
+				// Late join after many edits: an empty snapshot
+				// is a complete replacement - stale local rules
+				// are removed, not overlaid.
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				AiSettingsSystem.SetWorldTypeRule(slime, HostileSetting.Vanilla);
+				AiSettingsSystem.SetSessionTownTypeRule(guide, TownSetting.Vanilla);
+				int revisionBeforeEmpty = AiPolicy.Revision;
+				Check("empty-replacement",
+					AiMutationSystem.TryApplySnapshotForTest(new AiSnapshotData(),
+						AiMutationSystem.SnapshotRevision + 100) &&
+					AiPolicy.World.ForType(slime) == HostileSetting.Inherit &&
+					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit &&
+					FriendlyPolicy.TownTypeRule(2, guide) == TownSetting.Inherit &&
+					AiSettingsSystem.StoredRuleCount == 0);
+				// One swap compiles the layers once: exactly one
+				// revision bump per accepted snapshot (#98).
+				Check("empty-replacement-one-rebuild",
+					AiPolicy.Revision == revisionBeforeEmpty + 1);
+
+				// World-wide Vanilla with one exception: the
+				// global default travels explicitly and the
+				// single per-type exception survives.
+				var global = new AiSnapshotData
+				{
+					WorldHostileAll = HostileSetting.Vanilla
+				};
+				global.Rules.Add(new AiChangeRequest
+				{
+					Type = slime, Kind = AiRuleKind.Hostile,
+					Scope = AiScope.World,
+					Setting = (int)HostileSetting.Tactician
+				});
+				Check("global-default-plus-exception",
+					AiMutationSystem.TryApplySnapshotForTest(global,
+						AiMutationSystem.SnapshotRevision + 1) &&
+					AiPolicy.World.All == HostileSetting.Vanilla &&
+					AiPolicy.World.ForType(slime) == HostileSetting.Tactician &&
+					AiPolicy.TypeSetToVanilla(bunny));
+
+				// Missing content: a rule whose type has no stable
+				// identity locally rejects the whole snapshot with
+				// no partial update.
+				var bad = new AiSnapshotData();
+				bad.Rules.Add(new AiChangeRequest
+				{
+					Type = guide, Kind = AiRuleKind.Town,
+					Scope = AiScope.World,
+					Setting = (int)TownSetting.Vanilla
+				});
+				bad.Rules.Add(new AiChangeRequest
+				{
+					Type = -2000, Kind = AiRuleKind.Hostile,
+					Scope = AiScope.World,
+					Setting = (int)HostileSetting.Vanilla
+				});
+				Check("missing-content-rejects-whole",
+					!AiMutationSystem.TryApplySnapshotForTest(bad,
+						AiMutationSystem.SnapshotRevision + 1) &&
+					FriendlyPolicy.TownTypeRule(1, guide) == TownSetting.Inherit &&
+					AiPolicy.World.All == HostileSetting.Vanilla);
+
+				// Stale authoritative revision: rejected even
+				// though the payload itself is valid.
+				Check("stale-revision-rejects",
+					!AiMutationSystem.TryApplySnapshotForTest(new AiSnapshotData(),
+						AiMutationSystem.SnapshotRevision - 1) &&
+					AiPolicy.World.All == HostileSetting.Vanilla);
+
+				// Incomplete input: a truncated packet (simulated
+				// by a short reader) applies nothing.
+				bool truncatedKeptState;
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)HostileSetting.Inherit);
+					bw.Write((byte)TownSetting.Inherit);
+					bw.Write((byte)CritterSetting.Inherit);
+					bw.Write((byte)HostileSetting.Inherit);
+					bw.Write((byte)TownSetting.Inherit);
+					bw.Write((byte)CritterSetting.Inherit);
+					bw.Write((short)1); // promises one rule...
+					bw.Write(42); // ...then the stream ends
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					// Private reader via reflection (same pattern
+					// as the scent fixtures): the length gate must
+					// reject the truncated packet whole.
+					var readSnapshot = typeof(AiMutationSystem).GetMethod(
+						"ReadSnapshot",
+						System.Reflection.BindingFlags.NonPublic |
+						System.Reflection.BindingFlags.Static);
+					// Null here must fail the check below, not pass it
+					// vacuously: a missing method would otherwise look
+					// exactly like a correctly rejected packet.
+					if (readSnapshot == null)
+						truncatedKeptState = false;
+					else
+					{
+						readSnapshot.Invoke(null, new object[] { br });
+						truncatedKeptState =
+							AiPolicy.World.All == HostileSetting.Vanilla;
+					}
+				}
+				Check("truncated-keeps-state", truncatedKeptState &&
+					AiPolicy.World.All == HostileSetting.Vanilla);
+
+				// Mixed scopes beyond the old 1,536 cap, collected
+				// from the stored lists and round-tripped whole
+				// via the snapshot seam.
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				var big = new AiSnapshotData();
+				var validTypes = new System.Collections.Generic.List<int>();
+				for (int t = 0; t < NPCLoader.NPCCount; t++)
+				{
+					if (AiSettingsSystem.TryIdentity(t, out _, out _))
+						validTypes.Add(t);
+				}
+				// 400 rules in each of the six lists (each list
+				// under its own 512 cap) = 2,400 mixed-scope rules,
+				// well beyond the old 1,536 three-list ceiling.
+				var combos = new (AiRuleKind Kind, AiScope Scope, int Setting)[]
+				{
+					(AiRuleKind.Hostile, AiScope.World, (int)HostileSetting.Vanilla),
+					(AiRuleKind.Hostile, AiScope.Session, (int)HostileSetting.Cunning),
+					(AiRuleKind.Town, AiScope.World, (int)TownSetting.ShelterOnly),
+					(AiRuleKind.Town, AiScope.Session, (int)TownSetting.ShelterOnly),
+					(AiRuleKind.Critter, AiScope.World, (int)CritterSetting.WarningsOnly),
+					(AiRuleKind.Critter, AiScope.Session, (int)CritterSetting.WarningsOnly)
+				};
+				foreach (var combo in combos)
+				{
+					int take = Math.Min(400, validTypes.Count);
+					for (int i = 0; i < take; i++)
+					{
+						big.Rules.Add(new AiChangeRequest
+						{
+							Type = validTypes[i], Kind = combo.Kind,
+							Scope = combo.Scope, Setting = combo.Setting
+						});
+					}
+				}
+				var bigWatch = System.Diagnostics.Stopwatch.StartNew();
+				bool bigApplied = AiMutationSystem.TryApplySnapshotForTest(big,
+					AiMutationSystem.SnapshotRevision + 1);
+				bigWatch.Stop();
+				Log($"SNAPSHOTFIXTURE big-apply rules={big.Rules.Count} ms={bigWatch.ElapsedMilliseconds} applied={bigApplied}");
+				Check("beyond-old-cap-applies", bigApplied &&
+					big.Rules.Count > 1536 &&
+					AiSettingsSystem.StoredRuleCount == big.Rules.Count);
+				bool collected = AiSettingsSystem.TryCollectSnapshot(
+					out AiSnapshotData roundTripped);
+				Check("beyond-old-cap-collects-whole",
+					collected &&
+					roundTripped.Rules.Count == big.Rules.Count &&
+					roundTripped.UnresolvedRules == 0);
+
+				// Reconnect after undo: a real apply+undo round
+				// trip on the sender, then a fresh snapshot still
+				// replaces local state whole.
+				var edit = new AiChangeRequest
+				{
+					Type = slime, Kind = AiRuleKind.Hostile,
+					Scope = AiScope.Session,
+					Setting = (int)HostileSetting.Tactician,
+					ExpectedRevision = AiPolicy.Revision
+				};
+				bool edited = AiMutation.ApplyValidated(edit, 9) ==
+					MutationResult.Applied;
+				bool undone = AiMutation.UndoValidated(9) ==
+					MutationResult.Applied;
+				Check("reconnect-after-undo", edited && undone &&
+					AiMutationSystem.TryApplySnapshotForTest(new AiSnapshotData(),
+						AiMutationSystem.SnapshotRevision + 1) &&
+					AiSettingsSystem.StoredRuleCount == 0);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("SNAPSHOTFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
+				AiSettingsSystem.ClearSession();
+				AiSettingsSystem.RefreshServer();
+			}
+			Log($"SNAPSHOTFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
