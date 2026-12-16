@@ -15,6 +15,8 @@ release says otherwise.
 
 ## 0.1.0 — first staged build (package stamp 26.12.15)
 
+- Morale: skeleton archers now break off at 45% HP instead of 25% via a per-type retreat threshold (issue #122); other types unchanged.
+
 First packaged build of Moonlit Neighbors from merged main. A living-world
 AI mod for Terraria (tModLoader, Terraria 1.4.4.9): enemies scout your
 town, learn from what hurts them, and raid with intent, while the town

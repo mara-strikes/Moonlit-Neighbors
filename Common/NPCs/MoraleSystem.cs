@@ -404,12 +404,18 @@ namespace MoonlitNeighbors.Common.NPCs
 			// decay must not re-arm rolls (#51).
 			if (hpFrac > 0.65f && allyDeathsNearby == 0)
 				ResetEpisode();
-			if (hpFrac > 0.25f && allyDeathsNearby < 3 &&
+			// Per-type ambient retreat depth (#122): only the unmarked
+			// roll reads RetreatHpFrac (skeleton archers 0.45, default
+			// 0.25). Marked scouts/leaders keep their own depths below.
+			float retreatFrac = marked ? 0.25f
+				: traits.RetreatHpFrac > 0f ? traits.RetreatHpFrac
+				: TraitClassifier.DefaultRetreatHpFrac;
+			if (hpFrac > retreatFrac && allyDeathsNearby < 3 &&
 				!(IsScout && hpFrac < 0.60f) && !(IsLeader && hpFrac < 0.35f))
 				return;
 
 			float chance = 0f;
-			if (hpFrac < 0.25f)
+			if (hpFrac < retreatFrac)
 				chance = 0.20f;
 			if (allyDeathsNearby >= 3)
 				chance += 0.25f; // squad breaks

@@ -55,6 +55,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		public int Defense;
 		public float KnockbackResist;
 		public float SizeTiles; // rough footprint, for leader/scout suitability
+		public float RetreatHpFrac; // unmarked ambient retreat threshold (issue #122)
 		public string SourceMod; // null for vanilla
 
 		public bool NeverFlees =>
@@ -181,8 +182,12 @@ namespace MoonlitNeighbors.Common.NPCs
 		// Called from the Mod.Call handler (another chunk) when a mod
 		// author registers explicit traits for their enemy. Observed
 		// reality still wins for boss/friendly/town flags at classify time.
+		public const float DefaultRetreatHpFrac = 0.25f;
+
 		public static void Register(int npcType, EnemyTraits traits)
 		{
+			if (traits.RetreatHpFrac <= 0f)
+				traits.RetreatHpFrac = DefaultRetreatHpFrac;
 			traits.IsRegistered = true;
 			Registered[npcType] = traits;
 			Cache.Remove(npcType);
@@ -241,6 +246,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				// Type-intrinsic base only; Classify patches
 				// instance flags/stats and downgrades per call.
+				if (reg.RetreatHpFrac <= 0f)
+					reg.RetreatHpFrac = DefaultRetreatHpFrac;
 				reg.IsEventEnemy = EventTypes.Contains(npc.type);
 				reg.IsModded = isModded;
 				reg.SourceMod = sourceMod;
@@ -269,6 +276,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				Defense = npc.defense,
 				KnockbackResist = npc.knockBackResist,
 				SizeTiles = Math.Max(npc.width, npc.height) / 16f,
+				RetreatHpFrac = DefaultRetreatHpFrac,
 				SourceMod = sourceMod,
 				Movement = MovementFamily.Unknown,
 				Attack = AttackStyle.Unknown,
@@ -311,6 +319,12 @@ namespace MoonlitNeighbors.Common.NPCs
 			t.Humanoid = (npc.aiStyle == 3 || npc.aiStyle == 9) &&
 				npc.height >= 32 &&
 				!IsSegmentInstance(npc);
+
+			// Issue #122: skeleton archers break off earlier than the
+			// default 25% HP. Only the unmarked ambient roll reads
+			// this; scout/leader depths in MoraleSystem stay separate.
+			if (npc.type == NPCID.SkeletonArcher)
+				t.RetreatHpFrac = 0.45f;
 
 			if (isModded)
 			{

@@ -51,6 +51,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DAMAGEPLAYER") == "1";
 		private static bool ModCallMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_MODCALL") == "1";
+		private static bool MoraleMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_MORALE") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -2605,6 +2607,41 @@ namespace MoonlitNeighbors.Common.Debug
 					Clear(x, y);
 		}
 
+		// Issue #122 rig fixture: skeleton archers carry a 45% HP
+		// ambient retreat threshold; other types keep the 25% default
+		// (registered traits are defaulted in Classify/Register).
+		private static void RunMorale()
+		{
+			int sx = Main.spawnTileX, sy = Main.spawnTileY;
+			Main.player[0].active = true;
+			Main.player[0].name = "hystest-dummy";
+			Main.player[0].position = new Vector2(sx * 16f, sy * 16f);
+			Main.player[0].statLife = Main.player[0].statLifeMax = 1000;
+			Main.player[0].immune = true;
+			Main.player[0].immuneTime = 100000;
+			bool pass = true;
+			(int type, float want)[] cases =
+			{
+				(NPCID.SkeletonArcher, 0.45f),
+				(NPCID.Zombie, TraitClassifier.DefaultRetreatHpFrac),
+				(NPCID.Skeleton, TraitClassifier.DefaultRetreatHpFrac),
+			};
+			foreach ((int type, float want) in cases)
+			{
+				int idx = NPC.NewNPC(new EntitySource_Misc("hystest-morale"), sx * 16, (sy - 4) * 16, type);
+				bool spawned = idx >= 0 && idx < Main.maxNPCs && Main.npc[idx].active;
+				float got = spawned ? TraitClassifier.Classify(Main.npc[idx]).RetreatHpFrac : -1f;
+				bool ok = spawned && Math.Abs(got - want) < 0.001f;
+				pass &= ok;
+				Log($"morale122 type={type} spawned={spawned} retreatHpFrac={got:F2} want={want:F2} pass={ok}");
+				for (int i = 0; i < Main.maxNPCs; i++)
+					if (Main.npc[i].active && !Main.npc[i].townNPC && Main.npc[i].whoAmI != 0)
+						Main.npc[i].active = false;
+			}
+			Log($"morale122 OVERALL pass={pass}");
+			Log("HARNESS DONE");
+		}
+
 		private static void RunRetreat()
 		{
 			var (ax, ay) = BuildLayout();
@@ -2697,6 +2734,7 @@ namespace MoonlitNeighbors.Common.Debug
 		{
 			if (!Enabled)
 				return;
+			if (MoraleMode) { RunMorale(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (DamageMode) { RunDamageFixtures(); RunDamageWorldFixture(); return; }
 			if (DamagePlayerMode) { RunDamagePlayerFixture(); return; }
