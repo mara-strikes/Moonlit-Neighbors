@@ -488,6 +488,183 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunBatchFixtures();
+		}
+
+		// #104 fixtures: batch staging. A full 512-entry friendly
+		// session list plus one must reject whole (rules, revision
+		// and previous undo untouched); failure on the last item,
+		// duplicate keys and a mixed batch at the limit exercise
+		// the staged final-state validation; undo and retry prove
+		// undo validity. Revision deltas assert one publish per
+		// accepted batch; the 64-edit allocation is recorded.
+		private static void RunBatchFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"BATCHFIXTURE PASS {name}"); }
+				else { fail++; Log($"BATCHFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				AiSettingsSystem.ClearSession();
+				AiMutation.ClearAllUndo();
+				var seen = new System.Collections.Generic.HashSet<string>();
+				var types = new System.Collections.Generic.List<int>();
+				for (int t = PolicyLayerRules.MinType;
+					t < NPCLoader.NPCCount && types.Count < 513; t++)
+				{
+					if (!AiSettingsSystem.TryIdentity(t, out string mod, out string name))
+						continue;
+					if (!seen.Add(mod + "\0" + name))
+						continue;
+					if (AiMutation.CurrentSetting(t, AiRuleKind.Town, AiScope.Session) != 0)
+						continue;
+					types.Add(t);
+				}
+				Check("batch-fixture-types", types.Count == 513);
+				if (types.Count == 513)
+				{
+					int extra = types[512];
+					for (int i = 0; i < 512; i++)
+						AiSettingsSystem.SetSessionTownTypeRule(types[i], TownSetting.Vanilla);
+					bool full = AiSettingsSystem.SessionTownRuleCount == 512;
+					for (int i = 0; i < 512 && full; i++)
+						full = AiMutation.CurrentSetting(types[i], AiRuleKind.Town, AiScope.Session) == (int)TownSetting.Vanilla;
+					Check("batch-full-512", full);
+
+					// Valid undo sentinel, then a +1 batch at capacity:
+					// rejected whole, previous undo still applies.
+					var sentinel = new[]
+					{
+						new AiChangeRequest { Type = types[0], Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.ShelterOnly, ExpectedRevision = AiPolicy.Revision }
+					};
+					Check("batch-sentinel-applies",
+						AiMutation.ApplyBatchValidated(sentinel, 90) == MutationResult.Applied &&
+						AiPolicy.Revision == sentinel[0].ExpectedRevision + 1);
+					int revAtFull = AiPolicy.Revision;
+					var plusOne = new[]
+					{
+						new AiChangeRequest { Type = extra, Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.Vanilla, ExpectedRevision = revAtFull }
+					};
+					Check("batch-plus-one-rejected",
+						AiMutation.ApplyBatchValidated(plusOne, 90) == MutationResult.Invalid &&
+						AiPolicy.Revision == revAtFull &&
+						AiSettingsSystem.SessionTownRuleCount == 512 &&
+						AiMutation.CurrentSetting(extra, AiRuleKind.Town, AiScope.Session) == 0 &&
+						AiMutation.CurrentSetting(types[0], AiRuleKind.Town, AiScope.Session) == (int)TownSetting.ShelterOnly);
+					Check("batch-undo-after-reject",
+						AiMutation.UndoValidated(90) == MutationResult.Applied &&
+						AiPolicy.Revision == revAtFull + 1 &&
+						AiMutation.CurrentSetting(types[0], AiRuleKind.Town, AiScope.Session) == (int)TownSetting.Vanilla);
+
+					// Capacity failure on the last item rejects whole:
+					// the first item is a real pending change, so a
+					// staging leak would land it before rejecting.
+					int revBeforeFail = AiPolicy.Revision;
+					var failLast = new[]
+					{
+						new AiChangeRequest { Type = types[1], Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.ShelterOnly, ExpectedRevision = revBeforeFail },
+						new AiChangeRequest { Type = extra, Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.Vanilla, ExpectedRevision = revBeforeFail }
+					};
+					Check("batch-fail-last-rejected",
+						AiMutation.ApplyBatchValidated(failLast, 93) == MutationResult.Invalid &&
+						AiPolicy.Revision == revBeforeFail &&
+						AiMutation.CurrentSetting(types[1], AiRuleKind.Town, AiScope.Session) == (int)TownSetting.Vanilla);
+
+					// Two changes to the same key collapse last-wins,
+					// publish one revision and undo to the original.
+					int revBeforeDup = AiPolicy.Revision;
+					var dup = new[]
+					{
+						new AiChangeRequest { Type = types[2], Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.ShelterOnly, ExpectedRevision = revBeforeDup },
+						new AiChangeRequest { Type = types[2], Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.FullReactions, ExpectedRevision = revBeforeDup }
+					};
+					Check("batch-duplicate-last-wins",
+						AiMutation.ApplyBatchValidated(dup, 94) == MutationResult.Applied &&
+						AiPolicy.Revision == revBeforeDup + 1 &&
+						AiMutation.CurrentSetting(types[2], AiRuleKind.Town, AiScope.Session) == (int)TownSetting.FullReactions);
+					Check("batch-duplicate-undo",
+						AiMutation.UndoValidated(94) == MutationResult.Applied &&
+						AiMutation.CurrentSetting(types[2], AiRuleKind.Town, AiScope.Session) == (int)TownSetting.Vanilla);
+
+					// Same key returning to its live value is a no-op:
+					// applied, but no revision and no undo entry.
+					int revBeforeNoop = AiPolicy.Revision;
+					var noop = new[]
+					{
+						new AiChangeRequest { Type = types[4], Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.ShelterOnly, ExpectedRevision = revBeforeNoop },
+						new AiChangeRequest { Type = types[4], Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.Vanilla, ExpectedRevision = revBeforeNoop }
+					};
+					Check("batch-noop-skipped",
+						AiMutation.ApplyBatchValidated(noop, 96) == MutationResult.Applied &&
+						AiPolicy.Revision == revBeforeNoop &&
+						AiMutation.UndoValidated(96) == MutationResult.Invalid);
+
+					// Mixed batch at the limit: add-first would exceed
+					// capacity mid-batch, but the final state fits.
+					int revBeforeMixed = AiPolicy.Revision;
+					var mixed = new[]
+					{
+						new AiChangeRequest { Type = extra, Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.Vanilla, ExpectedRevision = revBeforeMixed },
+						new AiChangeRequest { Type = types[3], Kind = AiRuleKind.Town, Scope = AiScope.Session, Setting = (int)TownSetting.Inherit, ExpectedRevision = revBeforeMixed }
+					};
+					Check("batch-mixed-at-limit",
+						AiMutation.ApplyBatchValidated(mixed, 95) == MutationResult.Applied &&
+						AiPolicy.Revision == revBeforeMixed + 1 &&
+						AiSettingsSystem.SessionTownRuleCount == 512 &&
+						AiMutation.CurrentSetting(extra, AiRuleKind.Town, AiScope.Session) == (int)TownSetting.Vanilla &&
+						AiMutation.CurrentSetting(types[3], AiRuleKind.Town, AiScope.Session) == 0);
+					Check("batch-mixed-undo-retry",
+						AiMutation.UndoValidated(95) == MutationResult.Applied &&
+						AiSettingsSystem.SessionTownRuleCount == 512 &&
+						AiMutation.CurrentSetting(extra, AiRuleKind.Town, AiScope.Session) == 0 &&
+						AiMutation.CurrentSetting(types[3], AiRuleKind.Town, AiScope.Session) == (int)TownSetting.Vanilla);
+					// Retry after undo with a fresh revision succeeds.
+					mixed[0].ExpectedRevision = AiPolicy.Revision;
+					mixed[1].ExpectedRevision = AiPolicy.Revision;
+					Check("batch-retry-after-undo",
+						AiMutation.ApplyBatchValidated(mixed, 95) == MutationResult.Applied &&
+						AiMutation.CurrentSetting(extra, AiRuleKind.Town, AiScope.Session) == (int)TownSetting.Vanilla &&
+						AiMutation.CurrentSetting(types[3], AiRuleKind.Town, AiScope.Session) == 0);
+					AiMutation.UndoValidated(95);
+
+					// 64-edit batch: one revision, exact contents,
+					// allocation recorded for the #104 comparison.
+					AiSettingsSystem.ClearSession();
+					var batch64 = new AiChangeRequest[64];
+					int rev64 = AiPolicy.Revision;
+					for (int i = 0; i < 64; i++)
+						batch64[i] = new AiChangeRequest { Type = types[i], Kind = AiRuleKind.Hostile, Scope = AiScope.Session, Setting = 1 + (i % 4), ExpectedRevision = rev64 };
+					long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+					MutationResult r64 = AiMutation.ApplyBatchValidated(batch64, 97);
+					long alloc64 = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+					bool contents64 = AiPolicy.Revision == rev64 + 1;
+					for (int i = 0; i < 64 && contents64; i++)
+						contents64 = AiPolicy.Session.ForType(types[i]) == (HostileSetting)(1 + (i % 4));
+					Log($"BATCHFIXTURE alloc64 bytes={alloc64} revisionDelta={AiPolicy.Revision - rev64}");
+					Check("batch-64-one-revision", r64 == MutationResult.Applied && contents64);
+					bool undone64 = AiMutation.UndoValidated(97) == MutationResult.Applied;
+					for (int i = 0; i < 64 && undone64; i++)
+						undone64 = AiPolicy.Session.ForType(types[i]) == HostileSetting.Inherit;
+					Check("batch-64-undo", undone64);
+				}
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("BATCHFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				// Session lists and undo only: this fixture never
+				// touches world rules, so ClearWorld would wipe
+				// loaded world state for no reason.
+				AiSettingsSystem.ClearSession();
+				AiMutation.ClearAllUndo();
+			}
+			Log($"BATCHFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)

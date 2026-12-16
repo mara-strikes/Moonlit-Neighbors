@@ -51,6 +51,10 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public static int WorldRuleCount => WorldHostileRules.Count;
 
+		public static int SessionTownRuleCount => SessionTownRules.Count;
+
+		public static int SessionCritterRuleCount => SessionCritterRules.Count;
+
 		public override void PostSetupContent() => RefreshServer();
 
 		public override void ClearWorld()
@@ -240,6 +244,12 @@ namespace MoonlitNeighbors.Common.Systems
 		// returns, the next compile reactivates them untouched.
 		public static void CompileWorld()
 		{
+			CompileWorldTables();
+			AiPolicy.BumpRevision();
+		}
+
+		private static void CompileWorldTables()
+		{
 			AiPolicy.World.All = worldHostileAll;
 			int capacity = NPCLoader.NPCCount;
 			var ids = new int[WorldHostileRules.Count];
@@ -259,7 +269,6 @@ namespace MoonlitNeighbors.Common.Systems
 				n == settings.Length ? settings : Trim(settings, n));
 			CompileFriendlyList(WorldTownRules, 1, true);
 			CompileFriendlyList(WorldCritterRules, 1, false);
-			AiPolicy.BumpRevision();
 		}
 
 		private static void CompileFriendlyList(List<StoredAiRule> rules,
@@ -335,18 +344,22 @@ namespace MoonlitNeighbors.Common.Systems
 			return true;
 		}
 
-		public static void SetSessionTownTypeRule(int type, TownSetting setting)
+		public static bool SetSessionTownTypeRule(int type, TownSetting setting)
 		{
-			SetRuleInList(SessionTownRules, type, (int)setting, (int)TownSetting.Inherit);
+			if (!SetRuleInList(SessionTownRules, type, (int)setting, (int)TownSetting.Inherit))
+				return false;
 			CompileFriendlyList(SessionTownRules, 2, true);
 			AiPolicy.BumpRevision();
+			return true;
 		}
 
-		public static void SetSessionCritterTypeRule(int type, CritterSetting setting)
+		public static bool SetSessionCritterTypeRule(int type, CritterSetting setting)
 		{
-			SetRuleInList(SessionCritterRules, type, (int)setting, (int)CritterSetting.Inherit);
+			if (!SetRuleInList(SessionCritterRules, type, (int)setting, (int)CritterSetting.Inherit))
+				return false;
 			CompileFriendlyList(SessionCritterRules, 2, false);
 			AiPolicy.BumpRevision();
+			return true;
 		}
 
 		// ---- stable identity <-> live type id ----
@@ -459,8 +472,12 @@ namespace MoonlitNeighbors.Common.Systems
 
 		// ---- session layer ----
 
-		public static void SetSessionTypeRule(int type, HostileSetting setting)
+		public static bool SetSessionTypeRule(int type, HostileSetting setting)
 		{
+			bool exists = AiPolicy.Session.ForType(type) != HostileSetting.Inherit;
+			if (setting != HostileSetting.Inherit && !exists &&
+				CountSessionHostileRules() >= MaxTypeRules)
+				return false;
 			// Session rules compile into the session layer's own
 			// table, keyed by live type id: they never persist,
 			// so identity stability across loads does not apply.
@@ -485,6 +502,266 @@ namespace MoonlitNeighbors.Common.Systems
 			}
 			AiPolicy.Session.Compile(capacity, ids.ToArray(), settings.ToArray());
 			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		public static int CountSessionHostileRules()
+		{
+			int count = 0;
+			for (int t = PolicyLayerRules.MinType;
+				t < AiPolicy.Session.MaxTypeExclusive; t++)
+				if (AiPolicy.Session.ForType(t) != HostileSetting.Inherit)
+					count++;
+			return count;
+		}
+
+		// ---- staged batch (#104) ----
+		// A batch stages into bounded sparse copies of only the
+		// lists it touches. Duplicates collapse last-wins and
+		// no-ops drop out before any live list is touched, so a
+		// rejected batch leaves rules, revision and undo exactly
+		// as they were. Commit swaps the copies in, compiles each
+		// changed table once and bumps the revision once.
+		public sealed class AiRuleBatchStage
+		{
+			internal List<StoredAiRule> WorldHostile;
+			internal List<StoredAiRule> WorldTown;
+			internal List<StoredAiRule> WorldCritter;
+			internal List<StoredAiRule> SessionTown;
+			internal List<StoredAiRule> SessionCritter;
+			internal List<int> SessionHostileTypes;
+			internal List<HostileSetting> SessionHostileSettings;
+			internal AiChangeRequest[] EffectiveChanges;
+			internal int[] PreviousSettings;
+			public bool HasChanges =>
+				EffectiveChanges != null && EffectiveChanges.Length > 0;
+		}
+
+		private static int ListId(AiRuleKind kind, AiScope scope) =>
+			kind switch
+			{
+				AiRuleKind.Hostile => scope == AiScope.World ? 0 : 5,
+				AiRuleKind.Town => scope == AiScope.World ? 1 : 3,
+				AiRuleKind.Critter => scope == AiScope.World ? 2 : 4,
+				_ => -1
+			};
+
+		private static bool ApplyStagedEdit(List<StoredAiRule> list,
+			string mod, string name, int setting)
+		{
+			for (int i = 0; i < list.Count; i++)
+			{
+				StoredAiRule r = list[i];
+				if (r.Mod == mod && r.Name == name)
+				{
+					if (setting == 0)
+						list.RemoveAt(i);
+					else
+					{
+						r.Setting = setting;
+						list[i] = r;
+					}
+					return true;
+				}
+			}
+			if (setting == 0)
+				return true;
+			list.Add(new StoredAiRule { Mod = mod, Name = name, Setting = setting });
+			return true;
+		}
+
+		public static bool TryStageBatch(AiChangeRequest[] requests,
+			out AiRuleBatchStage stage)
+		{
+			stage = null;
+			if (requests == null || requests.Length == 0)
+				return false;
+			var mods = new string[requests.Length];
+			var names = new string[requests.Length];
+			for (int i = 0; i < requests.Length; i++)
+			{
+				AiChangeRequest r = requests[i];
+				if (!Enum.IsDefined(typeof(AiRuleKind), r.Kind) ||
+					!Enum.IsDefined(typeof(AiScope), r.Scope) ||
+					!AiMutation.SettingInRangePublic(r.Kind, r.Setting) ||
+					!TryIdentity(r.Type, out mods[i], out names[i]))
+					return false;
+			}
+			// Collapse duplicate keys last-wins, then drop no-ops
+			// against the live setting.
+			var effective = new List<AiChangeRequest>();
+			var effMods = new List<string>();
+			var effNames = new List<string>();
+			for (int i = 0; i < requests.Length; i++)
+			{
+				int found = -1;
+				for (int j = 0; j < effective.Count; j++)
+				{
+					AiChangeRequest e = effective[j];
+					if (e.Type == requests[i].Type &&
+						e.Kind == requests[i].Kind &&
+						e.Scope == requests[i].Scope)
+					{
+						found = j;
+						break;
+					}
+				}
+				if (found >= 0)
+				{
+					AiChangeRequest e = effective[found];
+					e.Setting = requests[i].Setting;
+					effective[found] = e;
+				}
+				else
+				{
+					effective.Add(requests[i]);
+					effMods.Add(mods[i]);
+					effNames.Add(names[i]);
+				}
+			}
+			var kept = new List<AiChangeRequest>();
+			var keptMods = new List<string>();
+			var keptNames = new List<string>();
+			var previous = new List<int>();
+			for (int i = 0; i < effective.Count; i++)
+			{
+				AiChangeRequest e = effective[i];
+				int prev = AiMutation.CurrentSetting(e.Type, e.Kind, e.Scope);
+				if (prev == e.Setting)
+					continue;
+				kept.Add(e);
+				keptMods.Add(effMods[i]);
+				keptNames.Add(effNames[i]);
+				previous.Add(prev);
+			}
+			stage = new AiRuleBatchStage
+			{
+				EffectiveChanges = kept.ToArray(),
+				PreviousSettings = previous.ToArray()
+			};
+			for (int i = 0; i < kept.Count; i++)
+			{
+				AiChangeRequest e = kept[i];
+				switch (ListId(e.Kind, e.Scope))
+				{
+					case 0:
+						stage.WorldHostile ??= new List<StoredAiRule>(WorldHostileRules);
+						ApplyStagedEdit(stage.WorldHostile, keptMods[i], keptNames[i], e.Setting);
+						break;
+					case 1:
+						stage.WorldTown ??= new List<StoredAiRule>(WorldTownRules);
+						ApplyStagedEdit(stage.WorldTown, keptMods[i], keptNames[i], e.Setting);
+						break;
+					case 2:
+						stage.WorldCritter ??= new List<StoredAiRule>(WorldCritterRules);
+						ApplyStagedEdit(stage.WorldCritter, keptMods[i], keptNames[i], e.Setting);
+						break;
+					case 3:
+						stage.SessionTown ??= new List<StoredAiRule>(SessionTownRules);
+						ApplyStagedEdit(stage.SessionTown, keptMods[i], keptNames[i], e.Setting);
+						break;
+					case 4:
+						stage.SessionCritter ??= new List<StoredAiRule>(SessionCritterRules);
+						ApplyStagedEdit(stage.SessionCritter, keptMods[i], keptNames[i], e.Setting);
+						break;
+					case 5:
+						if (stage.SessionHostileTypes == null)
+						{
+							stage.SessionHostileTypes = new List<int>();
+							stage.SessionHostileSettings = new List<HostileSetting>();
+							for (int t = PolicyLayerRules.MinType;
+								t < AiPolicy.Session.MaxTypeExclusive; t++)
+							{
+								HostileSetting s = AiPolicy.Session.ForType(t);
+								if (s != HostileSetting.Inherit)
+								{
+									stage.SessionHostileTypes.Add(t);
+									stage.SessionHostileSettings.Add(s);
+								}
+							}
+						}
+						ApplyStagedHostileEdit(stage, e.Type, (HostileSetting)e.Setting);
+						break;
+					default:
+						stage = null;
+						return false;
+				}
+			}
+			if ((stage.WorldHostile != null && stage.WorldHostile.Count > MaxTypeRules) ||
+				(stage.WorldTown != null && stage.WorldTown.Count > MaxTypeRules) ||
+				(stage.WorldCritter != null && stage.WorldCritter.Count > MaxTypeRules) ||
+				(stage.SessionTown != null && stage.SessionTown.Count > MaxTypeRules) ||
+				(stage.SessionCritter != null && stage.SessionCritter.Count > MaxTypeRules) ||
+				(stage.SessionHostileTypes != null && stage.SessionHostileTypes.Count > MaxTypeRules))
+			{
+				stage = null;
+				return false;
+			}
+			return true;
+		}
+
+		private static void ApplyStagedHostileEdit(AiRuleBatchStage stage,
+			int type, HostileSetting setting)
+		{
+			for (int i = 0; i < stage.SessionHostileTypes.Count; i++)
+			{
+				if (stage.SessionHostileTypes[i] == type)
+				{
+					if (setting == HostileSetting.Inherit)
+					{
+						stage.SessionHostileTypes.RemoveAt(i);
+						stage.SessionHostileSettings.RemoveAt(i);
+					}
+					else
+						stage.SessionHostileSettings[i] = setting;
+					return;
+				}
+			}
+			if (setting == HostileSetting.Inherit)
+				return;
+			stage.SessionHostileTypes.Add(type);
+			stage.SessionHostileSettings.Add(setting);
+		}
+
+		public static bool CommitStagedBatch(AiRuleBatchStage stage)
+		{
+			if (stage == null)
+				return false;
+			if (!stage.HasChanges)
+				return true;
+			bool worldTouched = stage.WorldHostile != null ||
+				stage.WorldTown != null || stage.WorldCritter != null;
+			ReplaceList(WorldHostileRules, stage.WorldHostile);
+			ReplaceList(WorldTownRules, stage.WorldTown);
+			ReplaceList(WorldCritterRules, stage.WorldCritter);
+			ReplaceList(SessionTownRules, stage.SessionTown);
+			ReplaceList(SessionCritterRules, stage.SessionCritter);
+			if (worldTouched)
+				CompileWorldTables();
+			if (stage.SessionTown != null)
+				CompileFriendlyList(SessionTownRules, 2, true);
+			if (stage.SessionCritter != null)
+				CompileFriendlyList(SessionCritterRules, 2, false);
+			if (stage.SessionHostileTypes != null)
+			{
+				int capacity = NPCLoader.NPCCount;
+				for (int i = 0; i < stage.SessionHostileTypes.Count; i++)
+					capacity = Math.Max(capacity, stage.SessionHostileTypes[i] + 1);
+				AiPolicy.Session.Compile(capacity,
+					stage.SessionHostileTypes.ToArray(),
+					stage.SessionHostileSettings.ToArray());
+			}
+			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		private static void ReplaceList(List<StoredAiRule> live,
+			List<StoredAiRule> staged)
+		{
+			if (staged == null)
+				return;
+			live.Clear();
+			live.AddRange(staged);
 		}
 
 		public static void ClearSession()
