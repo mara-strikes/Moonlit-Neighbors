@@ -224,6 +224,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		private int leaderTimer;
 		private int skirmishTimer = 49;
 		private int farTimer = 49;
+		private int packAlarmTimer;
 
 		public static IReadOnlyList<NPC> ActiveLeaders => Leaders;
 		public static bool LeaderSlotValid(int i) =>
@@ -259,6 +260,12 @@ namespace MoonlitNeighbors.Common.NPCs
 				using (PerfProbe.Start(PerfProbe.Path.BehaviourFarPressure))
 					FarApartPressure();
 			}
+			// Pack Alarm: runs every 60 ticks to steer responders toward the alarm position.
+			if (++packAlarmTimer >= 60)
+			{
+				packAlarmTimer = 0;
+				PackAlarm();
+			}
 		}
 
 		public override void OnWorldUnload()
@@ -270,6 +277,220 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (FarClaimed.Length > 0)
 				Array.Clear(FarClaimed, 0, FarClaimed.Length);
 			farStartSlot = 0;
+			ResetPackAlarm();
+		}
+
+		private static void ResetPackAlarm()
+		{
+			PackAlarmEventId = 0;
+			PackAlarmEventTick = 0;
+			PackAlarmEventPos = Vector2.Zero;
+			PackAlarmEventFaction = Faction.None;
+			PackAlarmResponded.Clear();
+			PackAlarmCandidates.Clear();
+			packAlarmTimer = 0;
+		}
+
+		// Pack Alarm (#125): per-type gate. Inherit follows the
+		// global PackAlarmEnabled; Enabled/Disabled force the
+		// decision regardless of the global.
+		private static bool PackAlarmTypeAllowed(NPC npc)
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null)
+				return false;
+			if (!config.PackAlarmEnabled)
+				return false;
+			NPCDefinition def = new NPCDefinition(npc.type);
+			foreach (var rule in config.PackAlarmTypeRules)
+			{
+				if (rule.Matches(def))
+				{
+					if (rule.Enabled == OverrideTriState.Enabled)
+						return true;
+					if (rule.Enabled == OverrideTriState.Disabled)
+						return false;
+					break; // Inherit: fall through to global
+				}
+			}
+			return config.PackAlarmEnabled;
+		}
+
+		// Pack Alarm (#125): tries to raise a new alarm event. The
+		// caller is added to Responded immediately so it cannot
+		// respond to its own call. A new event replaces any active
+		// one (single event at a time, event ID expires after
+		// PackAlarmDuration).
+		public static void TryRaisePackAlarm(NPC caller, Vector2 position)
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || !config.PackAlarmEnabled)
+				return;
+			if (!PackAlarmTypeAllowed(caller))
+				return;
+			// Calm stops everything ambiently.
+			if (config.Level == MoonlitNeighborsLevel.Calm)
+				return;
+			// Event enemies never raise or respond.
+			EnemyTraits traits = TraitClassifier.Classify(caller);
+			if (traits.IsEventEnemy)
+				return;
+			// Must be a steerable type (not Exempt/AmbientOnly).
+			if (traits.Handling != Handling.Steerable &&
+				traits.Handling != Handling.MayFlee)
+				return;
+			// Faction and tier from policy (respects leader floor).
+			Faction faction = caller.GetGlobalNPC<RaidNPC>().IsRaid
+				? caller.GetGlobalNPC<RaidNPC>().Faction
+				: ModCallApi.FactionFor(caller);
+			Intelligence tier = TierFor(caller, traits);
+			Intelligence minTier = config.PackAlarmMinTier;
+			// Per-type MinTier override if set.
+			NPCDefinition def = new NPCDefinition(caller.type);
+			foreach (var rule in config.PackAlarmTypeRules)
+			{
+				if (rule.Matches(def) && rule.MinTier != Intelligence.Inherit)
+				{
+					minTier = rule.MinTier;
+					break;
+				}
+			}
+			if (tier < minTier)
+				return;
+			// Raid enemies do not raise ambient alarms.
+			if (caller.GetGlobalNPC<RaidNPC>().IsRaid)
+				return;
+			// Leaders/scouts/fleeing/panicking/steering do not raise.
+			var morale = caller.GetGlobalNPC<MoraleGlobalNPC>();
+			if (morale.IsLeader || morale.IsScout || morale.IsFleeing)
+				return;
+			var behaviour = caller.GetGlobalNPC<BehaviourGlobalNPC>();
+			if (behaviour.Panic != PanicMode.None)
+				return;
+			if (caller.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
+				return;
+
+			// New event: increment ID, record position/faction/tick.
+			// Caller goes into Responded so it cannot recruit itself.
+			PackAlarmEventId++;
+			PackAlarmEventTick = (int)Main.GameUpdateCount;
+			PackAlarmEventPos = position;
+			PackAlarmEventFaction = faction;
+			PackAlarmResponded.Clear();
+			PackAlarmResponded.Add(caller.whoAmI);
+			PackAlarmCandidates.Clear();
+		}
+
+		// Pack Alarm (#125): runs every 60 ticks. If an event is
+		// active and not expired, collect eligible nearby allies of
+		// the same faction, sort by distance, cap at MaxResponders,
+		// and steer them to investigate the alarm position.
+		private static void PackAlarm()
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || !config.PackAlarmEnabled)
+				return;
+			if (config.Level == MoonlitNeighborsLevel.Calm)
+			{
+				ResetPackAlarm();
+				return;
+			}
+			if (PackAlarmEventId == 0)
+				return; // no active event
+			int now = (int)Main.GameUpdateCount;
+			if (now - PackAlarmEventTick > config.PackAlarmDuration)
+			{
+				ResetPackAlarm();
+				return;
+			}
+			int radius = config.PackAlarmRadius;
+			float radiusSq = radius * radius;
+			PackAlarmCandidates.Clear();
+			for (int i = 0; i < Main.maxNPCs && PackAlarmCandidates.Count < 64; i++)
+			{
+				NPC npc = Main.npc[i];
+				if (!Usable(npc))
+					continue;
+				if (PackAlarmResponded.Contains(npc.whoAmI))
+					continue; // already responded (includes caller)
+				// Same faction check.
+				Faction npcFaction = npc.GetGlobalNPC<RaidNPC>().IsRaid
+					? npc.GetGlobalNPC<RaidNPC>().Faction
+					: ModCallApi.FactionFor(npc);
+				if (npcFaction != PackAlarmEventFaction)
+					continue;
+				// Distance check.
+				if (Vector2.DistanceSquared(npc.Center, PackAlarmEventPos) > radiusSq)
+					continue;
+				// Must be steerable.
+				EnemyTraits traits = TraitClassifier.Classify(npc);
+				if (traits.Handling != Handling.Steerable &&
+					traits.Handling != Handling.MayFlee)
+					continue;
+				if (traits.IsSegment || traits.IsEventEnemy)
+					continue;
+				// Tier check.
+				Intelligence tier = TierFor(npc, traits);
+				Intelligence minTier = config.PackAlarmMinTier;
+				NPCDefinition def = new NPCDefinition(npc.type);
+				foreach (var rule in config.PackAlarmTypeRules)
+				{
+					if (rule.Matches(def) && rule.MinTier != Intelligence.Inherit)
+					{
+						minTier = rule.MinTier;
+						break;
+					}
+				}
+				if (tier < minTier)
+					continue;
+				// Exclude raid, leaders, scouts, fleeing, panicking, already steering.
+				if (npc.GetGlobalNPC<RaidNPC>().IsRaid)
+					continue;
+				var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
+				if (morale.IsLeader || morale.IsScout || morale.IsFleeing)
+					continue;
+				var behaviour = npc.GetGlobalNPC<BehaviourGlobalNPC>();
+				if (behaviour.Panic != PanicMode.None)
+					continue;
+				if (npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
+					continue;
+				// Truce check against the player who triggered the alarm
+				// (we don't track which player, so skip if any truce).
+				ThreatLedger ledger = ThreatLedger.Instance;
+				if (ledger != null)
+				{
+					bool hasTruce = false;
+					for (int p = 0; p < Main.maxPlayers; p++)
+					{
+						Player player = Main.player[p];
+						if (player != null && player.active &&
+							ledger.Of(PackAlarmEventFaction).IsAtTruce(
+								player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
+						{
+							hasTruce = true;
+							break;
+						}
+					}
+					if (hasTruce)
+						continue;
+				}
+				PackAlarmCandidates.Add(npc);
+			}
+			// Sort by distance, cap at MaxResponders.
+			PackAlarmCandidates.Sort((a, b) =>
+				Vector2.DistanceSquared(a.Center, PackAlarmEventPos)
+					.CompareTo(Vector2.DistanceSquared(b.Center, PackAlarmEventPos)));
+			int maxResponders = config.PackAlarmMaxResponders;
+			for (int i = 0; i < PackAlarmCandidates.Count && i < maxResponders; i++)
+			{
+				NPC npc = PackAlarmCandidates[i];
+				PackAlarmResponded.Add(npc.whoAmI);
+				// Steer toward alarm position at Normal priority.
+				// Duration: think interval + 5, range: 120f hold.
+				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+					PackAlarmEventPos, 0.22f, 65, 120f,
+					SteerPriority.Normal, SteerOwner.Behaviour);
+			}
 		}
 
 		private static void RefreshLeaders()
@@ -674,6 +895,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		private bool perceivedSick;
 		private float perceivedHpFrac = 1f;
 		private int perceivedTick; // last in-range refresh
+		private bool packAlarmRaised;
 
 		// Slot reuse must never inherit tier/panic/attacker (#37).
 		private void ResetState()
@@ -702,6 +924,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			perceivedSick = false;
 			perceivedHpFrac = 1f;
 			perceivedTick = 0;
+			packAlarmRaised = false;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -872,6 +1095,12 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastAttacker = attacker;
 			lastAttackerTick = (int)Main.GameUpdateCount;
 			lastAttackerKey = p.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
+			// Pack Alarm: first confirmed hit raises the alarm for nearby allies
+			if (!packAlarmRaised)
+			{
+				packAlarmRaised = true;
+				BehaviourSystem.TryRaisePackAlarm(npc, p.Center);
+			}
 			EnsureTier(npc);
 			if (released)
 				return; // policy release (#75): no damage reaction
@@ -1058,6 +1287,14 @@ namespace MoonlitNeighbors.Common.NPCs
 			// stale last-seen point is actionable, at Normal
 			// priority, same order Affinities issues.
 			PerceptionVerdict verdict = Perception.Evaluate(npc, target);
+			// Pack Alarm: first confirmed perception raises the alarm for nearby allies
+			if (!packAlarmRaised &&
+				(verdict.State == PerceptionState.Perceived ||
+				 verdict.State == PerceptionState.Disabled))
+			{
+				packAlarmRaised = true;
+				BehaviourSystem.TryRaisePackAlarm(npc, target.Center);
+			}
 			if (verdict.State == PerceptionState.Unperceived &&
 				Panic == PanicMode.None)
 				return;
