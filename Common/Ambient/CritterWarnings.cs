@@ -37,6 +37,14 @@ namespace MoonlitNeighbors.Common.Ambient
 		// does not permanently empty an area of its critters.
 		private Vector2 _home;
 		private bool _hasHome;
+		// Flock settle (#166): GameUpdateCount tick at which a bird
+		// resumes ordinary activity after a scare, or -1 when no
+		// settle delay is pending. Per-bird only: no flock scan,
+		// no broadcast, no chain reaction.
+		private int _settleUntilTick = -1;
+		// True while this bird is holding (post-threat, pre-settle):
+		// DriftHome stays off until the settle tick.
+		private bool _settling;
 
 		// Slot reuse must never inherit freeze state (#37).
 		private void ResetState()
@@ -45,6 +53,8 @@ namespace MoonlitNeighbors.Common.Ambient
 			_freezeCooldownUntilTick = 0;
 			_home = Vector2.Zero;
 			_hasHome = false;
+			_settleUntilTick = -1;
+			_settling = false;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -139,6 +149,8 @@ namespace MoonlitNeighbors.Common.Ambient
 			if (critterSetting == CritterSetting.Vanilla)
 			{
 				_freezeTicks = 0;
+				_settling = false;
+				_settleUntilTick = -1;
 				return;
 			}
 			bool warningsOnly = critterSetting == CritterSetting.WarningsOnly;
@@ -152,6 +164,9 @@ namespace MoonlitNeighbors.Common.Ambient
 				// (#49), critters just turn to face nearby
 				// trouble. No velocity, no fake warning.
 				_freezeTicks = 0;
+				// A settle hold never outlives Calm (#166).
+				_settling = false;
+				_settleUntilTick = -1;
 				if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 30 != 0)
 					return;
 				if (npc.SpawnedFromStatue || IsPenned(npc))
@@ -187,10 +202,39 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
 			{
+				// Flock settle (#166, default off): a bird family that
+				// just scattered holds its homeward drift until its
+				// own staggered tick, then resumes. Threat expiry is
+				// the existing TrySample miss above; there is no
+				// flock scan and no neighbour broadcast. A bird that
+				// never panicked never holds, and a distant flock
+				// samples its own calm and is untouched.
+				if (FlockSettleApplies(config, critterSetting, cls, npc.type) &&
+					_settling)
+				{
+					if (FlockSettle.IsSettling(
+						(uint)Main.GameUpdateCount, _settleUntilTick))
+						return;
+					_settling = false;
+					_settleUntilTick = -1;
+				}
+				else if (_settling)
+				{
+					// Disabled live (or policy released): the hold
+					// ends now and state is dropped, so re-enabling
+					// never resurrects a stale hold (#166).
+					_settling = false;
+					_settleUntilTick = -1;
+				}
 				if (!warningsOnly)
 					DriftHome(npc, cls);
 				return;
 			}
+			// A live threat cancels a pending settle this tick: the
+			// bird escapes immediately through the normal panic /
+			// freeze paths below, whatever the settle schedule said.
+			_settling = false;
+			_settleUntilTick = -1;
 			if (!TrySpendBudget())
 				return;
 
@@ -202,6 +246,11 @@ namespace MoonlitNeighbors.Common.Ambient
 				// nights must not freeze-loop critters all night.
 				if ((int)Main.GameUpdateCount < _freezeCooldownUntilTick)
 					return;
+				// A genuine alert freeze is a real reaction, not a
+				// settle: clear any hold so the pause plays out on
+				// the existing freeze path (#166).
+				_settling = false;
+				_settleUntilTick = -1;
 				npc.direction = awayFromThreat.X > 0f ? -1 : 1;
 				npc.spriteDirection = npc.direction;
 				_freezeTicks = 20 + Main.rand.Next(20);
@@ -210,6 +259,12 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.velocity.X *= 0.5f;
 				return;
 			}
+
+			// Panic tier (#166): a bird that panics arms its settle
+			// hold for when the threat expires. The hold starts only
+			// when the bird has actually biased away below, so the
+			// hazard-blocked freeze further down never arms one.
+			bool armedSettle = FlockSettleApplies(config, critterSetting, cls, npc.type);
 
 			// Panic tier: capped flee bias. Horizontal for ground types
 			// (vanilla hop AI owns Y), full 2D for flyers, down for
@@ -232,6 +287,12 @@ namespace MoonlitNeighbors.Common.Ambient
 			{
 				npc.velocity.X *= 0.6f;
 				return;
+			}
+			if (armedSettle)
+			{
+				_settleUntilTick = FlockSettle.SettleTickFor(
+					npc.whoAmI, (uint)Main.GameUpdateCount);
+				_settling = true;
 			}
 			npc.velocity.X = MathHelper.Lerp(npc.velocity.X, targetX, 0.35f);
 			if (targetX != 0f)
@@ -256,6 +317,26 @@ namespace MoonlitNeighbors.Common.Ambient
 					npc.velocity.Y = MathHelper.Lerp(npc.velocity.Y, 0.8f, 0.2f);
 					break;
 			}
+		}
+
+		// One bird family settles in a staggered ripple (#166):
+		// true birds only, while the master switch and the critter
+		// policy both allow it. WarningsOnly needs no special case:
+		// it already drops DriftHome, so a settle hold changes
+		// nothing there. Excluded, Vanilla, statue/penned and Calm
+		// birds never arm or hold.
+		private static bool FlockSettleApplies(
+			MoonlitNeighborsServerConfig config, CritterSetting setting,
+			CritterClass cls, int npcType)
+		{
+			if (config == null || !config.FlockSettleEnabled)
+				return false;
+			if (setting == CritterSetting.Vanilla)
+				return false;
+			// Bird family only (#166): Butterfly/Owl are Flyers in
+			// the allowlist but are not birds, so they never ripple.
+			return cls == CritterClass.Flyer &&
+				FlockSettle.IsBirdFamily(npcType);
 		}
 
 		// After a scatter, drift back toward where this critter

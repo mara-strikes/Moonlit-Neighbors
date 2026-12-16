@@ -97,6 +97,10 @@ Mods: {
 					Label: Critter warnings
 					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read. On Calm they only turn to face trouble, no panic. On by default.
 				}
+				FlockSettleEnabled: {
+					Label: Flock settle ripple
+					Tooltip: After a scare, birds resume one by one in a staggered ripple instead of all at once when the danger passes. A fresh threat makes them scatter again right away. Optional experimental, OFF by default; off leaves scatter and drift-home exactly as before. Only matters while critter warnings are on.
+				}
 				ForecastEnabled: {
 					Label: Dusk forecast
 					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing. On by default.

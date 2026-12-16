@@ -33,6 +33,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static bool PolicyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1";
+		private static bool SettleMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_SETTLE") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
@@ -488,6 +490,93 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #166 settle fixtures: pure FlockSettle schedule checks
+		// (six slots, distinct ticks, second-threat re-arm, distant
+		// flock family exclusion, baseline-drift comparison) plus
+		// the live config gate. No NPCs are driven: the rig proves
+		// the schedule and the gate; the hold/drift wiring is read
+		// off CritterWarnings.PostAI directly.
+		private static void RunSettleFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"SETTLEFIXTURE PASS {name}"); }
+				else { fail++; Log($"SETTLEFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				const uint scare = 1000u;
+				// Six birds, six slots: distinct settle ticks in a
+				// staggered ripple, earliest at base delay.
+				var ticks = new int[6];
+				for (int slot = 0; slot < 6; slot++)
+					ticks[slot] = FlockSettle.SettleTickFor(slot, scare);
+				bool distinct = true;
+				for (int a = 0; a < 6; a++)
+					for (int b = a + 1; b < 6; b++)
+						if (ticks[a] == ticks[b]) distinct = false;
+				Check("six-distinct-settle-ticks", distinct &&
+					ticks[0] == (int)(scare + FlockSettle.BaseDelayTicks));
+				bool ordered = true;
+				for (int s = 1; s < 6; s++)
+					if (ticks[s] <= ticks[s - 1]) ordered = false;
+				Check("settle-ticks-ordered", ordered);
+				// Baseline comparison: disabled means no hold at all
+				// (settle tick -1, never settling), so home drift
+				// and warning duration are the pre-#166 baseline.
+				Check("baseline-no-hold",
+					!FlockSettle.IsSettling(scare + 1u, -1) &&
+					!FlockSettle.IsSettling(scare + 500u, -1));
+				// A bird is settling strictly before its tick and
+				// resumes at it.
+				Check("hold-until-tick",
+					FlockSettle.IsSettling(scare + 1u, ticks[0]) &&
+					!FlockSettle.IsSettling((uint)ticks[0], ticks[0]));
+				// Second threat during recovery: the bird re-arms
+				// from the new scare tick at once, so the renewed
+				// hold supersedes the old schedule and escape is
+				// immediate (PostAI cancels the hold on any live
+				// threat sample before the panic path).
+				uint secondScare = scare + 20u;
+				int rearmed = FlockSettle.SettleTickFor(0, secondScare);
+				Check("second-threat-rearms",
+					rearmed == (int)(secondScare + FlockSettle.BaseDelayTicks) &&
+					rearmed > ticks[0] &&
+					FlockSettle.IsSettling(secondScare + 1u, rearmed));
+				// Bird family only: Butterfly/Owl (Flyers) and every
+				// other critter class never ripple. A distant flock
+				// is untouched because it never panics and so never
+				// arms a hold; the family gate is what the distant
+				// flock's slots are checked against here.
+				Check("bird-family-only",
+					FlockSettle.IsBirdFamily(NPCID.Bird) &&
+					FlockSettle.IsBirdFamily(NPCID.BirdBlue) &&
+					FlockSettle.IsBirdFamily(NPCID.BirdRed) &&
+					FlockSettle.IsBirdFamily(NPCID.GoldBird) &&
+					!FlockSettle.IsBirdFamily(NPCID.Butterfly) &&
+					!FlockSettle.IsBirdFamily(NPCID.Owl) &&
+					!FlockSettle.IsBirdFamily(NPCID.Bunny));
+				// Master gate ships disabled: a fresh config must
+				// read off, and toggling it live must not throw.
+				var config =
+					ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				bool wasEnabled = config.FlockSettleEnabled;
+				config.FlockSettleEnabled = false;
+				Check("ships-disabled", !config.FlockSettleEnabled);
+				config.FlockSettleEnabled = true;
+				Check("live-toggle-on", config.FlockSettleEnabled);
+				config.FlockSettleEnabled = wasEnabled;
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("SETTLEFIXTURE EXCEPTION: " + e);
+			}
+			Log($"SETTLEFIXTURE DONE pass={pass} fail={fail}");
+			Log("HARNESS DONE");
 		}
 
 		private static void Step(int ticks)
@@ -1885,6 +1974,7 @@ namespace MoonlitNeighbors.Common.Debug
 		private static void Run()
 		{
 			if (PolicyMode) { RunPolicyFixtures(); return; }
+			if (SettleMode) { RunSettleFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

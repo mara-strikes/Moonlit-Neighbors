@@ -86,6 +86,17 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CritterWarningsEnabled;
 
+		// Default OFF (#166): optional experiment. When on, a
+		// panicked bird holds its homeward drift and resumes in a
+		// staggered ripple (one bird at a time, slot-bucketed)
+		// after the local threat expires. Off preserves the
+		// existing scatter + DriftHome flow exactly. Per-type
+		// critter policy still wins: Vanilla releases the bird,
+		// Calm never holds, and a fresh threat cancels a hold
+		// immediately. Only matters while CritterWarningsEnabled.
+		[DefaultValue(false)]
+		public bool FlockSettleEnabled;
+
 		// Default on.
 		[DefaultValue(true)]
 		public bool ForecastEnabled;
