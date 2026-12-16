@@ -42,6 +42,9 @@ namespace MoonlitNeighbors.Common.UI
 		private static CatalogEntry[] entries = new CatalogEntry[0];
 		private static int builtForCount = -1;
 		private static string builtForLanguage;
+		private static readonly Dictionary<int, int> TypeIndex =
+			new Dictionary<int, int>();
+		private static int unknownRecentIndex = -1;
 
 		public static bool IsBuilt => builtForCount >= 0;
 		public static int Count => entries.Length;
@@ -58,9 +61,45 @@ namespace MoonlitNeighbors.Common.UI
 			Build(NPCLoader.NPCCount, language);
 		}
 
+		private static void SyncUnknownRecentEntry()
+		{
+			bool hasUnknown = false;
+			for (int i = 0; i < RecentCreatures.Count; i++)
+			{
+				if (!RecentCreatures.At(i).Known)
+				{
+					hasUnknown = true;
+					break;
+				}
+			}
+			if (hasUnknown && unknownRecentIndex < 0)
+			{
+				var expanded = new CatalogEntry[entries.Length + 1];
+				Array.Copy(entries, expanded, entries.Length);
+				unknownRecentIndex = entries.Length;
+				expanded[unknownRecentIndex] = new CatalogEntry
+				{
+					Type = -1,
+					DisplayName = "Unknown creature",
+					InternalName = "unknown",
+					ModName = "",
+					SearchText = "unknown creature",
+					Category = CreatureCategory.None
+				};
+				entries = expanded;
+			}
+			else if (!hasUnknown && unknownRecentIndex >= 0)
+			{
+				unknownRecentIndex = -1;
+				Build(builtForCount, builtForLanguage);
+			}
+		}
+
 		private static void Build(int capacity, string language)
 		{
 			var list = new List<CatalogEntry>();
+			TypeIndex.Clear();
+			unknownRecentIndex = -1;
 			var probe = new NPC();
 			for (int type = PolicyLayerRules.MinType; type < capacity; type++)
 			{
@@ -79,7 +118,7 @@ namespace MoonlitNeighbors.Common.UI
 				string display = Lang.GetNPCNameValue(type);
 				if (string.IsNullOrEmpty(display))
 					display = name;
-				list.Add(new CatalogEntry
+				CatalogEntry entry = new CatalogEntry
 				{
 					Type = type,
 					DisplayName = display,
@@ -87,7 +126,10 @@ namespace MoonlitNeighbors.Common.UI
 					ModName = mod,
 					SearchText = Normalize(display + " " + name + " " + mod),
 					Category = category
-				});
+				};
+				int entryIndex = list.Count;
+				list.Add(entry);
+				TypeIndex[type] = entryIndex;
 			}
 			entries = list.ToArray();
 			builtForCount = capacity;
@@ -108,6 +150,44 @@ namespace MoonlitNeighbors.Common.UI
 			results.Clear();
 			string q = Normalize(query);
 			bool hasQuery = q.Length > 0;
+			if (recentOnly)
+			{
+				SyncUnknownRecentEntry();
+				bool unknownAdded = false;
+				for (int i = 0; i < RecentCreatures.Count; i++)
+				{
+					RecentCreatures.RecentEntry recent = RecentCreatures.At(i);
+					if (!recent.Known)
+					{
+						if (!unknownAdded && unknownRecentIndex >= 0)
+						{
+							CatalogEntry unknown = entries[unknownRecentIndex];
+							if ((category == CreatureCategory.None ||
+								category == CreatureCategory.Hostile) &&
+								!changedOnly &&
+								(!hasQuery || unknown.SearchText.Contains(q)))
+							{
+								results.Add(unknownRecentIndex);
+								unknownAdded = true;
+							}
+						}
+						continue;
+					}
+					if (TypeIndex.TryGetValue(recent.Type, out int entryIndex))
+					{
+						CatalogEntry e = entries[entryIndex];
+						if (category != CreatureCategory.None &&
+							(e.Category & category) == 0)
+							continue;
+						if (changedOnly && !HasExplicitRule(e.Type, e.Category))
+							continue;
+						if (hasQuery && !e.SearchText.Contains(q))
+							continue;
+						results.Add(entryIndex);
+					}
+				}
+				return;
+			}
 			for (int i = 0; i < entries.Length; i++)
 			{
 				CatalogEntry e = entries[i];
@@ -194,9 +274,11 @@ namespace MoonlitNeighbors.Common.UI
 		private static int head;
 		private static int count;
 		private static readonly HashSet<int> TypeSet = new HashSet<int>();
+		private static int revision;
 
 		public static int Count => count;
 		public static HashSet<int> Types => TypeSet;
+		public static int Revision => revision;
 
 		public static void Record(int type, bool known, int tick)
 		{
@@ -208,6 +290,7 @@ namespace MoonlitNeighbors.Common.UI
 				if (Ring[last].Type == type && Ring[last].Known == known)
 				{
 					Ring[last].Tick = tick;
+					revision++;
 					return;
 				}
 			}
@@ -215,8 +298,19 @@ namespace MoonlitNeighbors.Common.UI
 			head = (head + 1) % Capacity;
 			if (count < Capacity)
 				count++;
-			if (known)
-				TypeSet.Add(type);
+			revision++;
+			RebuildTypeSet();
+		}
+
+		private static void RebuildTypeSet()
+		{
+			TypeSet.Clear();
+			for (int i = 0; i < count; i++)
+			{
+				RecentEntry entry = At(i);
+				if (entry.Known)
+					TypeSet.Add(entry.Type);
+			}
 		}
 
 		// Newest first.
@@ -231,6 +325,7 @@ namespace MoonlitNeighbors.Common.UI
 			head = 0;
 			count = 0;
 			TypeSet.Clear();
+			revision++;
 		}
 	}
 }

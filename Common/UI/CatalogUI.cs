@@ -54,6 +54,7 @@ namespace MoonlitNeighbors.Common.UI
 			state?.ResetWorldBoundary();
 			CatalogClipboard.Clear();
 			CreatureCatalog.Invalidate();
+			RecentCreatures.Clear();
 		}
 
 		public override void ClearWorld()
@@ -208,6 +209,7 @@ namespace MoonlitNeighbors.Common.UI
 		private string pendingPreview = "";
 		private int lastRevision = -1;
 		private string lastQuery;
+		private int lastRecentRevision = -1;
 		private readonly List<int> results = new List<int>();
 		private KeyboardState previousKeys;
 		private int lastRowScroll = -1;
@@ -245,6 +247,7 @@ namespace MoonlitNeighbors.Common.UI
 			pendingSetting = 0;
 			lastRevision = -1;
 			lastQuery = null;
+			lastRecentRevision = -1;
 			results.Clear();
 			previousKeys = new KeyboardState();
 			searchBox?.SetText("Search: ");
@@ -398,7 +401,8 @@ namespace MoonlitNeighbors.Common.UI
 			if (!CreatureCatalog.IsBuilt)
 				return;
 			bool dirty = force || lastRevision != AiPolicy.Revision ||
-				lastQuery != query;
+				lastQuery != query ||
+				lastRecentRevision != RecentCreatures.Revision;
 			if (dirty)
 			{
 				CreatureCatalog.Filter(query, filterCategory,
@@ -406,6 +410,7 @@ namespace MoonlitNeighbors.Common.UI
 					filterRecent ? RecentCreatures.Types : null, results);
 				lastRevision = AiPolicy.Revision;
 				lastQuery = query;
+				lastRecentRevision = RecentCreatures.Revision;
 			}
 			if (scroll > Math.Max(0, results.Count - 1))
 				scroll = Math.Max(0, results.Count - 1);
