@@ -203,6 +203,25 @@ namespace MoonlitNeighbors.Common.Systems
 			return Apply(request, sender);
 		}
 
+		// Snapshot of one sender's undo entry without consuming
+		// it, so the packet layer can broadcast the reverted
+		// values to clients after a successful undo.
+		public struct UndoEntrySnapshot
+		{
+			public AiChangeRequest[] Changes;
+			public int[] PreviousSettings;
+		}
+
+		public static bool TryPeekUndo(int sender, out UndoEntrySnapshot snapshot)
+		{
+			snapshot = default;
+			if (!UndoBySender.TryGetValue(sender, out UndoEntry entry))
+				return false;
+			snapshot.Changes = (AiChangeRequest[])entry.Changes.Clone();
+			snapshot.PreviousSettings = (int[])entry.PreviousSettings.Clone();
+			return true;
+		}
+
 		public static void ClearUndo(int sender) => UndoBySender.Remove(sender);
 
 		public static void ClearAllUndo() => UndoBySender.Clear();
@@ -376,18 +395,34 @@ namespace MoonlitNeighbors.Common.Systems
 						Setting = reader.ReadByte(),
 						ExpectedRevision = reader.ReadInt32()
 					};
+					int requestedSetting = request.Setting;
 					MutationResult result = op == OpReset
 						? AiMutation.Reset(request, whoAmI)
 						: AiMutation.Apply(request, whoAmI);
 					SendAck(whoAmI, result);
 					if (result == MutationResult.Applied)
+					{
+						// Reset lands as Inherit (0), not as the
+						// setting byte the client sent: clients
+						// rebuild their layer from this delta.
+						request.Setting = op == OpReset ? 0 : requestedSetting;
 						BroadcastDelta(request);
+					}
 					break;
 				case OpUndo:
 					if (Main.netMode == NetmodeID.MultiplayerClient)
 						return;
+					UndoEntrySnapshot snapshot;
+					bool hadUndo = AiMutation.TryPeekUndo(whoAmI, out snapshot);
 					MutationResult undoResult = AiMutation.Undo(whoAmI);
 					SendAck(whoAmI, undoResult);
+					if (undoResult == MutationResult.Applied && hadUndo)
+						for (int i = 0; i < snapshot.Changes.Length; i++)
+						{
+							AiChangeRequest reverted = snapshot.Changes[i];
+							reverted.Setting = snapshot.PreviousSettings[i];
+							BroadcastDelta(reverted);
+						}
 					break;
 				case OpSnapshotRequest:
 					if (Main.netMode == NetmodeID.MultiplayerClient)

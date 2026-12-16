@@ -137,24 +137,38 @@ namespace MoonlitNeighbors.Common.Ambient
 			(CritterSetting)At(layer == 0 ? serverCritterTypes
 				: layer == 1 ? worldCritterTypes : sessionCritterTypes, type);
 
+		// Layer before kind, exactly like the hostile resolver:
+		// a session All rule beats a world per-type rule, and a
+		// world All rule beats a server per-type rule. Collapsing
+		// per-type rules across layers first would invert both.
 		public static TownSetting EffectiveTownFor(int type)
 		{
-			TownSetting per = TownTypeRule(2, type);
-			if (per == TownSetting.Inherit)
-				per = TownTypeRule(1, type);
-			if (per == TownSetting.Inherit)
-				per = TownTypeRule(0, type);
-			return EffectiveTown(per);
+			for (int layer = 2; layer >= 0; layer--)
+			{
+				TownSetting perType = TownTypeRule(layer, type);
+				if (perType != TownSetting.Inherit)
+					return perType;
+				TownSetting all = layer == 2 ? SessionTownAll
+					: layer == 1 ? WorldTownAll : ServerTownAll;
+				if (all != TownSetting.Inherit)
+					return all;
+			}
+			return TownSetting.FullReactions; // designed default
 		}
 
 		public static CritterSetting EffectiveCritterFor(int type)
 		{
-			CritterSetting per = CritterTypeRule(2, type);
-			if (per == CritterSetting.Inherit)
-				per = CritterTypeRule(1, type);
-			if (per == CritterSetting.Inherit)
-				per = CritterTypeRule(0, type);
-			return EffectiveCritter(per);
+			for (int layer = 2; layer >= 0; layer--)
+			{
+				CritterSetting perType = CritterTypeRule(layer, type);
+				if (perType != CritterSetting.Inherit)
+					return perType;
+				CritterSetting all = layer == 2 ? SessionCritterAll
+					: layer == 1 ? WorldCritterAll : ServerCritterAll;
+				if (all != CritterSetting.Inherit)
+					return all;
+			}
+			return CritterSetting.FullReactions; // designed default
 		}
 
 		public static void ClearWorld()
