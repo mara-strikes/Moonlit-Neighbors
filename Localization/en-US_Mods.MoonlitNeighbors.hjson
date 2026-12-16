@@ -86,44 +86,11 @@ Mods: {
 				DisplayName: World Settings
 				Headers: {
 					Director: Director
-					Balance: Balance
 					PresetKnobs: Fine tuning
 					TownReactions: Town reactions
 					OptionalExperimental: Optional experimental combat and world rules
 					Preset: Preset
 					AiDefaults: Creature AI defaults
-				}
-				OutgoingPvEDamage: {
-					Label: Outgoing PvE damage
-					Tooltip: Damage dealt by players to ordinary hostile enemies. 100 is normal, 50 is half damage, 150 is 150%. Neutral (100) bypasses the modifier entirely.
-				}
-				IncomingPvEDamage: {
-					Label: Incoming PvE damage
-					Tooltip: Damage taken by players from ordinary hostile enemies. 100 is normal, 50 is half damage, 150 is 150%. Neutral (100) bypasses the modifier entirely.
-				}
-				AllowPersonalOutgoingPvEDamage: {
-					Label: Allow personal outgoing PvE damage
-					Tooltip: When on, players can replace the world outgoing PvE damage setting with their own percentage within the host limits below. Off by default.
-				}
-				PersonalOutgoingPvEDamageMin: {
-					Label: Personal outgoing PvE damage minimum
-					Tooltip: Lowest outgoing PvE damage percentage a player may set when personal tuning is allowed.
-				}
-				PersonalOutgoingPvEDamageMax: {
-					Label: Personal outgoing PvE damage maximum
-					Tooltip: Highest outgoing PvE damage percentage a player may set when personal tuning is allowed.
-				}
-				AllowPersonalIncomingPvEDamage: {
-					Label: Allow personal incoming PvE damage
-					Tooltip: When on, players can replace the world incoming PvE damage setting with their own percentage within the host limits below. Off by default.
-				}
-				PersonalIncomingPvEDamageMin: {
-					Label: Personal incoming PvE damage minimum
-					Tooltip: Lowest incoming PvE damage percentage a player may set when personal tuning is allowed.
-				}
-				PersonalIncomingPvEDamageMax: {
-					Label: Personal incoming PvE damage maximum
-					Tooltip: Highest incoming PvE damage percentage a player may set when personal tuning is allowed.
 				}
 				Level: {
 					Label: Pressure level
@@ -189,14 +156,6 @@ Mods: {
 					Label: Affinity strength
 					Tooltip: How strongly tastes and darkness bend enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Never overrides raids, fleeing, or tactics. Optional experimental; only matters while affinities or mutual darkness are on.
 				}
-				LightDetectionStrength: {
-					Label: Light detection strength
-					Tooltip: Separately (#127), how much light taste bends sight: light-lovers spot you further in the light, light-haters further in the dark. 1 is normal, 0 removes that bend only, base darkness sight still applies. 2 is theatrical. Optional experimental; only matters while mutual darkness is on. Does not change how enemies steer around light.
-				}
-				LightAvoidanceStrength: {
-					Label: Light avoidance strength
-					Tooltip: Separately (#127), how strongly enemies steer by light: light-haters flee bright places, light-lovers drift to glow. 1 is normal, 0 removes light steering only, other tastes and all sight still apply. 2 is theatrical. Optional experimental; only matters while affinities are on. Does not change how far enemies can see.
-				}
 				ScentEnabled: {
 					Label: Scent trails
 					Tooltip: The world remembers where things happened, in smell. Death, danger, food, and town leave trails that decay over minutes. The evils read them strongest and come to killing fields, wild things mostly follow food and flee danger, dumb enemies follow attractive scent and ignore warnings, smart ones read danger and give it room. Works in the dark, never overrides raids, fleeing, or tactics. Off means no scent at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
@@ -229,9 +188,21 @@ Mods: {
 					Label: Critter reactions (all)
 					Tooltip: Default reactions for every critter type without its own rule. Inherit and Full reactions are the designed behaviour. Warnings only keeps genuine warnings and drops the extra drift home and dawn clustering. Vanilla leaves critters exactly as the base game.
 				}
+				TargetingAll: {
+					Label: Targeting preference (all)
+					Tooltip: Default targeting preference for every creature type without its own rule. Inherit falls back to Nearest (existing behaviour). Nearest picks the closest target. LowestHealth targets the lowest health fraction. LightCarrier targets the brightest target. NPCFocus only scores targets already legal to this creature (for NPC-vs-NPC).
+				}
 				TypeRules: {
 					Label: Per-creature rules
 					Tooltip: Sparse rules for individual creature types. A rule set to Inherit changes nothing. A creature already in a fight picks up a changed rule at its next think, with no restart. A rule for a creature from a mod that is not loaded stays saved and inactive until that mod returns.
+				}
+				AffinityTypeRules: {
+					Label: Per-creature affinity overrides
+					Tooltip: Sparse affinity overrides for individual creature types. A rule only replaces the axes it flags, the rest of the creature's profile still comes from the global table. A row with no flags does nothing.
+				}
+				TargetingTypeRules: {
+					Label: Per-creature targeting rules
+					Tooltip: Sparse targeting preference rules for individual creature types. Inherit falls back to TargetingAll or Nearest. A rule set to Inherit changes nothing.
 				}
 			}
 			MoonlitNeighborsClientConfig: {

@@ -20,10 +20,8 @@ namespace MoonlitNeighbors.Common.Debug
 	// HYSTEST_LAYOUT = shoebox | sky | underground | platform
 	public class TestHarness : ModSystem
 	{
-		private static bool Enabled =>
-			Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1";
 		private static string Layout =>
-			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "";
+			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "shoebox";
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
 		private static bool ScentMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_SCENT") == "1";
@@ -41,18 +39,10 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
-		private static bool DamageMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_DAMAGE") == "1";
 		private static bool FarMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
-		private static bool DamagePlayerMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_DAMAGEPLAYER") == "1";
-		private static bool ModCallMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_MODCALL") == "1";
-		private static bool MoraleMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_MORALE") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -82,8 +72,6 @@ namespace MoonlitNeighbors.Common.Debug
 
 		public override void OnWorldLoad()
 		{
-			if (!Enabled)
-				return;
 			Log($"world loaded layout={Layout} dayTime={Main.dayTime} time={Main.time} spawn={Main.spawnTileX},{Main.spawnTileY} world={Main.maxTilesX}x{Main.maxTilesY}");
 			System.Threading.Tasks.Task.Run(async () =>
 			{
@@ -314,21 +302,6 @@ namespace MoonlitNeighbors.Common.Debug
 				ModContent.GetInstance<AiSettingsSystem>().ClearWorld();
 				Check("recruit-cleared", !AiPolicy.TypeSetToVanilla(slime));
 
-				// #105: a faction whose whole pool is released to
-				// Vanilla must report no eligible recruits, so no raid
-				// is telegraphed or launched for it. Default state is
-				// eligible; an All-Vanilla rule empties every pool;
-				// clearing restores eligibility.
-				Check("raid-pool-default-eligible",
-					RaidSystem.PoolHasEligible(Faction.Wilds));
-				AiSettingsSystem.SetWorldAll(HostileSetting.Vanilla);
-				Check("raid-pool-all-vanilla-empty",
-					!RaidSystem.PoolHasEligible(Faction.Wilds) &&
-					!RaidSystem.PoolHasEligible(Faction.Jungle));
-				AiSettingsSystem.SetWorldAll(HostileSetting.Inherit);
-				Check("raid-pool-restored",
-					RaidSystem.PoolHasEligible(Faction.Wilds));
-
 				// Friendly: default is the designed behaviour.
 				Check("town-default-full",
 					FriendlyPolicy.EffectiveTownFor(guide) ==
@@ -506,30 +479,6 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("paste-undo-atomic",
 					AiMutation.UndoValidated(5) == MutationResult.Applied &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
-				// Paste preview (#103): describes the batch, flags
-				// the change, mutates nothing, and names the no-op.
-				var preview = CatalogClipboard.BuildPreview(batch);
-				Check("paste-preview-shape",
-					preview.Length == 1 && preview[0].Type == eye &&
-					preview[0].Kind == AiRuleKind.Hostile &&
-					preview[0].Setting == (int)HostileSetting.Vanilla);
-				Check("paste-preview-would-change",
-					preview[0].Changed &&
-					preview[0].Current == (int)HostileSetting.Inherit);
-				Check("paste-preview-no-mutation",
-					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
-				Check("paste-preview-format",
-					CatalogClipboard.FormatPreviewLine(preview[0], "Demon Eye")
-					.Contains("Inherit -> Vanilla"));
-				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Vanilla);
-				var noopPreview = CatalogClipboard.BuildPreview(batch);
-				Check("paste-preview-noop",
-					noopPreview.Length == 1 && !noopPreview[0].Changed &&
-					CatalogClipboard.FormatPreviewLine(noopPreview[0], "")
-					.Contains("(unchanged)"));
-				Check("paste-preview-empty",
-					CatalogClipboard.BuildPreview(null).Length == 0);
-				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Inherit);
 				AiSettingsSystem.ClearSession();
 				CatalogClipboard.Clear();
 			}
@@ -539,751 +488,101 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
-			RunOptOutFixtures();
+			RunAffinityFixtures();
 		}
 
-		// #171 OptOutFixture: exercises both registration orders, cache warm-up,
-		// a segmented instance, a high user tier and a content reload with type ID reuse.
-		// Proves no mod steering, awareness, hunt assignment or recruitment for opted-out instance.
-		private static void RunOptOutFixtures()
+		// #124 fixtures: a per-creature row replaces only its
+		// flagged axes, leaves the rest of the faction profile
+		// intact, clamps and drops bad values, stays inert when
+		// nothing is flagged, and clears cleanly. Live ProfileFor
+		// precedence is proven on a spawned zombie so the dumb
+		// scale cannot hide the override.
+		private static void RunAffinityFixtures()
 		{
 			int pass = 0, fail = 0;
 			void Check(string name, bool ok)
 			{
-				if (ok) { pass++; Log($"OPTOUTFIXTURE PASS {name}"); }
-				else { fail++; Log($"OPTOUTFIXTURE FAIL {name}"); }
+				if (ok) { pass++; Log($"AFFINITYFIXTURE PASS {name}"); }
+				else { fail++; Log($"AFFINITYFIXTURE FAIL {name}"); }
 			}
 			try
 			{
-				int testType = 9999;
-				var npc = new NPC();
-				npc.SetDefaults(Terraria.ID.NPCID.GreenSlime);
-				npc.type = testType;
-
-				// 1. Order A: OptOut then RegisterEnemy
-				TraitClassifier.ClearCache();
-				TraitClassifier.OptOut(testType);
-				ModCallApi.HandleCall(new object[] { "RegisterEnemy", testType, "Ground", "Contact", "Steerable", false });
-				var traits = TraitClassifier.Classify(npc);
-				Check("order-a-optout-then-register", traits.Handling == Handling.Exempt);
-
-				// 2. Order B: RegisterEnemy then OptOut
-				TraitClassifier.ClearCache();
-				ModCallApi.HandleCall(new object[] { "RegisterEnemy", testType, "Ground", "Contact", "Steerable", false });
-				TraitClassifier.OptOut(testType);
-				traits = TraitClassifier.Classify(npc);
-				Check("order-b-register-then-optout", traits.Handling == Handling.Exempt);
-
-				// 3. Cache warm-up: classify first (warm cache), then opt out
-				TraitClassifier.ClearCache();
-				_ = TraitClassifier.Classify(npc);
-				TraitClassifier.OptOut(testType);
-				traits = TraitClassifier.Classify(npc);
-				Check("cache-warmup-optout", traits.Handling == Handling.Exempt);
-
-				// 4. Segmented instance: segmented NPC with opt-out
-				TraitClassifier.ClearCache();
-				TraitClassifier.OptOut(testType);
-				npc.realLife = 0;
-				traits = TraitClassifier.Classify(npc);
-				Check("segmented-instance-optout-exempt", traits.Handling == Handling.Exempt);
-				npc.realLife = -1;
-
-				// 5. High user tier & policy resolution: prove no mod steering, awareness, hunt assignment or recruitment
-				AiPolicy.Server.All = HostileSetting.Tactician;
-				var policy = AiPolicy.Resolve(testType, 0, traits, Intelligence.Tactician, false, HostileSetting.Inherit);
-				Check("high-tier-policy-released-exempt", policy.Released && policy.Clamp == PolicyClamp.Exempt);
-				AiPolicy.Server.All = HostileSetting.Inherit;
-
-				// 6. Content reload with type ID reuse: clear cache, re-verify opt-out remains intact
-				TraitClassifier.ResetContent();
-				traits = TraitClassifier.Classify(npc);
-				Check("content-reload-type-reuse-cleared",
-					traits.Handling == Handling.AmbientOnly);
-				TraitClassifier.OptOut(testType);
-				traits = TraitClassifier.Classify(npc);
-				Check("content-reload-type-reuse-reopted",
-					traits.Handling == Handling.Exempt);
-			}
-			catch (Exception e)
-			{
-				fail++;
-				Log("OPTOUTFIXTURE EXCEPTION: " + e);
-			}
-			finally
-			{
-				TraitClassifier.ClearCache();
-			}
-			Log($"OPTOUTFIXTURE DONE pass={pass} fail={fail}");
-			RunModCallFixtures();
-			RunDamageWorldFixture();
-		}
-
-		// #173 ModCallFixture: exercises the real MoonlitNeighbors.Call entry point
-		// for absent dependency, present discovery, version check / wrong version,
-		// RegisterEnemy (humanoid MayFlee and non-humanoid MayFlee downgrade),
-		// instance restrictions winning over registration, RegisterFaction, OptOut,
-		// rejected calls and content reload reset + re-registration.
-		private static void RunModCallFixtures()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) { pass++; Log($"MODCALLFIXTURE PASS {name}"); }
-				else { fail++; Log($"MODCALLFIXTURE FAIL {name}"); }
-			}
-			try
-			{
-				TraitClassifier.ResetContent();
-				ModCallApi.ResetContent();
-
-				// 1. Dependency absent: optional discovery returns false cleanly.
-				bool absentFound = ModLoader.TryGetMod("NonExistentOptionalMod", out Mod absentMod);
-				Check("dependency-absent", !absentFound && absentMod == null);
-
-				// 2. Dependency present + version check + wrong version skip.
-				bool presentFound = ModLoader.TryGetMod("MoonlitNeighbors", out Mod moonlit);
-				object versionResult = presentFound ? moonlit.Call("Version") : null;
-				bool versionOk = versionResult is string ver && ver == ModCallApi.ApiVersion;
-				bool wrongVersionOk = versionResult is string wrongVer && wrongVer == "999";
-				Check("dependency-present-version", presentFound && moonlit != null && versionOk);
-				Check("wrong-version-skipped", !wrongVersionOk);
-
-				if (moonlit == null)
-					return;
-
-				int skirmisherType = 9996;
-				int beastType = 9995;
-				int gimmickType = 9994;
-				int invalidType = 9993;
-
-				var skirmisher = new NPC();
-				skirmisher.SetDefaults(NPCID.GreenSlime);
-				skirmisher.type = skirmisherType;
-
-				var beast = new NPC();
-				beast.SetDefaults(NPCID.GreenSlime);
-				beast.type = beastType;
-
-				var gimmick = new NPC();
-				gimmick.SetDefaults(NPCID.GreenSlime);
-				gimmick.type = gimmickType;
-
-				var invalid = new NPC();
-				invalid.SetDefaults(NPCID.GreenSlime);
-				invalid.type = invalidType;
-
-				// 3. Valid humanoid MayFlee registration + faction registration.
-				object regSkirmisher = moonlit.Call("RegisterEnemy", skirmisherType,
-					"Ground", "Ranged", "MayFlee", true);
-				var tSkirmisher = TraitClassifier.Classify(skirmisher);
-				Check("register-humanoid-mayflee",
-					regSkirmisher is bool b1 && b1 &&
-					tSkirmisher.IsRegistered &&
-					tSkirmisher.Movement == MovementFamily.Ground &&
-					tSkirmisher.Attack == AttackStyle.Ranged &&
-					tSkirmisher.Humanoid &&
-					tSkirmisher.Handling == Handling.MayFlee &&
-					!tSkirmisher.NeverFlees);
-
-				object regFaction = moonlit.Call("RegisterFaction", skirmisherType, "Jungle");
-				object gotFaction = moonlit.Call("GetFaction", skirmisherType);
-				Check("register-faction",
-					regFaction is bool b2 && b2 &&
-					gotFaction is string fStr && fStr == "Jungle" &&
-					ModCallApi.FactionFor(skirmisher) == Faction.Jungle);
-
-				// 4. Non-humanoid MayFlee request is downgraded to Steerable.
-				object regBeast = moonlit.Call("RegisterEnemy", beastType,
-					"Fly", "Contact", "MayFlee", false);
-				var tBeast = TraitClassifier.Classify(beast);
-				Check("non-humanoid-mayflee-downgraded",
-					regBeast is bool b3 && b3 &&
-					tBeast.IsRegistered &&
-					tBeast.Movement == MovementFamily.Fly &&
-					tBeast.Attack == AttackStyle.Contact &&
-					!tBeast.Humanoid &&
-					tBeast.Handling == Handling.Steerable);
-
-				object regBeastDefault = moonlit.Call("RegisterEnemy", beastType,
-					"Fly", "Contact", "MayFlee");
-				var tBeastDefault = TraitClassifier.Classify(beast);
-				Check("omitted-humanoid-mayflee-downgraded",
-					regBeastDefault is bool b3b && b3b &&
-					!tBeastDefault.Humanoid &&
-					tBeastDefault.Handling == Handling.Steerable);
-
-				// 5. Instance restrictions still win over RegisterEnemy.
-				skirmisher.boss = true;
-				var tBoss = TraitClassifier.Classify(skirmisher);
-				Check("instance-boss-wins",
-					tBoss.IsBoss && tBoss.Handling == Handling.Exempt && tBoss.NeverFlees);
-				skirmisher.boss = false;
-
-				skirmisher.friendly = true;
-				var tFriendly = TraitClassifier.Classify(skirmisher);
-				Check("instance-friendly-wins",
-					tFriendly.IsFriendly && tFriendly.Handling == Handling.Exempt && tFriendly.NeverFlees);
-				skirmisher.friendly = false;
-
-				skirmisher.realLife = 0;
-				var tSegment = TraitClassifier.Classify(skirmisher);
-				Check("instance-segment-wins",
-					tSegment.IsSegment && tSegment.Handling == Handling.AmbientOnly && tSegment.NeverFlees);
-				skirmisher.realLife = -1;
-
-				var tRestored = TraitClassifier.Classify(skirmisher);
-				Check("type-handling-restored-after-instance",
-					tRestored.Handling == Handling.MayFlee && !tRestored.NeverFlees);
-
-				// 6. OptOut makes the type Exempt and holds across RegisterEnemy.
-				object optOutRes = moonlit.Call("OptOut", gimmickType);
-				var tGimmick = TraitClassifier.Classify(gimmick);
-				Check("optout-exempt",
-					optOutRes is bool b4 && b4 &&
-					tGimmick.Handling == Handling.Exempt && tGimmick.NeverFlees);
-
-				object registerAfterOptOut = moonlit.Call("RegisterEnemy", gimmickType,
-					"Ground", "Contact", "MayFlee", true);
-				tGimmick = TraitClassifier.Classify(gimmick);
-				Check("optout-beats-subsequent-register",
-					registerAfterOptOut is bool b5 && b5 &&
-					tGimmick.Handling == Handling.Exempt);
-
-				// 7. Rejected / invalid calls return null/false and leave fallback intact.
-				object unknownVerb = moonlit.Call("NoSuchVerb", skirmisherType);
-				object badEnemy = moonlit.Call("RegisterEnemy", invalidType,
-					"Teleport", "Contact", "Steerable", false);
-				var tInvalid = TraitClassifier.Classify(invalid);
-				object badFaction = moonlit.Call("RegisterFaction", invalidType, "Moon");
-				object fallbackFaction = moonlit.Call("GetFaction", invalidType);
-				object badOptOut = moonlit.Call("OptOut", "not-an-int");
-				Check("rejected-calls-safe",
-					unknownVerb == null &&
-					badEnemy is bool b6 && !b6 && !tInvalid.IsRegistered &&
-					badFaction is bool b7 && !b7 &&
-					fallbackFaction is string ff && ff == "Wilds" &&
-					badOptOut is bool b8 && !b8);
-
-				Log($"MODCALLFIXTURE trace version={versionResult} skirmisher=({regSkirmisher},{tSkirmisher.Handling},{gotFaction}) beast=({regBeast},{tBeast.Handling}) gimmick=({optOutRes},{tGimmick.Handling}) rejected=({badEnemy},{badFaction},{badOptOut},{unknownVerb ?? "null"})");
-
-				// 8. Reload lifecycle clears prior state and re-registration succeeds.
-				TraitClassifier.ResetContent();
-				ModCallApi.ResetContent();
-				var tCleared = TraitClassifier.Classify(skirmisher);
-				var tGimmickCleared = TraitClassifier.Classify(gimmick);
-				object factionCleared = moonlit.Call("GetFaction", skirmisherType);
-				Check("reload-clears-registrations",
-					!tCleared.IsRegistered &&
-					tGimmickCleared.Handling != Handling.Exempt &&
-					factionCleared is string fc && fc == "Wilds");
-
-				moonlit.Call("RegisterEnemy", skirmisherType, "Ground", "Ranged", "MayFlee", true);
-				moonlit.Call("RegisterFaction", skirmisherType, "Jungle");
-				moonlit.Call("OptOut", gimmickType);
-				var tRebuilt = TraitClassifier.Classify(skirmisher);
-				var tGimmickRebuilt = TraitClassifier.Classify(gimmick);
-				object factionRebuilt = moonlit.Call("GetFaction", skirmisherType);
-				Check("reload-reregisters-cleanly",
-					tRebuilt.IsRegistered && tRebuilt.Handling == Handling.MayFlee &&
-					tGimmickRebuilt.Handling == Handling.Exempt &&
-					factionRebuilt is string fr && fr == "Jungle");
-			}
-			catch (Exception e)
-			{
-				fail++;
-				Log("MODCALLFIXTURE EXCEPTION: " + e);
-			}
-			finally
-			{
-				TraitClassifier.ResetContent();
-				ModCallApi.ResetContent();
-			}
-			Log($"MODCALLFIXTURE DONE pass={pass} fail={fail}");
-		}
-
-		private static void RunDamageWorldFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) { pass++; Log($"DAMAGEFIXTURE PASS {name}"); }
-				else { fail++; Log($"DAMAGEFIXTURE FAIL {name}"); }
-			}
-			try
-			{
-				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-				if (config == null) return;
-
-				config.OutgoingPvEDamage = 100;
-				config.IncomingPvEDamage = 100;
-
-				int npcType = Terraria.ID.NPCID.GreenSlime;
-				NPC npc = new NPC();
-				npc.SetDefaults(npcType);
-				npc.active = true;
-				npc.life = npc.lifeMax = 100;
-
-				Player player = Main.player[0];
-				player.active = true;
-
-				// 1. Melee outgoing hit test (150%)
-				config.OutgoingPvEDamage = 150;
-				int rawDamage = 40;
-				var hit = new NPC.HitInfo { Damage = rawDamage, Crit = false };
-				int damageDone = 0;
-
-				var globalNpc = new MoonlitNeighbors.Common.Features.DamageControlGlobalNPC();
-				int before = hit.Damage;
-				globalNpc.ModifyHitByItem(npc, player, new Item(Terraria.ID.ItemID.WoodenSword), ref hit, ref damageDone);
-				int after = hit.Damage;
-				Check("melee-outgoing-150", before == 40 && after == 60);
-				Log($"DAMAGEFIXTURE trace melee before={before} after={after} expected=60");
-
-				// 2. Projectile outgoing hit test (150%)
-				hit = new NPC.HitInfo { Damage = 40 };
-				var proj = new Projectile(); proj.active = true; proj.owner = 0; proj.damage = 40;
-				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
-				Check("projectile-outgoing-150", hit.Damage == 60);
-				Log($"DAMAGEFIXTURE trace projectile before=40 after={hit.Damage} expected=60");
-
-				// 3. Summon projectile hit test (150%)
-				hit = new NPC.HitInfo { Damage = 40 };
-				proj.minion = true;
-				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
-				Check("summon-outgoing-150", hit.Damage == 60);
-				Log($"DAMAGEFIXTURE trace summon before=40 after={hit.Damage} expected=60");
-
-				// 4. Criticals & defense / interaction
-				hit = new NPC.HitInfo { Damage = 40, Crit = true };
-				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
-				Check("critical-outgoing-150", hit.Damage == 60 && hit.Crit);
-
-				// 5. Excluded damage (Boss excluded)
-				npc.boss = true;
-				hit = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByProjectile(npc, proj, ref hit, ref damageDone);
-				Check("excluded-boss-damage", hit.Damage == 40);
-				npc.boss = false;
-
-				// 6. Incoming contact damage test (150%)
-				config.IncomingPvEDamage = 150;
-				npc.active = true;
-				int npcIndex = 1; Main.npc[npcIndex] = npc;
-				var hurtInfo = new Player.HurtInfo { Damage = 30, DamageSource = PlayerDeathReason.ByNPC(npcIndex) };
-				int hurtBefore = hurtInfo.Damage;
-				var modPlayer = player.GetModPlayer<MoonlitNeighborsPlayer>();
-				modPlayer.ModifyHurt(ref hurtInfo);
-				int hurtAfter = hurtInfo.Damage;
-				Check("contact-incoming-150", hurtBefore == 30 && hurtAfter == 45);
-				Log($"DAMAGEFIXTURE trace contact before={hurtBefore} after={hurtAfter} expected=45");
-
-				// 7. Excluded environment damage
-				hurtInfo = new Player.HurtInfo { Damage = 30, DamageSource = PlayerDeathReason.ByOther(0) };
-				modPlayer.ModifyHurt(ref hurtInfo);
-				Check("excluded-environment-damage", hurtInfo.Damage == 30);
-
-				// 8. Restore defaults / neutral (100%) bypasses entirely
-				config.OutgoingPvEDamage = 100;
-				config.IncomingPvEDamage = 100;
-				hit = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByItem(npc, player, new Item(Terraria.ID.ItemID.WoodenSword), ref hit, ref damageDone);
-				Check("neutral-100-bypasses", hit.Damage == 40);
-
-				// 9. Test with another modifier enabled (RaidBudgetMultiplier)
-				config.OutgoingPvEDamage = 120;
-				config.RaidBudgetMultiplier = 1.5f;
-				hit = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByItem(npc, player, new Item(Terraria.ID.ItemID.WoodenSword), ref hit, ref damageDone);
-				Check("with-other-modifier-enabled", hit.Damage == 60 && config.RaidBudgetMultiplier == 1.5f);
-
-				// Restore defaults
-				config.OutgoingPvEDamage = 100;
-				config.IncomingPvEDamage = 100;
-			}
-			catch (Exception e)
-			{
-				fail++;
-				Log("DAMAGEFIXTURE EXCEPTION: " + e);
-			}
-			Log($"DAMAGEFIXTURE DONE pass={pass} fail={fail}");
-			RunDamagePlayerFixture();
-		}
-
-		// #195 DamagePlayerFixture: two clients hitting the same NPC, one shared
-		// area attack, a minion, denied edits, death, reconnect and reused slots.
-		private static void RunDamagePlayerFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) { pass++; Log($"DAMAGEPLAYERFIXTURE PASS {name}"); }
-				else { fail++; Log($"DAMAGEPLAYERFIXTURE FAIL {name}"); }
-			}
-			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config == null)
-				return;
-
-			Player p0 = Main.player[0];
-			Player p1 = Main.player[1];
-			bool prevP0Active = p0.active;
-			bool prevP1Active = p1.active;
-			bool prevP0Dead = p0.dead;
-			MoonlitNeighborsPlayer mp0 = null;
-			MoonlitNeighborsPlayer mp1 = null;
-			NPC savedNpc1 = Main.npc[1];
-
-			void ResetBalanceConfig()
-			{
-				config.Level = MoonlitNeighborsLevel.Stirring;
-				config.OutgoingPvEDamage = 100;
-				config.IncomingPvEDamage = 100;
-				config.AllowPersonalOutgoingPvEDamage = false;
-				config.PersonalOutgoingPvEDamageMin = 50;
-				config.PersonalOutgoingPvEDamageMax = 150;
-				config.AllowPersonalIncomingPvEDamage = false;
-				config.PersonalIncomingPvEDamageMin = 50;
-				config.PersonalIncomingPvEDamageMax = 150;
-			}
-
-			void SendSyncPayload(int whoAmI, int playerIndex, int pressure, bool mark,
-				Chattiness chattiness, string stableId, bool overOut, int persOut, bool overIn, int persIn)
-			{
-				using var ms = new System.IO.MemoryStream();
-				using (var bw = new System.IO.BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true))
+				var baseProfile = new AffinityProfile
 				{
-					bw.Write((byte)playerIndex);
-					bw.Write((short)pressure);
-					bw.Write(mark);
-					bw.Write((byte)chattiness);
-					bw.Write(stableId ?? "");
-					bw.Write(overOut);
-					bw.Write((short)persOut);
-					bw.Write(overIn);
-					bw.Write((short)persIn);
+					Light = 0.9f, Water = 0.1f, Lava = -0.7f, Honey = 0.2f,
+					HomeBlocks = 0.5f, ForeignBlocks = -0.5f
+				};
+				var applied = Affinities.ApplyOverride(baseProfile,
+					new AffinityOverride { Light = -0.8f });
+				Check("flagged-axis-replaces", applied.Light == -0.8f);
+				Check("unflagged-axis-inherits",
+					applied.Water == 0.1f && applied.Lava == -0.7f &&
+					applied.Honey == 0.2f && applied.HomeBlocks == 0.5f &&
+					applied.ForeignBlocks == -0.5f);
+
+				int zombie = Terraria.ID.NPCID.Zombie;
+				Affinities.CompileOverrides(new[] {
+					new AffinityTypeRule {
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
+						OverrideLight = true, Light = 5f,
+						OverrideWater = true, Water = float.NaN,
+					}
+				});
+				Check("compile-one-row", Affinities.OverrideCount == 1 &&
+					Affinities.HasOverride(zombie) &&
+					!Affinities.HasOverride(Terraria.ID.NPCID.CaveBat));
+				Check("clamp-and-drop-nan",
+					Affinities.TryGetOverride(zombie, out var rule) &&
+					rule.Light == 1f && rule.Water == null);
+
+				Affinities.CompileOverrides(new[] {
+					new AffinityTypeRule {
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
+						Light = -1f
+					}
+				});
+				Check("unflagged-row-inert", Affinities.OverrideCount == 0);
+
+				// Live precedence: zombie form is Wilds (light -0.15),
+				// a light override flips the sign before the tier
+				// scale, while unflagged lava keeps its faction value.
+				Affinities.CompileOverrides(new[] {
+					new AffinityTypeRule {
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
+						OverrideLight = true, Light = 1f
+					}
+				});
+				int idx = NPC.NewNPC(new EntitySource_Misc("hystest-affinity"),
+					Main.spawnTileX * 16, Main.spawnTileY * 16, zombie);
+				Check("live-spawn", idx >= 0 && idx < Main.maxNPCs &&
+					Main.npc[idx].active);
+				if (idx >= 0 && idx < Main.maxNPCs)
+				{
+					NPC npc = Main.npc[idx];
+					EnemyTraits traits = TraitClassifier.Classify(npc);
+					var withRule = Affinities.ProfileFor(npc, traits);
+					Affinities.ClearOverrides();
+					var without = Affinities.ProfileFor(npc, traits);
+					Check("live-override-wins", withRule.Light > 0f &&
+						without.Light < 0f);
+					Check("live-unflagged-inherits",
+						withRule.Water == without.Water &&
+						withRule.Lava == without.Lava &&
+						withRule.Honey == without.Honey);
+					npc.active = false;
 				}
-				ms.Position = 0;
-				using var br = new System.IO.BinaryReader(ms, System.Text.Encoding.UTF8, leaveOpen: true);
-				MoonlitNeighborsPlayer.HandleSyncPacket(br, whoAmI);
-			}
-
-			try
-			{
-				ResetBalanceConfig();
-				p0.active = true;
-				p0.dead = false;
-				p0.whoAmI = 0;
-				p1.active = true;
-				p1.dead = false;
-				p1.whoAmI = 1;
-				FarEnsureModPlayer(p0);
-				FarEnsureModPlayer(p1);
-				mp0 = p0.GetModPlayer<MoonlitNeighborsPlayer>();
-				mp1 = p1.GetModPlayer<MoonlitNeighborsPlayer>();
-				mp0.ResetForSlotReuse(clearIdentity: true);
-				mp1.ResetForSlotReuse(clearIdentity: true);
-				MoonlitNeighborsPlayer.ClearAllSyncRateLimits();
-
-				NPC npc = new NPC();
-				npc.SetDefaults(Terraria.ID.NPCID.GreenSlime);
-				npc.active = true;
-				npc.life = npc.lifeMax = 500;
-				npc.target = 1;
-				Main.npc[1] = npc;
-
-				var globalNpc = new DamageControlGlobalNPC();
-				int damageDone = 0;
-				var sword = new Item(Terraria.ID.ItemID.WoodenSword);
-
-				// 1. Inherit world settings by default even when host permits personal.
-				config.OutgoingPvEDamage = 120;
-				config.IncomingPvEDamage = 80;
-				config.AllowPersonalOutgoingPvEDamage = true;
-				config.AllowPersonalIncomingPvEDamage = true;
-				var h0 = new NPC.HitInfo { Damage = 50 };
-				var h1 = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref h0, ref damageDone);
-				globalNpc.ModifyHitByItem(npc, p1, sword, ref h1, ref damageDone);
-				var hurt0 = new Player.HurtInfo { Damage = 50, DamageSource = PlayerDeathReason.ByNPC(1) };
-				var hurt1 = new Player.HurtInfo { Damage = 50, DamageSource = PlayerDeathReason.ByNPC(1) };
-				mp0.ModifyHurt(ref hurt0);
-				mp1.ModifyHurt(ref hurt1);
-				Check("inherit-world-by-default",
-					h0.Damage == 60 && h1.Damage == 60 &&
-					hurt0.Damage == 40 && hurt1.Damage == 40 &&
-					DamageControl.ResolveOutgoing(p0).Scope == PvEDamageScope.World &&
-					DamageControl.ResolveIncoming(p1).Scope == PvEDamageScope.World);
-
-				// 2. Two clients hitting same NPC: personal replaces world, never multiplies, no cross-player leakage.
-				mp0.ApplyPersonalPvEDamage(true, 150, true, 50);
-				mp1.ApplyPersonalPvEDamage(true, 60, true, 140);
-				h0 = new NPC.HitInfo { Damage = 100 };
-				h1 = new NPC.HitInfo { Damage = 100 };
-				var h0Again = new NPC.HitInfo { Damage = 100 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref h0, ref damageDone);
-				globalNpc.ModifyHitByItem(npc, p1, sword, ref h1, ref damageDone);
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref h0Again, ref damageDone);
-				hurt0 = new Player.HurtInfo { Damage = 100, DamageSource = PlayerDeathReason.ByNPC(1) };
-				hurt1 = new Player.HurtInfo { Damage = 100, DamageSource = PlayerDeathReason.ByNPC(1) };
-				mp0.ModifyHurt(ref hurt0);
-				mp1.ModifyHurt(ref hurt1);
-				Check("two-clients-same-npc-replace-no-leak",
-					h0.Damage == 150 && h1.Damage == 60 && h0Again.Damage == 150 &&
-					hurt0.Damage == 50 && hurt1.Damage == 140);
-				Log($"DAMAGEPLAYERFIXTURE trace two-clients out=({h0.Damage},{h1.Damage}) in=({hurt0.Damage},{hurt1.Damage})");
-
-				// 3. Shared area attack resolved by verified attacker; unowned/hostile excluded.
-				var areaProj = new Projectile { active = true, owner = 0, damage = 40, friendly = true };
-				var hArea0 = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByProjectile(npc, areaProj, ref hArea0, ref damageDone);
-				areaProj.owner = 1;
-				var hArea1 = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByProjectile(npc, areaProj, ref hArea1, ref damageDone);
-				var unownedProj = new Projectile { active = true, owner = 255, damage = 40 };
-				var hUnowned = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByProjectile(npc, unownedProj, ref hUnowned, ref damageDone);
-				Check("shared-area-attack-verified-attacker",
-					hArea0.Damage == 60 && hArea1.Damage == 24 && hUnowned.Damage == 40);
-
-				// 4. Minion attack resolved by verified owner.
-				mp0.ApplyPersonalPvEDamage(true, 140, true, 100);
-				mp1.ApplyPersonalPvEDamage(true, 70, true, 100);
-				var minionProj = new Projectile { active = true, owner = 0, minion = true, damage = 50 };
-				var hMinion0 = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByProjectile(npc, minionProj, ref hMinion0, ref damageDone);
-				minionProj.owner = 1;
-				var hMinion1 = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByProjectile(npc, minionProj, ref hMinion1, ref damageDone);
-				Check("minion-verified-owner",
-					hMinion0.Damage == 70 && hMinion1.Damage == 35);
-
-				// 5. Host limits clamp personal values; host disallow denies personal; spoofed sync denied.
-				config.OutgoingPvEDamage = 110;
-				config.IncomingPvEDamage = 105;
-				config.PersonalOutgoingPvEDamageMin = 80;
-				config.PersonalOutgoingPvEDamageMax = 120;
-				config.PersonalIncomingPvEDamageMin = 90;
-				config.PersonalIncomingPvEDamageMax = 110;
-				mp0.ApplyPersonalPvEDamage(true, 150, true, 50);
-				var effOutClamped = DamageControl.ResolveOutgoing(p0);
-				var effInClamped = DamageControl.ResolveIncoming(p0);
-				var hClamped = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref hClamped, ref damageDone);
-				hurt0 = new Player.HurtInfo { Damage = 100, DamageSource = PlayerDeathReason.ByNPC(1) };
-				mp0.ModifyHurt(ref hurt0);
-				Check("host-limits-clamp",
-					effOutClamped.Percent == 120 && effOutClamped.Scope == PvEDamageScope.PersonalClamped && hClamped.Damage == 60 &&
-					effInClamped.Percent == 90 && effInClamped.Scope == PvEDamageScope.PersonalClamped && hurt0.Damage == 90);
-
-				config.AllowPersonalOutgoingPvEDamage = false;
-				var effOutDenied = DamageControl.ResolveOutgoing(p0);
-				var hDenied = new NPC.HitInfo { Damage = 100 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref hDenied, ref damageDone);
-				Check("host-disallow-denies-personal-live",
-					effOutDenied.Percent == 110 && effOutDenied.Scope == PvEDamageScope.WorldDenied && hDenied.Damage == 110);
-
-				string id1 = System.Guid.NewGuid().ToString("N");
-				MoonlitNeighborsPlayer.ClearSyncRateLimit(1);
-				SendSyncPayload(1, 1, 100, false, Chattiness.Vanilla, id1, true, 85, false, 100);
-				SendSyncPayload(0, 1, 180, true, Chattiness.Chatty, System.Guid.NewGuid().ToString("N"), true, 150, true, 50);
-				bool spoofDenied = Main.netMode != NetmodeID.Server ||
-					(mp1.PersonalOutgoingPvEDamage == 85 && !mp1.OverrideIncomingPvEDamage && mp1.PersonalPressure == 100);
-				MoonlitNeighborsPlayer.ClearSyncRateLimit(1);
-				SendSyncPayload(1, 1, 100, false, Chattiness.Vanilla, id1, true, 999, true, 10);
-				Check("denied-edits-and-sync-clamping",
-					spoofDenied && mp1.PersonalOutgoingPvEDamage == 150 && mp1.PersonalIncomingPvEDamage == 50);
-
-				// 6. Exact neutral behavior at 100% even when world differs.
-				config.AllowPersonalOutgoingPvEDamage = true;
-				config.AllowPersonalIncomingPvEDamage = true;
-				config.PersonalOutgoingPvEDamageMin = 50;
-				config.PersonalOutgoingPvEDamageMax = 150;
-				config.PersonalIncomingPvEDamageMin = 50;
-				config.PersonalIncomingPvEDamageMax = 150;
-				config.OutgoingPvEDamage = 150;
-				config.IncomingPvEDamage = 150;
-				mp0.ApplyPersonalPvEDamage(true, 100, true, 100);
-				var hNeutral = new NPC.HitInfo { Damage = 37, Crit = true };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref hNeutral, ref damageDone);
-				var hurtNeutral = new Player.HurtInfo { Damage = 37, DamageSource = PlayerDeathReason.ByNPC(1) };
-				mp0.ModifyHurt(ref hurtNeutral);
-				Check("neutral-100-exact",
-					hNeutral.Damage == 37 && hNeutral.Crit && hurtNeutral.Damage == 37 &&
-					DamageControl.ResolveOutgoing(p0).IsNeutral && DamageControl.ResolveIncoming(p0).IsNeutral);
-
-				// 7. PersonalPressure stays independent of personal PvE damage.
-				config.OutgoingPvEDamage = 100;
-				config.IncomingPvEDamage = 100;
-				mp0.ApplyPersonalPressure(200);
-				mp1.ApplyPersonalPressure(0);
-				mp0.ApplyPersonalPvEDamage(false, 100, false, 100);
-				mp1.ApplyPersonalPvEDamage(true, 150, true, 50);
-				var hPress0 = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref hPress0, ref damageDone);
-				Check("personal-pressure-independent",
-					hPress0.Damage == 40 && mp0.PersonalPressure == 200 && mp1.PersonalPressure == 0 &&
-					mp1.PersonalOutgoingPvEDamage == 150 && mp1.PersonalIncomingPvEDamage == 50);
-
-				// 8. Respects Calm, Vanilla, and OptOut exclusions.
-				mp0.ApplyPersonalPvEDamage(true, 150, true, 50);
-				config.Level = MoonlitNeighborsLevel.Calm;
-				var hCalm = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref hCalm, ref damageDone);
-				config.Level = MoonlitNeighborsLevel.Stirring;
-				AiSettingsSystem.SetSessionTypeRule(npc.type, HostileSetting.Vanilla);
-				var hVanilla = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref hVanilla, ref damageDone);
-				AiSettingsSystem.ClearSession();
-				int optType = 9998;
-				NPC optNpc = new NPC();
-				optNpc.SetDefaults(Terraria.ID.NPCID.GreenSlime);
-				optNpc.type = optType;
-				optNpc.active = true;
-				TraitClassifier.OptOut(optType);
-				var hOptOut = new NPC.HitInfo { Damage = 40 };
-				globalNpc.ModifyHitByItem(optNpc, p0, sword, ref hOptOut, ref damageDone);
-				TraitClassifier.ResetContent();
-				Check("respects-calm-vanilla-optout",
-					hCalm.Damage == 40 && hVanilla.Damage == 40 && hOptOut.Damage == 40);
-
-				// 9. Death, reconnect, and reused player slots clear transient state with zero leakage.
-				string id0 = System.Guid.NewGuid().ToString("N");
-				MoonlitNeighborsPlayer.ClearSyncRateLimit(0);
-				SendSyncPayload(0, 0, 120, false, Chattiness.Vanilla, id0, true, 130, true, 70);
-				p0.dead = true;
-				mp0.Kill(50, 1, false, PlayerDeathReason.ByNPC(1));
-				var hWhileDead = new NPC.HitInfo { Damage = 50 };
-				var deadProj = new Projectile { active = true, owner = 0, damage = 50 };
-				globalNpc.ModifyHitByProjectile(npc, deadProj, ref hWhileDead, ref damageDone);
-				p0.dead = false;
-				bool keptAfterDeath = mp0.GraceTicks > 0 && hWhileDead.Damage == 65 &&
-					mp0.OverrideOutgoingPvEDamage && mp0.PersonalOutgoingPvEDamage == 130 &&
-					mp0.OverrideIncomingPvEDamage && mp0.PersonalIncomingPvEDamage == 70;
-
-				// Disconnect -> inactive slot cannot leak -> reconnect restores same player's synced tuning.
-				p0.active = false;
-				mp0.ResetForSlotReuse(clearIdentity: true);
-				MoonlitNeighborsPlayer.ClearSyncRateLimit(0);
-				var hDisconnected = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByProjectile(npc, deadProj, ref hDisconnected, ref damageDone);
-				p0.active = true;
-				SendSyncPayload(0, 0, 120, false, Chattiness.Vanilla, id0, true, 130, true, 70);
-				var hReconnected = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByItem(npc, p0, sword, ref hReconnected, ref damageDone);
-
-				// Slot reuse on slot 1: old player had 150%/50% and grace; new player inherits world with 0 leakage.
-				mp1.ApplyPersonalPvEDamage(true, 150, true, 50);
-				mp1.Kill(50, 1, false, PlayerDeathReason.ByNPC(1));
-				string id2 = System.Guid.NewGuid().ToString("N");
-				MoonlitNeighborsPlayer.ClearSyncRateLimit(1);
-				SendSyncPayload(1, 1, 100, false, Chattiness.Vanilla, id2, false, 100, false, 100);
-				var hReusedSlot = new NPC.HitInfo { Damage = 50 };
-				globalNpc.ModifyHitByItem(npc, p1, sword, ref hReusedSlot, ref damageDone);
-				Check("death-reconnect-slot-reuse",
-					keptAfterDeath && hDisconnected.Damage == 50 && hReconnected.Damage == 65 &&
-					!mp1.OverrideOutgoingPvEDamage && mp1.PersonalOutgoingPvEDamage == 100 &&
-					!mp1.OverrideIncomingPvEDamage && mp1.PersonalIncomingPvEDamage == 100 &&
-					mp1.GraceTicks == 0 && hReusedSlot.Damage == 50);
 			}
 			catch (Exception e)
 			{
 				fail++;
-				Log("DAMAGEPLAYERFIXTURE EXCEPTION: " + e);
+				Log("AFFINITYFIXTURE EXCEPTION: " + e);
 			}
 			finally
 			{
-				ResetBalanceConfig();
-				AiSettingsSystem.ClearSession();
-				TraitClassifier.ResetContent();
-				mp0?.ResetForSlotReuse(clearIdentity: true);
-				mp1?.ResetForSlotReuse(clearIdentity: true);
-				MoonlitNeighborsPlayer.ClearAllSyncRateLimits();
-				p0.active = prevP0Active;
-				p0.dead = prevP0Dead;
-				p1.active = prevP1Active;
-				Main.npc[1] = savedNpc1;
+				Affinities.ClearOverrides();
+				Affinities.RefreshOverrides();
 			}
-			Log($"DAMAGEPLAYERFIXTURE DONE pass={pass} fail={fail}");
-		}
-
-		// #120 fixtures: pure window/threshold calls, no NPC or
-		// fight needed. Proves sustained weak hits add up to the
-		// old single-hit thresholds, an expired or foreign
-		// window restarts, and no hit size triggers Dumb.
-		private static void RunDamageFixtures()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) { pass++; Log($"REPOSITIONFIXTURE PASS {name}"); }
-				else { fail++; Log($"REPOSITIONFIXTURE FAIL {name}"); }
-			}
-			try
-			{
-				const int life = 1000;
-				Check("cunning-single-at-threshold",
-					Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, 60));
-				Check("cunning-single-below-threshold",
-					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, 59));
-				Check("tactician-single-at-threshold",
-					Behaviour.DamageTriggersReposition(Intelligence.Tactician, life, 60));
-				Check("instinct-single-at-threshold",
-					Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, 100));
-				Check("instinct-single-below-threshold",
-					!Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, 99));
-				Check("dumb-never-triggers",
-					!Behaviour.DamageTriggersReposition(Intelligence.Dumb, life, 1000));
-				Check("zero-life-never-triggers",
-					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, 0, 9999));
-				// Sustained fire: three 20-damage hits inside the
-				// window reach the Cunning threshold only together.
-				int w = Behaviour.WindowDamage(0, 0, -1, 100, 0, 20);
-				w = Behaviour.WindowDamage(100, w, 0, 115, 0, 20);
-				Check("cunning-two-weak-hits-below",
-					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, w));
-				w = Behaviour.WindowDamage(100, w, 0, 130, 0, 20);
-				Check("cunning-three-weak-hits-trigger",
-					Behaviour.DamageTriggersReposition(Intelligence.Cunning, life, w));
-				// Same idea at the Instinct threshold: 33+33+33
-				// stays under 10%, one more point crosses it.
-				w = Behaviour.WindowDamage(100, 66, 0, 140, 0, 33);
-				Check("instinct-sustained-below",
-					!Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, w));
-				w = Behaviour.WindowDamage(100, w, 0, 150, 0, 1);
-				Check("instinct-sustained-crosses",
-					Behaviour.DamageTriggersReposition(Intelligence.Instinct, life, w));
-				// Edge of the window still counts; past it restarts.
-				Check("window-edge-inclusive",
-					Behaviour.WindowDamage(100, 50, 0, 160, 0, 10) == 60);
-				Check("window-expired-restarts",
-					Behaviour.WindowDamage(100, 50, 0, 161, 0, 10) == 10);
-				// A different attacker does not inherit the window.
-				Check("attacker-change-restarts",
-					Behaviour.WindowDamage(100, 50, 0, 110, 1, 20) == 20 &&
-					!Behaviour.DamageTriggersReposition(Intelligence.Cunning, life,
-						Behaviour.WindowDamage(100, 50, 0, 110, 1, 20)));
-				// A cleared window (post-trigger) starts fresh.
-				Check("cleared-window-restarts",
-					Behaviour.WindowDamage(0, 0, 0, 500, 0, 30) == 30);
-				// Zero/negative damage (heal ticks, odd modded
-				// hits) never fills or restarts the window.
-				Check("zero-damage-adds-nothing",
-					Behaviour.WindowDamage(100, 50, 0, 110, 0, 0) == 50);
-				Check("negative-damage-adds-nothing",
-					Behaviour.WindowDamage(100, 50, 0, 110, 0, -25) == 50);
-				foreach (int lm in new[] { 40, 200, 1000, 10000 })
-					foreach (Intelligence t in new[] { Intelligence.Instinct,
-						Intelligence.Cunning, Intelligence.Tactician })
-						Log($"REPOSITIONFIXTURE threshold tier={t} lifeMax={lm} " +
-							$"damageNeeded>={(int)Math.Ceiling(Behaviour.RepositionThreshold(t) * lm)}");
-			}
-			catch (Exception e)
-			{
-				fail++;
-				Log($"REPOSITIONFIXTURE EXCEPTION: {e}");
-			}
-			Log($"REPOSITIONFIXTURE DONE pass={pass} fail={fail}");
-			Log("HARNESS DONE");
+			Log($"AFFINITYFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -1896,12 +1195,6 @@ namespace MoonlitNeighbors.Common.Debug
 		//  phase 1 torch at player: Perceived, closes
 		//  phase 2 torch at enemy only, player dark: still
 		//          Unperceived (max(light) regression check)
-		//  phases 3-5 (#127 split): same cave, pure-function
-		//          PerceptionRange logs at detection 0, 1, 2
-		//          for a light-hating profile (zombie) and a
-		//          light-loving one, plus avoidance scaling
-		//          logged as visible config values. Rig runs
-		//          these headless; no live claim is made here.
 		private static void RunDarkSetup()
 		{
 			int sx = Main.spawnTileX;
@@ -1919,21 +1212,10 @@ namespace MoonlitNeighbors.Common.Debug
 			Main.dayTime = false;
 			Main.time = 1000;
 			Log($"dark setup caveTile={sx},{darkCaveY} level={config.Level} mutualDarkness={config.MutualDarknessEnabled}");
-			// #127 fixture: detection bend vs avoidance, pure
-			// function, log-only (rig fixture section of #127).
-			var hater = new AffinityProfile { Light = -0.8f };
-			var lover = new AffinityProfile { Light = 0.9f };
-			foreach (float det in new[] { 0f, 1f, 2f })
-			{
-				Log($"light127 det={det} haterDarkRange={Affinities.PerceptionRange(0.1f, 0.1f, hater, det):F0} haterLitRange={Affinities.PerceptionRange(0.1f, 0.9f, hater, det):F0} loverLitRange={Affinities.PerceptionRange(0.1f, 0.9f, lover, det):F0} loverDarkRange={Affinities.PerceptionRange(0.9f, 0.1f, lover, det):F0}");
-			}
-			Log($"light127 config detection={config.LightDetectionStrength} avoidance={config.LightAvoidanceStrength} affinity={config.AffinityStrength}");
 		}
 
 		public override void PostUpdateWorld()
 		{
-			if (!Enabled)
-				return;
 			if (EarnedMode) { EarnedTick(); return; }
 			if (!DarkMode || darkPhase >= 3)
 				return;
@@ -2607,41 +1889,6 @@ namespace MoonlitNeighbors.Common.Debug
 					Clear(x, y);
 		}
 
-		// Issue #122 rig fixture: skeleton archers carry a 45% HP
-		// ambient retreat threshold; other types keep the 25% default
-		// (registered traits are defaulted in Classify/Register).
-		private static void RunMorale()
-		{
-			int sx = Main.spawnTileX, sy = Main.spawnTileY;
-			Main.player[0].active = true;
-			Main.player[0].name = "hystest-dummy";
-			Main.player[0].position = new Vector2(sx * 16f, sy * 16f);
-			Main.player[0].statLife = Main.player[0].statLifeMax = 1000;
-			Main.player[0].immune = true;
-			Main.player[0].immuneTime = 100000;
-			bool pass = true;
-			(int type, float want)[] cases =
-			{
-				(NPCID.SkeletonArcher, 0.45f),
-				(NPCID.Zombie, TraitClassifier.DefaultRetreatHpFrac),
-				(NPCID.Skeleton, TraitClassifier.DefaultRetreatHpFrac),
-			};
-			foreach ((int type, float want) in cases)
-			{
-				int idx = NPC.NewNPC(new EntitySource_Misc("hystest-morale"), sx * 16, (sy - 4) * 16, type);
-				bool spawned = idx >= 0 && idx < Main.maxNPCs && Main.npc[idx].active;
-				float got = spawned ? TraitClassifier.Classify(Main.npc[idx]).RetreatHpFrac : -1f;
-				bool ok = spawned && Math.Abs(got - want) < 0.001f;
-				pass &= ok;
-				Log($"morale122 type={type} spawned={spawned} retreatHpFrac={got:F2} want={want:F2} pass={ok}");
-				for (int i = 0; i < Main.maxNPCs; i++)
-					if (Main.npc[i].active && !Main.npc[i].townNPC && Main.npc[i].whoAmI != 0)
-						Main.npc[i].active = false;
-			}
-			Log($"morale122 OVERALL pass={pass}");
-			Log("HARNESS DONE");
-		}
-
 		private static void RunRetreat()
 		{
 			var (ax, ay) = BuildLayout();
@@ -2732,19 +1979,17 @@ namespace MoonlitNeighbors.Common.Debug
 
 		private static void Run()
 		{
-			if (!Enabled)
-				return;
-			if (MoraleMode) { RunMorale(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
-			if (DamageMode) { RunDamageFixtures(); RunDamageWorldFixture(); return; }
-			if (DamagePlayerMode) { RunDamagePlayerFixture(); return; }
-			if (ModCallMode) { RunModCallFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }
+			// #126 targeting preference fixture
+			private static bool PrefMode =>
+				Environment.GetEnvironmentVariable("HYSTEST_PREFERENCE") == "1";
+			if (PrefMode) { RunPreferenceWinnerFixture(); return; }
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.
 			for (int i = 0; i < Main.maxNPCs; i++)

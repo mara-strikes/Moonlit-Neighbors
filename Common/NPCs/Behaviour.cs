@@ -196,6 +196,19 @@ namespace MoonlitNeighbors.Common.NPCs
 		public static long FarSteersAccepted { get; private set; }
 		public static long FarSteersDenied { get; private set; }
 
+		// Pack Alarm (#125): one alarm can rally nearby allies once.
+		// Event-scoped, not per-NPC. Expiring event ID prevents
+		// stale rallies. Caller is added to Responded immediately
+		// so it cannot recruit itself. Candidates sorted by distance,
+		// capped at config MaxResponders.
+		private static int PackAlarmEventId;
+		private static int PackAlarmEventTick;
+		private static Vector2 PackAlarmEventPos;
+		private static Faction PackAlarmEventFaction;
+		private static readonly HashSet<int> PackAlarmResponded = new HashSet<int>();
+		private static readonly List<NPC> PackAlarmCandidates = new List<NPC>(64);
+		private static int packAlarmTimer;
+
 		public static void ResetFarCounters()
 		{
 			FarRounds = 0;
