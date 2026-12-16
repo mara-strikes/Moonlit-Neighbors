@@ -152,6 +152,14 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float PresenceFrequency;
 
+		// Ecology sampler (#135): scheduled, bounded observation
+		// of spawned creatures. Scheduling only so far: it issues
+		// no steering and changes no behaviour, and off it
+		// performs zero scans. Default OFF; later ecology
+		// behaviour consumes the budgeted candidates it selects.
+		[DefaultValue(false)]
+		public bool EcologyEnabled;
+
 		// ---- Creature AI defaults (#74) ----
 		// Installation defaults for the #73 policy layers. World
 		// rules and session rules layer over these; presets never

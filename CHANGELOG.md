@@ -37,6 +37,11 @@ and its critters react as a place that notices you back.
 - Performance baseline harness: per-path timing and allocation probes
   with recorded p50/p95/p99 results, the yardstick the fixes above were
   graded against (#94, issue #69).
+- Ecology sampler: a default-off, server-side rotating scheduler that
+  selects a bounded sample of spawned creatures per tick (20 subjects,
+  8 candidate inspections each) with separately bounded bucket-index
+  maintenance, so future ecology behaviour stays cheap at ~1,200 NPCs.
+  It steers nothing yet; off, it performs zero ecology scans (#135).
 
 ### Not in this build
 

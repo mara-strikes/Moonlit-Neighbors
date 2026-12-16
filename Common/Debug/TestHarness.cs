@@ -8,6 +8,7 @@ using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.Config;
 using MoonlitNeighbors.Common.Ledger;
 using MoonlitNeighbors.Common.Systems;
+using MoonlitNeighbors.Common.Ecology;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.UI;
@@ -33,6 +34,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static bool PolicyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1";
+		private static bool EcoMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_ECO") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
@@ -651,6 +654,306 @@ namespace MoonlitNeighbors.Common.Debug
 					if (line.Length > 0)
 						Log($"{line} variant={name} run={run}");
 			}
+		}
+
+		// Ecology budget fixtures (#135): synthetic scheduler drives
+		// (deterministic, seed 135) prove the per-tick ceilings, fair
+		// rotation under saturation, bounded index maintenance, live
+		// state ending at despawn/slot reuse, zero hot-loop allocation,
+		// and zero scans while off or Calm. The live variants below use
+		// real spawned NPCs through EcologySystem and extend the #69
+		// PerfProbe paths (EcologySample / EcologyIndex) with the same
+		// off / clustered / dispersed comparisons. In-game feel is
+		// explicitly NOT judged here; that stays with #66.
+		private static void RunEcoBudgetFixtures(Vector2 anchor)
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"ECOFIXTURE PASS {name}"); }
+				else { fail++; Log($"ECOFIXTURE FAIL {name}"); }
+			}
+			const int Seed = 135;
+			const int Slots = 1200;
+			var cfg = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool savedEco = cfg.EcologyEnabled;
+			var savedLevel = cfg.Level;
+			var ecoSys = ModContent.GetInstance<EcologySystem>();
+			long totSubjects = 0, totCandidates = 0, totIndex = 0, totDeferred = 0;
+			int worstRevisit = 0;
+			try
+			{
+				// Off path: disabled performs zero scans; Calm too,
+				// even with the switch on (existing eligibility wins).
+				EcologySystem.Scheduler.Clear();
+				cfg.EcologyEnabled = false;
+				cfg.Level = MoonlitNeighborsLevel.FullMoon;
+				for (int i = 0; i < 30; i++) ecoSys.PostUpdateWorld();
+				Check("off-zero-scans",
+					EcologySystem.Scheduler.TotalSubjects == 0 &&
+					EcologySystem.Scheduler.TotalSlotReads == 0 &&
+					EcologySystem.Scheduler.IndexedCount == 0);
+				cfg.EcologyEnabled = true;
+				cfg.Level = MoonlitNeighborsLevel.Calm;
+				for (int i = 0; i < 30; i++) ecoSys.PostUpdateWorld();
+				Check("calm-zero-scans",
+					EcologySystem.Scheduler.TotalSubjects == 0 &&
+					EcologySystem.Scheduler.TotalSlotReads == 0 &&
+					EcologySystem.Scheduler.IndexedCount == 0);
+				// Default stays off in a fresh config sense: the
+				// shipped default is false (checked in code review,
+				// not re-asserted against a rig-edited config file).
+				cfg.Level = MoonlitNeighborsLevel.FullMoon;
+				for (int i = 0; i < 3; i++) ecoSys.PostUpdateWorld();
+				cfg.EcologyEnabled = false;
+				ecoSys.PostUpdateWorld();
+				Check("disable-clears-state",
+					EcologySystem.Scheduler.IndexedCount == 0 &&
+					EcologySystem.Scheduler.TotalSlotReads == 0);
+
+				// Synthetic driver: mirrors EcologySystem's loop
+				// against a fresh scheduler over fixed slot arrays.
+				bool[] eligible = new bool[Slots];
+				int[] cellX = new int[Slots];
+				int[] cellY = new int[Slots];
+				int[] typeOf = new int[Slots];
+				int MaxSubjectsPerTick(EcologyScheduler s, int ticks,
+					bool[] elig, int[] cx, int[] cy, int[] tp)
+				{
+					int worst = 0;
+					for (int t = 0; t < ticks; t++)
+					{
+						s.BeginTick();
+						while (s.SubjectsThisTick <
+								EcologyScheduler.SubjectsPerTick &&
+							s.TryReadSlot(Slots, out int slot))
+						{
+							bool sel = s.ConsiderSlot(slot, elig[slot],
+								cx[slot], cy[slot], tp[slot], t);
+							if (!sel) continue;
+							while (s.TryNextCandidate(out int cand)
+								&& cand >= 0) { }
+						}
+						if (s.SubjectsThisTick > worst)
+							worst = s.SubjectsThisTick;
+						if (s.CandidateChecksThisTick >
+								EcologyScheduler.SubjectsPerTick *
+								EcologyScheduler.CandidatesPerSubject)
+							throw new InvalidOperationException(
+								"candidate budget exceeded");
+						if (s.SlotReadsThisTick >
+								EcologyScheduler.SlotReadsPerTick)
+							throw new InvalidOperationException(
+								"slot-read budget exceeded");
+						if (s.IndexMovesThisTick >
+								EcologyScheduler.IndexMovesPerTick)
+							throw new InvalidOperationException(
+								"index-move budget exceeded");
+					}
+					return worst;
+				}
+
+				// Dispersed idle workload: every slot eligible, each
+				// in its own far-apart cell. 600 ticks x 20 subjects
+				// over 1,200 slots => revisit delay 60 ticks exactly.
+				for (int i = 0; i < Slots; i++)
+				{
+					eligible[i] = true;
+					cellX[i] = i * 37;
+					cellY[i] = (i % 61) * 53;
+					typeOf[i] = 42;
+				}
+				var dispersed = new EcologyScheduler();
+				dispersed.EnsureCapacity(Slots);
+				bool budgetsOk = true;
+				try { MaxSubjectsPerTick(dispersed, 600, eligible, cellX, cellY, typeOf); }
+				catch (InvalidOperationException) { budgetsOk = false; }
+				Check("dispersed-budgets", budgetsOk &&
+					dispersed.TotalSubjects == 12000);
+				Check("dispersed-revisit-60",
+					dispersed.MaxRevisitDelay == 60);
+				totSubjects += dispersed.TotalSubjects;
+				totCandidates += dispersed.TotalCandidateChecks;
+				totIndex += dispersed.TotalIndexMoves;
+				totDeferred += dispersed.DeferredIndexMoves;
+				if (dispersed.MaxRevisitDelay > worstRevisit)
+					worstRevisit = dispersed.MaxRevisitDelay;
+
+				// Clustered workload: all 1,200 slots in one cell, so
+				// every subject walks one long bucket chain and must
+				// stop at the per-subject candidate cap (counted in
+				// the driver above; here the total is exact).
+				for (int i = 0; i < Slots; i++) { cellX[i] = 0; cellY[i] = 0; }
+				var clustered = new EcologyScheduler();
+				clustered.EnsureCapacity(Slots);
+				budgetsOk = true;
+				try { MaxSubjectsPerTick(clustered, 120, eligible, cellX, cellY, typeOf); }
+				catch (InvalidOperationException) { budgetsOk = false; }
+				Check("clustered-budgets", budgetsOk);
+				Check("clustered-candidates-capped",
+					clustered.TotalCandidateChecks <=
+						clustered.TotalSubjects *
+						EcologyScheduler.CandidatesPerSubject);
+				totSubjects += clustered.TotalSubjects;
+				totCandidates += clustered.TotalCandidateChecks;
+				totIndex += clustered.TotalIndexMoves;
+				totDeferred += clustered.DeferredIndexMoves;
+
+				// Saturated rotation: first half eligible, second
+				// half dead slots. Slot reads cap at 160/tick while
+				// crossing the dead half; every eligible slot must
+				// still be revisited (fair rotation, no starvation)
+				// and dead slots must hold no live state.
+				for (int i = 0; i < Slots; i++)
+				{
+					eligible[i] = i < Slots / 2;
+					cellX[i] = i;
+					cellY[i] = 0;
+					typeOf[i] = 42;
+				}
+				var saturated = new EcologyScheduler();
+				saturated.EnsureCapacity(Slots);
+				MaxSubjectsPerTick(saturated, 180, eligible, cellX, cellY, typeOf);
+				int minVisits = int.MaxValue;
+				bool deadClean = true;
+				for (int i = 0; i < Slots; i++)
+				{
+					if (eligible[i])
+					{
+						int v = saturated.VisitCount(i);
+						if (v < minVisits) minVisits = v;
+					}
+					else if (saturated.IsIndexed(i) ||
+						saturated.VisitCount(i) != 0)
+						deadClean = false;
+				}
+				Check("saturated-fair-rotation", minVisits >= 2);
+				Check("saturated-dead-slots-clean", deadClean);
+				totSubjects += saturated.TotalSubjects;
+				totCandidates += saturated.TotalCandidateChecks;
+				totIndex += saturated.TotalIndexMoves;
+				totDeferred += saturated.DeferredIndexMoves;
+				if (saturated.MaxRevisitDelay > worstRevisit)
+					worstRevisit = saturated.MaxRevisitDelay;
+
+				// Despawn ends live state; slot reuse starts fresh
+				// (no stale revisit delay charged to the new NPC).
+				var reuse = new EcologyScheduler();
+				reuse.BeginTick();
+				reuse.ConsiderSlot(7, true, 0, 0, 10, 0);
+				bool liveBefore = reuse.IsIndexed(7) &&
+					reuse.IndexedType(7) == 10;
+				reuse.BeginTick();
+				reuse.ConsiderSlot(7, false, 0, 0, -1, 1);
+				Check("despawn-ends-live-state", liveBefore &&
+					!reuse.IsIndexed(7) && reuse.VisitCount(7) == 0 &&
+					reuse.LastVisitTick(7) == -1);
+				reuse.BeginTick();
+				reuse.ConsiderSlot(7, true, 0, 0, 10, 2);
+				reuse.BeginTick();
+				reuse.ConsiderSlot(7, true, 5, 5, 99, 500);
+				Check("slot-reuse-fresh", reuse.IsIndexed(7) &&
+					reuse.IndexedType(7) == 99 &&
+					reuse.MaxRevisitDelay == 0);
+
+				// Hot loop allocation: warmed clustered scheduler
+				// (cells restored to the clustered workload above the
+				// saturated case overwrote them), 600 further ticks,
+				// zero bytes on this thread.
+				for (int i = 0; i < Slots; i++)
+				{
+					eligible[i] = true;
+					cellX[i] = 0; cellY[i] = 0; typeOf[i] = 42;
+				}
+				clustered.EnsureCapacity(Slots);
+				long alloc0 = GC.GetAllocatedBytesForCurrentThread();
+				MaxSubjectsPerTick(clustered, 600, eligible, cellX, cellY, typeOf);
+				long alloc1 = GC.GetAllocatedBytesForCurrentThread();
+				Check("hot-loop-zero-alloc", alloc1 - alloc0 == 0);
+
+				// Live variants through EcologySystem (#69 paths):
+				// off was asserted above; now sampled clustered and
+				// dispersed over a fixed 600-tick duration.
+				cfg.EcologyEnabled = true;
+				cfg.Level = MoonlitNeighborsLevel.FullMoon;
+				RunEcoLiveVariant("clustered", anchor, clusteredSpawn: true);
+				RunEcoLiveVariant("dispersed", anchor, clusteredSpawn: false);
+				cfg.EcologyEnabled = false;
+				ecoSys.PostUpdateWorld();
+				Check("live-disable-clears",
+					EcologySystem.Scheduler.IndexedCount == 0);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("ECOFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				cfg.EcologyEnabled = savedEco;
+				cfg.Level = savedLevel;
+				EcologySystem.Scheduler.Clear();
+				// An exception mid-live-variant must not leave the
+				// probe recording (and allocating samples) for the
+				// rest of the rig process.
+				PerfProbe.Enabled = false;
+			}
+			Log($"ECOFIXTURE DONE pass={pass} fail={fail} seed={Seed} " +
+				$"cores={Environment.ProcessorCount} " +
+				$"subjects={totSubjects} candidateChecks={totCandidates} " +
+				$"indexMoves={totIndex} deferredIndexMoves={totDeferred} " +
+				$"maxRevisitDelay={worstRevisit}");
+		}
+
+		// One live ecology workload (#135): spawn, sample 600 ticks
+		// under PerfProbe, log counters plus per-path p50/p95/p99.
+		// Scheduler only reads slots; NPCs are not updated here.
+		private static void RunEcoLiveVariant(string name, Vector2 anchor,
+			bool clusteredSpawn)
+		{
+			ClearHostiles();
+			Main.player[0].position = anchor;
+			if (clusteredSpawn)
+			{
+				SpawnPerfZombies(anchor, 150);
+			}
+			else
+			{
+				int ax = (int)(anchor.X / 16f), ay = (int)(anchor.Y / 16f);
+				for (int k = 0; k < 150; k++)
+				{
+					int i = NPC.NewNPC(new EntitySource_Misc("hystest"),
+						ax * 16 + (k % 15) * 800 - 5600,
+						ay * 16 + (k / 15) * 400 - 2000, NPCID.Zombie);
+					if (i >= 0 && i < Main.maxNPCs)
+					{
+						Main.npc[i].despawnEncouraged = false;
+						Main.npc[i].timeLeft = 60 * 60 * 10;
+					}
+				}
+			}
+			var ecoSys = ModContent.GetInstance<EcologySystem>();
+			EcologySystem.Scheduler.Clear();
+			PerfProbe.Reset();
+			PerfProbe.Enabled = true;
+			var sw = System.Diagnostics.Stopwatch.StartNew();
+			long alloc0 = GC.GetAllocatedBytesForCurrentThread();
+			for (int t = 0; t < 600; t++)
+				ecoSys.PostUpdateWorld();
+			long alloc1 = GC.GetAllocatedBytesForCurrentThread();
+			sw.Stop();
+			PerfProbe.Enabled = false;
+			var s = EcologySystem.Scheduler;
+			Log($"ecobase variant={name} ticks=600 totalMs={sw.ElapsedMilliseconds} " +
+				$"subjects={s.TotalSubjects} slotReads={s.TotalSlotReads} " +
+				$"candidateChecks={s.TotalCandidateChecks} " +
+				$"indexMoves={s.TotalIndexMoves} " +
+				$"deferredIndexMoves={s.DeferredIndexMoves} " +
+				$"maxRevisitDelay={s.MaxRevisitDelay} " +
+				$"allocBytes={alloc1 - alloc0}");
+			foreach (string line in PerfProbe.Report().Split('\n'))
+				if (line.Length > 0)
+					Log($"{line} variant={name}");
 		}
 
 		// Baseline measurement (#69): per-path p50/p95/p99 +
@@ -1939,6 +2242,12 @@ namespace MoonlitNeighbors.Common.Debug
 			if (PerfMode)
 			{
 				RunPerf(anchor);
+				return;
+			}
+
+			if (EcoMode)
+			{
+				RunEcoBudgetFixtures(anchor);
 				return;
 			}
 

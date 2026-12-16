@@ -29,6 +29,8 @@ namespace MoonlitNeighbors.Common.Systems
 			BehaviourSkirmishes,
 			BehaviourFarPressure,
 			RaidSystem,
+			EcologySample,
+			EcologyIndex,
 			Count
 		}
 

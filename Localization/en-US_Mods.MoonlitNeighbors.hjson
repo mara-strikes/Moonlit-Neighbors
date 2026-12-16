@@ -165,6 +165,10 @@ Mods: {
 					Label: Presence frequency
 					Tooltip: How often watchers turn up. 1 is normal and rare, 0.5 is rarer, 2 is twice as often, 0 is effectively never. Later eras allow slightly bolder watchers. Optional experimental; only matters while presence watchers are on.
 				}
+				EcologyEnabled: {
+					Label: Ecology
+					Tooltip: Creatures watching creatures. The world starts by scheduling a small rotating sample of spawned creatures so later ecology behaviour can stay cheap at any population. It steers nothing itself yet, and off means zero ecology scans: exactly the old behaviour. Optional experimental, OFF by default.
+				}
 				Preset: {
 					Label: Preset
 					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom. Director, Town reactions and Fine tuning are the core game; Optional experimental can be switched off without losing the cues.
