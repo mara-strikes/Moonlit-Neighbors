@@ -216,6 +216,20 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool PresenceEnabled;
 
+		[DefaultValue(false)]
+		public bool LookAwayEnabled;
+
+		public List<NPCDefinition> LookAwayOff = new List<NPCDefinition>();
+
+		internal bool AllowsLookAway(int type)
+		{
+			if (!LookAwayEnabled) return false;
+			if (LookAwayOff != null)
+				foreach (var excluded in LookAwayOff)
+					if (excluded != null && excluded.Type == type) return false;
+			return true;
+		}
+
 		[Range(0f, 2f)]
 		[Increment(0.05f)]
 		[Slider]

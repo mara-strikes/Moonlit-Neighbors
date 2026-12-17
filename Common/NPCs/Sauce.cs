@@ -53,6 +53,31 @@ namespace MoonlitNeighbors.Common.NPCs
 	// leaves. Era-capped (1 pre-hardmode, 2 from hardmode, paired
 	// only post-Plantera), long cooldowns, night-weighted; constant
 	// presence would be a gimmick, so it mostly doesn't happen.
+	internal struct LookAwayStep
+	{
+		private bool facing;
+		private bool spent;
+		private int until;
+		private Vector2 start;
+		internal bool Active { get; private set; }
+
+		internal bool Observe(int now, bool visible, bool watched, Vector2 position)
+		{
+			if (!visible || watched)
+				Active = false;
+			else if (facing && !spent)
+			{
+				spent = Active = true;
+				start = position;
+				until = now + 18;
+			}
+			facing = visible && watched;
+			if (Active && (now >= until || Vector2.DistanceSquared(start, position) >= 48f * 48f))
+				Active = false;
+			return Active;
+		}
+	}
+
 	public class SauceGlobalNPC : GlobalNPC
 	{
 		public override bool InstancePerEntity => true;
@@ -66,6 +91,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		private TroopPerception perception;
 		private int watchFacingDwellUntilTick;
 		private bool watchFacingWasAway;
+		private LookAwayStep step;
+		private int observedFacing;
 		// Report bookkeeping (#55): where it came from, whose it
 		// was, and whether the report already landed. Killing the
 		// watcher before Withdraw completes means no report:
@@ -89,6 +116,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			perception = default;
 			watchFacingDwellUntilTick = 0;
 			watchFacingWasAway = false;
+			step = default;
 			reportFaction = Faction.Wilds;
 			reportArc = EntryArc.West;
 			reported = true;
@@ -112,6 +140,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			reportArc = ArcFrom(npc.Center - player.Center);
 			reported = false;
 			watchFacingDwellUntilTick = now + 60;
+			step = default;
 			watchFacingWasAway = !PlayerFacingWatcher(npc, player);
 			// Era-scaled weirdness (#55): pre-hardmode is curious
 			// (orbit/watch only, no feints even from tacticians),
@@ -189,10 +218,13 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			int now = (int)Main.GameUpdateCount;
-			if ((now + npc.whoAmI) % 20 != 0)
+			if (!step.Active && (now + npc.whoAmI) % 20 != 0)
 				return;
 			if (phase == SaucePhase.None)
+			{
+				step = default;
 				return;
+			}
 			bool completingWithdrawal = false;
 			if (now >= phaseUntilTick)
 			{
@@ -264,7 +296,12 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Go dark or sprint away and the snapshot stays
 			// behind you; the watcher watches where you were.
 			PerceptionVerdict verdict = Perception.Evaluate(npc, player);
-			if (dist < 1400f &&
+			bool experiment = phase == SaucePhase.Watch && config != null &&
+				config.AllowsLookAway(npc.type);
+			bool clear = !experiment || (dist < 1400f &&
+				Collision.CanHitLine(npc.position, npc.width, npc.height,
+					player.position, player.width, player.height));
+			if (clear && dist < 1400f &&
 				(verdict.State == PerceptionState.Perceived ||
 				 verdict.State == PerceptionState.Disabled))
 				perception = Snapshot(npc, player, now);
@@ -288,6 +325,24 @@ namespace MoonlitNeighbors.Common.NPCs
 				phase = SaucePhase.Withdraw;
 				phaseUntilTick = now + 60 * 4;
 			}
+
+			if (phase == SaucePhase.Watch && experiment)
+			{
+				bool visible = clear && facingCueObservable;
+				// Crossing the watcher without turning is not a facing cue.
+				if (!step.Active && !playerFacingIt && player.direction == observedFacing)
+					visible = false;
+				observedFacing = visible ? player.direction : 0;
+				if (step.Observe(now, visible, playerFacingIt, npc.Center))
+				{
+					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
+						perception.LastSeenCenter, 0.24f, 2, 0f,
+						SteerPriority.Normal, SteerOwner.Sauce);
+					return;
+				}
+			}
+			else
+				step.Observe(now, false, false, npc.Center);
 
 			switch (phase)
 			{

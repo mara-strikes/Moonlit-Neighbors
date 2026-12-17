@@ -2145,8 +2145,44 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"APPETITE DONE pass={pass} fail={fail}");
 		}
 
+		private static void LookAwayFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) pass++; else fail++;
+				Log($"LOOKAWAY {(ok ? "PASS" : "FAIL")} {name}");
+			}
+			LookAwayStep step = default;
+			Vector2 origin = Vector2.Zero;
+			Check("already away", !step.Observe(0, true, false, origin));
+			step.Observe(1, true, true, origin);
+			step.Observe(2, false, false, origin);
+			Check("hidden turn", !step.Observe(3, true, false, origin));
+			step.Observe(4, true, true, origin);
+			Check("visible turn", step.Observe(5, true, false, origin));
+			Check("look back", !step.Observe(6, true, true, origin));
+			Check("repeat", !step.Observe(7, true, false, origin));
+			LookAwayStep fresh = default;
+			fresh.Observe(0, true, true, origin);
+			fresh.Observe(1, true, false, origin);
+			step = fresh;
+			Check("wall or darkness", !step.Observe(2, false, false, origin));
+			step = fresh;
+			Check("distance", !step.Observe(2, true, false, new Vector2(48, 0)));
+			step = fresh;
+			Check("timeout", !step.Observe(19, true, false, origin));
+			Log($"LOOKAWAY DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+				Environment.GetEnvironmentVariable("HYSTEST_LOOKAWAY") == "1")
+			{
+				LookAwayFixture();
+				return;
+			}
 			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				Environment.GetEnvironmentVariable("HYSTEST_APPETITE") == "1")
 			{

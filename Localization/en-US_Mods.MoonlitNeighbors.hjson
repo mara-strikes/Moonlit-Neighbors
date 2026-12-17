@@ -172,6 +172,14 @@ Mods: {
 					Label: Scent strength
 					Tooltip: How strongly scent bends enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while scent trails are on.
 				}
+				LookAwayEnabled: {
+					Label: Step closer when unseen
+					Tooltip: A watcher that sees you turn away can take one short step closer. Looking back or breaking sight stops the step.
+				}
+				LookAwayOff: {
+					Label: Exclude watcher types
+					Tooltip: Listed types never step closer. Remove a type to inherit the world setting.
+				}
 				PresenceEnabled: {
 					Label: Presence watchers
 					Tooltip: Rarely, something stops at the edge of your light, watches, and leaves. If it gets away it reports a little, so attention rises slightly and its faction favours the way it came. Killing it stops the report. Optional experimental, on by default; off leaves the core enemy AI game intact.
