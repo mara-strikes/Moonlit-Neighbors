@@ -33,7 +33,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		Sauce,       // ambient watcher presence (Sauce.cs)
 		Affinity,    // environmental taste / mutual darkness (Affinities.cs)
 		Scent,       // pheromone gradient drift (Scent.cs)
-		Territory    // territorial predator edge stop / walk home (#129)
+		Hearing      // noise investigation, coarse anchor (Hearing.cs)
 	}
 
 	public enum SteerMode
@@ -144,6 +144,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			// all at the next order after an accepted revision.
 			if (AiPolicy.Resolve(npc, traits).Released)
 				return false;
+			// Hearing orders are exempt by design: their anchor is a
+			// coarse cell the NPC itself detected by ear, never an
+			// exact player position, so they cannot reveal anyone.
 			// Central perception gate (defence in depth): an
 			// order anchored on a player this enemy cannot
 			// perceive is rejected, whoever issued it. BiasAway

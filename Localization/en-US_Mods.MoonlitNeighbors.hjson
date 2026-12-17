@@ -73,13 +73,6 @@ Mods: {
 			PresetHardcoreDesc: Everything on, minimal mercy. You knew what you clicked.
 			PresetHoldTheTownDesc: Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.
 			PresetCustomDesc: Your own mix.
-			DamageScopeWorld: "{0}% (World)"
-			DamageScopeNeutral: "{0}% (Neutral)"
-			DamageScopeNeutralCalm: 100% (Neutral, Calm)
-			DamageScopePersonal: "{0}% (Personal)"
-			DamageScopePersonalClamped: "{0}% (Personal, clamped to host {1}-{2}%)"
-			DamageScopeWorldDenied: "{0}% (World, host disallows personal)"
-			DamageStatusNotice: "PvE damage: Outgoing {0}, Incoming {1}."
 		}
 		Configs: {
 			MoonlitNeighborsServerConfig: {
@@ -103,10 +96,6 @@ Mods: {
 				CritterWarningsEnabled: {
 					Label: Critter warnings
 					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read. On Calm they only turn to face trouble, no panic. On by default.
-				}
-				TerritoryEnabled: {
-					Label: Territorial predators
-					Tooltip: Wild predators claim a home range and stop a chase at its edge. Leave the territory and stay out for a minute and they lose interest and walk home. Off leaves them exactly as vanilla. On by default.
 				}
 				ForecastEnabled: {
 					Label: Dusk forecast
@@ -136,22 +125,6 @@ Mods: {
 					Label: Flee chance
 					Tooltip: How readily smart enemies break and run when mauled or leaderless. Dumb enemies never flee either way. 1 is normal.
 				}
-				PreyPreferencesEnabled: {
-					Label: Enable prey preferences
-					Tooltip: Allow listed groups to score potential prey. This does not start hunts. A predator type with zero preference weight never selects prey.
-				}
-				PreyGroups: {
-					Label: Predator groups
-					Tooltip: Choose wild critters and weaker enemies separately. Unlisted groups have no prey. The last rule for a group wins. Weaker enemies must have both lower maximum life and lower base damage.
-				}
-				AppetiteEnabled: {
-					Label: Track creature hunger
-					Tooltip: Track hunger for eligible enemies while they are alive. This alone does not change movement or combat. Turning it off clears hunger.
-				}
-				CowerEnabled: {
-					Label: Witnessed-loss cowering
-					Tooltip: When a frightened survivor clearly sees a nearby ally fall, it may briefly step behind another ally or back away if alone. Steer-only, no stun or stat changes. Optional experimental, off by default.
-				}
 				HollowHoursEnabled: {
 					Label: Hollow hours
 					Tooltip: Rare nights where out-of-place enemies turn up and the lamps flicker. Off means never. Optional experimental, on by default; off leaves the core enemy AI game intact.
@@ -176,22 +149,6 @@ Mods: {
 					Label: Affinity strength
 					Tooltip: How strongly tastes and darkness bend enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Never overrides raids, fleeing, or tactics. Optional experimental; only matters while affinities or mutual darkness are on.
 				}
-				LightDetectionStrength: {
-					Label: Light detection strength
-					Tooltip: '''
-						Separately (#127), how much light taste bends sight: light-lovers spot you further in the light, light-haters further in the dark.
-						1 is normal, 0 removes that bend only, base darkness sight still applies. 2 is theatrical.
-						Optional experimental; only matters while mutual darkness is on. Does not change how enemies steer around light.
-					'''
-				}
-				LightAvoidanceStrength: {
-					Label: Light avoidance strength
-					Tooltip: '''
-						Separately (#127), how strongly enemies steer by light: light-haters flee bright places, light-lovers drift to glow.
-						1 is normal, 0 removes light steering only, other tastes and all sight still apply. 2 is theatrical.
-						Optional experimental; only matters while affinities are on. Does not change how far enemies can see.
-					'''
-				}
 				ScentEnabled: {
 					Label: Scent trails
 					Tooltip: The world remembers where things happened, in smell. Death, danger, food, and town leave trails that decay over minutes. The evils read them strongest and come to killing fields, wild things mostly follow food and flee danger, dumb enemies follow attractive scent and ignore warnings, smart ones read danger and give it room. Works in the dark, never overrides raids, fleeing, or tactics. Off means no scent at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
@@ -200,13 +157,13 @@ Mods: {
 					Label: Scent strength
 					Tooltip: How strongly scent bends enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while scent trails are on.
 				}
-				LookAwayEnabled: {
-					Label: Step closer when unseen
-					Tooltip: A watcher that sees you turn away can take one short step closer. Looking back or breaking sight stops the step.
+				HearingEnabled: {
+					Label: Hearing
+					Tooltip: Enemies that have not seen you still hear nearby noise. Gunfire, mining and loud swings draw them to the neighbourhood of the sound, where they stop and look around. They learn nothing exact: no position, no target, and walls and rain muffle the sound. Dumb enemies ignore noise. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
-				LookAwayOff: {
-					Label: Exclude watcher types
-					Tooltip: Listed types never step closer. Remove a type to inherit the world setting.
+				HearingStrength: {
+					Label: Hearing strength
+					Tooltip: How strongly nearby noise draws unperceiving enemies to investigate. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while hearing is on.
 				}
 				PresenceEnabled: {
 					Label: Presence watchers
@@ -236,20 +193,11 @@ Mods: {
 					Label: Per-creature rules
 					Tooltip: Sparse rules for individual creature types. A rule set to Inherit changes nothing. A creature already in a fight picks up a changed rule at its next think, with no restart. A rule for a creature from a mod that is not loaded stays saved and inactive until that mod returns.
 				}
-				AffinityTypeRules: {
-					Label: Per-creature affinity overrides
-					Tooltip: Sparse affinity overrides for individual creature types. A rule only replaces the axes it flags, the rest of the creature's profile still comes from the global table. A row with no flags does nothing.
-				}
-				NumericTypeRules: {
-					Label: Per-creature numeric defaults
-					Tooltip: Hunger rate is appetite units per 60 simulation ticks (0 to 10, default 1). Prey preference is a multiplier (0 to 5, zero excludes, default 1). Home radius is in tiles (0 to 200, default 32). Pursuit lasts 0 to 3600 ticks after the last observation. Zero stops pursuit immediately. Clear Override Pursuit Ticks to inherit the default six seconds.
-				}
 			}
 			MoonlitNeighborsClientConfig: {
 				DisplayName: Personal Settings
 				Headers: {
 					PersonalPressure: Just you
-					PersonalBalance: Personal PvE damage
 				}
 				PersonalPressure: {
 					Label: Personal pressure
@@ -258,22 +206,6 @@ Mods: {
 				ChattinessLevel: {
 					Label: Chattiness
 					Tooltip: Silent means no messages from this mod. Vanilla means warnings and outcomes only. Chatty adds dawn aftermath and leader callouts.
-				}
-				OverrideOutgoingPvEDamage: {
-					Label: Override outgoing PvE damage
-					Tooltip: Off inherits the world outgoing PvE damage setting. On replaces it with your personal percentage when allowed by the host, clamped to host limits.
-				}
-				PersonalOutgoingPvEDamage: {
-					Label: Personal outgoing PvE damage
-					Tooltip: Damage you deal to ordinary hostile enemies when personal override is on and allowed by the host. 100 is neutral. Never multiplies with the world setting.
-				}
-				OverrideIncomingPvEDamage: {
-					Label: Override incoming PvE damage
-					Tooltip: Off inherits the world incoming PvE damage setting. On replaces it with your personal percentage when allowed by the host, clamped to host limits.
-				}
-				PersonalIncomingPvEDamage: {
-					Label: Personal incoming PvE damage
-					Tooltip: Damage you take from ordinary hostile enemies when personal override is on and allowed by the host. 100 is neutral. Never multiplies with the world setting.
 				}
 			}
 		}

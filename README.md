@@ -69,6 +69,7 @@ the mod argues with you only as much as you let it.
   Critters scatter before trouble and drift home after it.
   None of this changes anyone's damage or health, yours included.
 - **Scent trails.** Death, danger, food, and town leave scent that decays. The evils are drawn to killing fields, the hallow is repelled, dumb things follow their nose, cunning things read the warnings. Smell works in the dark, coarse and gradient-only, so it never defeats mutual darkness.
+- **Hearing.** A loud shot, a swing, mining out a wall: an enemy that has not seen you investigates the neighbourhood of the sound and stops there, unsure whether it was anything. Walls and rain muffle it, and it never learns exactly where you are. Dumb things ignore noise.
 - **Per-player pressure.** In multiplayer, each player sets how much
   the horde cares about them. A new player and a veteran can share a
   world without one of them having a miserable time.

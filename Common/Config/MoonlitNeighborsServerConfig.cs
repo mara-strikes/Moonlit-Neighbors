@@ -264,6 +264,19 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float ScentStrength;
 
+		// Hearing (#130): nearby loud actions draw a coarse
+		// investigation. An enemy that has not perceived the
+		// player walks to the neighbourhood of the noise and stops;
+		// it learns nothing exact. Default on.
+		[DefaultValue(true)]
+		public bool HearingEnabled;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float HearingStrength;
+
 		// Presence watchers (#55): rare ambient enemies that watch
 		// and withdraw, and report a little if they get away.
 		// Default on; frequency 0 is off in practice.
