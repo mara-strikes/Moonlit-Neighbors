@@ -172,6 +172,22 @@ Mods: {
 					Label: Affinity strength
 					Tooltip: How strongly tastes and darkness bend enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Never overrides raids, fleeing, or tactics. Optional experimental; only matters while affinities or mutual darkness are on.
 				}
+				LightDetectionStrength: {
+					Label: Light detection strength
+					Tooltip: '''
+						Separately (#127), how much light taste bends sight: light-lovers spot you further in the light, light-haters further in the dark.
+						1 is normal, 0 removes that bend only, base darkness sight still applies. 2 is theatrical.
+						Optional experimental; only matters while mutual darkness is on. Does not change how enemies steer around light.
+					'''
+				}
+				LightAvoidanceStrength: {
+					Label: Light avoidance strength
+					Tooltip: '''
+						Separately (#127), how strongly enemies steer by light: light-haters flee bright places, light-lovers drift to glow.
+						1 is normal, 0 removes light steering only, other tastes and all sight still apply. 2 is theatrical.
+						Optional experimental; only matters while affinities are on. Does not change how far enemies can see.
+					'''
+				}
 				ScentEnabled: {
 					Label: Scent trails
 					Tooltip: The world remembers where things happened, in smell. Death, danger, food, and town leave trails that decay over minutes. The evils read them strongest and come to killing fields, wild things mostly follow food and flee danger, dumb enemies follow attractive scent and ignore warnings, smart ones read danger and give it room. Works in the dark, never overrides raids, fleeing, or tactics. Off means no scent at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
