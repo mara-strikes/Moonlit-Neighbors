@@ -98,6 +98,32 @@ namespace MoonlitNeighbors.Common.Config
 		public int PursuitTicks = 360;
 	}
 
+	// Day/night approach weight for voluntary approach decisions (#132).
+	// Neutral weight is 1 (multiplicative identity), off-path values
+	// follow the chosen bias while keeping other systems unchanged.
+	public class PhaseWeightTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(false)]
+		public bool OverrideDayWeight;
+		[Range(0f, 5f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float DayWeight;
+
+		[DefaultValue(false)]
+		public bool OverrideNightWeight;
+		[Range(0f, 5f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float NightWeight;
+
+		public static float Inherit => 1f;
+	}
+
 	// World rules. The host sets these; clients inherit them.
 	// Scope, tightened for testers: the core mod is enemy AI --
 	// director, probes, raids, adaptation, faction memory -- and
