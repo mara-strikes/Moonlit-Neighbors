@@ -43,6 +43,25 @@ namespace MoonlitNeighbors.Common.Ambient
 		private static int _lingerTicks;
 		private static long _lastScanTick = -1;
 
+		// Chunked-scan pending state (issue #135). The town scan walks
+		// NPC slots on the EcologyScheduler budget: partial chunks
+		// only accumulate here, and HousedNpcCount / HasTown /
+		// TownAnchor / the alert decision publish together, only
+		// when the completing chunk lands. A scan abandoned by a
+		// world change is Reset and its pending state dropped with
+		// it, so a stale average can never publish into a new world.
+		private static Vector2 _pendingSum;
+		private static int _pendingCount;
+		private static bool _pendingBossNear;
+		// Cached housed homes from the last completed scan, in
+		// slot order. ShelterFor reads this instead of rescanning:
+		// it was called per town NPC per FriendlyAI think, each
+		// call a full maxNPCs walk, for homeless NPCs only.
+		private static readonly System.Collections.Generic.List<Vector2>
+			_HousedHomes = new System.Collections.Generic.List<Vector2>();
+		private static readonly System.Collections.Generic.List<Vector2>
+			_PendingHomes = new System.Collections.Generic.List<Vector2>();
+
 		/// <summary>
 		/// Director hook: raise the town alert for probes/raids.
 		/// Safe to call repeatedly; the longest remaining duration wins.
@@ -71,7 +90,13 @@ namespace MoonlitNeighbors.Common.Ambient
 			if (_externalAlertTicks > 0)
 				_externalAlertTicks--;
 
-			if (!PerfSystem.AmbientDue(ScanInterval, phase: 0))
+			// An in-progress scan continues every tick until it
+			// completes, whatever the start cadence says this tick
+			// (issue #135): gating a continuation on AmbientDue
+			// could postpone publishing past the next scan start.
+			bool continuing = EcologyScheduler.InProgress(
+				EcologyScheduler.LaneTown);
+			if (!continuing && !PerfSystem.AmbientDue(ScanInterval, phase: 0))
 			{
 				// Alert state still needs its linger countdown between scans.
 				if (!IsAlert && _externalAlertTicks > 0)
@@ -88,30 +113,69 @@ namespace MoonlitNeighbors.Common.Ambient
 				? ScanInterval
 				: (int)Math.Min(now - _lastScanTick, 60 * 10);
 			_lastScanTick = now;
-			ScanTown();
-			UpdateAlert(elapsed);
+			// Chunked scan (issue #135): one budget-limited slice
+			// per tick. Only the completing chunk publishes, and
+			// the alert decision below runs then, once, against
+			// the fresh pending boss test.
+			if (StepScan())
+			{
+				PublishScan();
+				UpdateAlert(elapsed);
+			}
 		}
 
-		private static void ScanTown()
+		// One budget-limited slice of the town scan. Non-completing
+		// chunks only accumulate into pending state. Started from
+		// a fresh scan, pending is cleared first; a continuation
+		// chunk keeps accumulating. The boss-near test folded in
+		// here replaces UpdateAlert's second full walk, against
+		// the published anchor, which is at most one scan old.
+		private static bool StepScan()
 		{
-			Vector2 sum = Vector2.Zero;
-			int count = 0;
-
-			for (int i = 0; i < Main.maxNPCs; i++)
+			if (!EcologyScheduler.InProgress(EcologyScheduler.LaneTown))
+			{
+				_pendingSum = Vector2.Zero;
+				_pendingCount = 0;
+				_pendingBossNear = false;
+				_PendingHomes.Clear();
+			}
+			bool completed = EcologyScheduler.Step(
+				EcologyScheduler.LaneTown, Main.maxNPCs,
+				out int start, out int end);
+			for (int i = start; i < end; i++)
 			{
 				NPC npc = Main.npc[i];
-				if (!npc.active || !npc.townNPC || npc.homeless)
+				if (!npc.active)
 					continue;
-				// Home tile centre. Layout-agnostic on purpose: wherever
-				// vanilla let them live is home, whatever it looks like.
-				sum += new Vector2(npc.homeTileX * 16f + 8f, npc.homeTileY * 16f + 8f);
-				count++;
+				if (npc.townNPC && !npc.homeless)
+				{
+					// Home tile centre. Layout-agnostic on purpose: wherever
+					// vanilla let them live is home, whatever it looks like.
+					var home = new Vector2(
+						npc.homeTileX * 16f + 8f, npc.homeTileY * 16f + 8f);
+					_pendingSum += home;
+					_pendingCount++;
+					_PendingHomes.Add(home);
+				}
+				if (npc.boss && !npc.friendly && HasTown
+					&& Vector2.DistanceSquared(npc.Center, TownAnchor)
+						< BossAlertRadius * BossAlertRadius)
+					_pendingBossNear = true;
 			}
+			return completed;
+		}
 
-			HousedNpcCount = count;
-			HasTown = count > 0;
-			if (HasTown)
-				TownAnchor = sum / count;
+		// The completing chunk's one publish point: count, anchor
+		// and cached homes change together. An empty pending
+		// scan clears the town (and its stale anchor) honestly.
+		private static void PublishScan()
+		{
+			HousedNpcCount = _pendingCount;
+			HasTown = _pendingCount > 0;
+			TownAnchor = HasTown ? _pendingSum / _pendingCount : Vector2.Zero;
+			_HousedHomes.Clear();
+			_HousedHomes.AddRange(_PendingHomes);
+			_PendingHomes.Clear();
 		}
 
 		private static void UpdateAlert(int elapsedTicks)
@@ -121,21 +185,12 @@ namespace MoonlitNeighbors.Common.Ambient
 				|| Main.eclipse
 				|| Main.invasionType > 0;
 
-			if (!danger && HasTown)
-			{
-				// A boss only scares the town if it is actually near it;
-				// a boss fight across the map should not empty the streets.
-				for (int i = 0; i < Main.maxNPCs; i++)
-				{
-					NPC npc = Main.npc[i];
-					if (npc.active && npc.boss
-						&& Vector2.DistanceSquared(npc.Center, TownAnchor) < BossAlertRadius * BossAlertRadius)
-					{
-						danger = true;
-						break;
-					}
-				}
-			}
+			// A boss only scares the town if it is actually near it;
+			// a boss fight across the map should not empty the streets.
+			// The pending test was folded into this scan's chunks
+			// (issue #135), so no second walk is needed here.
+			if (!danger && _pendingBossNear)
+				danger = true;
 
 			if (danger)
 			{
@@ -161,19 +216,18 @@ namespace MoonlitNeighbors.Common.Ambient
 		{
 			if (!npc.homeless)
 				return new Vector2(npc.homeTileX * 16f + 8f, npc.homeTileY * 16f + 8f);
-			// Homeless: nearest housed home, never the multi-town
-			// average midpoint in the wilderness.
+			// Homeless: nearest housed home from the last completed
+			// scan's cache (issue #135), never the multi-town
+			// average midpoint in the wilderness, and never a fresh
+			// maxNPCs walk per caller. The cache holds at most the
+			// housed population. No completed scan yet: nowhere
+			// better than here.
 			Vector2 best = npc.Center;
 			float bestDist = float.MaxValue;
-			for (int i = 0; i < Main.maxNPCs; i++)
+			for (int i = 0; i < _HousedHomes.Count; i++)
 			{
-				NPC other = Main.npc[i];
-				if (!other.active || !other.townNPC || other.homeless)
-					continue;
-				var home = new Vector2(other.homeTileX * 16f + 8f,
-					other.homeTileY * 16f + 8f);
-				float d = Vector2.DistanceSquared(home, npc.Center);
-				if (d < bestDist) { bestDist = d; best = home; }
+				float d = Vector2.DistanceSquared(_HousedHomes[i], npc.Center);
+				if (d < bestDist) { bestDist = d; best = _HousedHomes[i]; }
 			}
 			return best;
 		}
@@ -195,10 +249,19 @@ namespace MoonlitNeighbors.Common.Ambient
 		{
 			IsAlert = false;
 			HasTown = false;
+			TownAnchor = Vector2.Zero;
 			HousedNpcCount = 0;
 			_externalAlertTicks = 0;
 			_lingerTicks = 0;
 			_lastScanTick = -1;
+			// Abandon any half-walked scan and drop its pending
+			// state: it must never publish into the next world.
+			EcologyScheduler.Reset(EcologyScheduler.LaneTown);
+			_pendingSum = Vector2.Zero;
+			_pendingCount = 0;
+			_pendingBossNear = false;
+			_PendingHomes.Clear();
+			_HousedHomes.Clear();
 		}
 	}
 }

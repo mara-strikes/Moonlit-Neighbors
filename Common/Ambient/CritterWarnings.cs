@@ -476,6 +476,28 @@ namespace MoonlitNeighbors.Common.Ambient
 		private static float _externalStrength;
 		private static int _externalTicks;
 
+		// Chunked-scan pending state (issue #135). One flattened
+		// scan: slots for bosses, then one slot band per player
+		// for the invasion nearest search. Pending centres and
+		// the directionless flag publish only when the completing
+		// chunk lands; TrySample keeps reading the previous
+		// complete list until then. The scan start snapshots the
+		// invasion switch and usable players, so a mid-scan
+		// change cannot reshape the bands.
+		private static readonly System.Collections.Generic.List<Vector2>
+			_PendingCenters = new System.Collections.Generic.List<Vector2>();
+		private static bool _pendingDirectionless;
+		private static bool _scanInvasion;
+		private static int _scanPlayers;
+		private static readonly Vector2[] _scanPlayerCenters =
+			new Vector2[Main.maxPlayers];
+		private static readonly float[] _scanBestDist =
+			new float[Main.maxPlayers];
+		private static readonly Vector2[] _scanBestCenter =
+			new Vector2[Main.maxPlayers];
+		private static readonly bool[] _scanHasBest =
+			new bool[Main.maxPlayers];
+
 		/// <summary>
 		/// Director hook: register a probe/raid position critters should
 		/// react to. Strength 0..1, lasts <paramref name="ticks"/> ticks.
@@ -501,46 +523,110 @@ namespace MoonlitNeighbors.Common.Ambient
 				return;
 			if (_externalTicks > 0)
 				_externalTicks--;
-			if (!PerfSystem.AmbientDue(RefreshInterval, phase: 15))
+			// Continuation chunks run every tick (issue #135);
+			// only scan starts wait for the refresh cadence.
+			bool continuing = EcologyScheduler.InProgress(
+				EcologyScheduler.LaneThreat);
+			if (!continuing && !PerfSystem.AmbientDue(
+					RefreshInterval, phase: 15))
 				return;
+			if (StepScan())
+				PublishScan();
+		}
 
-			_threatCenters.Clear();
-			_hasThreat = false;
-			_directionless = Main.bloodMoon || Main.eclipse;
+		// Scan shape: band 0 is the boss pass over all slots.
+		// Each usable player then owns one band of the same slot
+		// range for the invasion nearest search. Unusable players
+		// are snapshotted out at scan start, so the scheduler
+		// SkipTo below is only a guard, never the plan.
+		private static int ScanTotal =>
+			Main.maxNPCs * (1 + _scanPlayers);
 
-			// Bosses first, then invasion hostiles nearest a player
-			// or town. First-hostile-anywhere gave critters a threat
-			// centre across the map. Capped list, sampled nearest.
-			for (int i = 0; i < Main.maxNPCs && _threatCenters.Count < 8; i++)
+		private static void BeginScan()
+		{
+			_PendingCenters.Clear();
+			_pendingDirectionless = Main.bloodMoon || Main.eclipse;
+			_scanInvasion = Main.invasionType > 0;
+			_scanPlayers = 0;
+			if (_scanInvasion)
 			{
-				NPC npc = Main.npc[i];
-				if (npc.active && npc.boss && !npc.friendly)
-					_threatCenters.Add(npc.Center);
-			}
-			if (Main.invasionType > 0)
-			{
-				// Nearest invasion hostile to each active player.
-				for (int pi = 0; pi < Main.maxPlayers &&
-					_threatCenters.Count < 8; pi++)
+				for (int pi = 0; pi < Main.maxPlayers; pi++)
 				{
 					Player player = Main.player[pi];
 					if (player == null || !player.active || player.dead)
 						continue;
-					NPC best = null;
-					float bestDist = float.MaxValue;
-					for (int i = 0; i < Main.maxNPCs; i++)
-					{
-						NPC npc = Main.npc[i];
-						if (!npc.active || npc.friendly || npc.townNPC || npc.boss)
-							continue;
-						float d = Vector2.DistanceSquared(npc.Center, player.Center);
-						if (d < bestDist) { bestDist = d; best = npc; }
-					}
-					if (best != null)
-						_threatCenters.Add(best.Center);
+					_scanPlayerCenters[_scanPlayers] = player.Center;
+					_scanBestDist[_scanPlayers] = float.MaxValue;
+					_scanBestCenter[_scanPlayers] = Vector2.Zero;
+					_scanHasBest[_scanPlayers] = false;
+					_scanPlayers++;
 				}
 			}
+		}
+
+		private static bool StepScan()
+		{
+			bool starting = !EcologyScheduler.InProgress(
+				EcologyScheduler.LaneThreat);
+			if (starting)
+				BeginScan();
+			bool completed = EcologyScheduler.Step(
+				EcologyScheduler.LaneThreat, ScanTotal,
+				out int start, out int end);
+			for (int idx = start; idx < end; idx++)
+			{
+				NPC npc = Main.npc[idx % Main.maxNPCs];
+				// Bosses first, then invasion hostiles nearest a
+				// player. First-hostile-anywhere gave critters a
+				// threat centre across the map. Capped list,
+				// sampled nearest. Cap is checked per pending add.
+				int band = idx / Main.maxNPCs;
+				if (band == 0)
+				{
+					if (npc.active && npc.boss && !npc.friendly
+						&& _PendingCenters.Count < 8)
+						_PendingCenters.Add(npc.Center);
+				}
+				else if (_scanInvasion)
+				{
+					int pi = band - 1;
+					if (pi >= _scanPlayers || !npc.active
+						|| npc.friendly || npc.townNPC || npc.boss)
+						continue;
+					float d = Vector2.DistanceSquared(
+						npc.Center, _scanPlayerCenters[pi]);
+					if (d < _scanBestDist[pi])
+					{
+						_scanBestDist[pi] = d;
+						_scanBestCenter[pi] = npc.Center;
+						_scanHasBest[pi] = true;
+					}
+				}
+			}
+			return completed;
+		}
+
+		// The completing chunk's one publish point. Collection
+		// order matches the old scan: boss centres in slot order,
+		// then each player's nearest invasion hostile, stopping
+		// at the same 8-centre cap. Directionless arrives with
+		// the same publish, so one refresh is never half-visible.
+		private static void PublishScan()
+		{
+			_threatCenters.Clear();
+			_threatCenters.AddRange(_PendingCenters);
+			if (_scanInvasion)
+			{
+				for (int pi = 0; pi < _scanPlayers
+					&& _threatCenters.Count < 8; pi++)
+				{
+					if (_scanHasBest[pi])
+						_threatCenters.Add(_scanBestCenter[pi]);
+				}
+			}
+			_directionless = _pendingDirectionless;
 			_hasThreat = _threatCenters.Count > 0;
+			_PendingCenters.Clear();
 		}
 
 		/// <summary>
@@ -612,6 +698,25 @@ namespace MoonlitNeighbors.Common.Ambient
 			_threatCenters.Clear();
 			_directionless = false;
 			_externalTicks = 0;
+			ExternalResetPendingState();
+		}
+
+		// A half-walked scan must never publish into the next
+		// world (issue #135): drop the lane and every pending
+		// centre with it, on unload and only there.
+		private static void ExternalResetPendingState()
+		{
+			EcologyScheduler.Reset(EcologyScheduler.LaneThreat);
+			_PendingCenters.Clear();
+			_pendingDirectionless = false;
+			_scanInvasion = false;
+			_scanPlayers = 0;
+			for (int pi = 0; pi < Main.maxPlayers; pi++)
+			{
+				_scanBestCenter[pi] = Vector2.Zero;
+				_scanBestDist[pi] = float.MaxValue;
+				_scanHasBest[pi] = false;
+			}
 		}
 	}
 }
