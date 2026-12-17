@@ -2207,8 +2207,34 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"PREY DONE pass={pass} fail={fail}");
 		}
 
+		private static void PhaseYieldFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) pass++; else fail++;
+				Log($"YIELD {(ok ? "PASS" : "FAIL")} {name}");
+			}
+			ulong actor = 0, sibling = 0;
+			Check("dash", SteerGlobalNPC.UpdateYield(ref actor, 10, 90) &&
+				actor == 100 && sibling == 0);
+			Check("shorter", SteerGlobalNPC.UpdateYield(ref actor, 20, 10) && actor == 100);
+			Check("extend", SteerGlobalNPC.UpdateYield(ref actor, 30, 100) && actor == 130);
+			Check("bounds", !SteerGlobalNPC.UpdateYield(ref actor, 50, 601) &&
+				!SteerGlobalNPC.UpdateYield(ref actor, 50, -1) && actor == 130);
+			Check("early release", SteerGlobalNPC.UpdateYield(ref actor, 60, 0) && actor == 0);
+			Check("invalid instance", !SteerGlobalNPC.RequestPhaseYield(null, 10));
+			Log($"YIELD DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+				Environment.GetEnvironmentVariable("HYSTEST_PHASE_YIELD") == "1")
+			{
+				PhaseYieldFixture();
+				return;
+			}
 			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				Environment.GetEnvironmentVariable("HYSTEST_PREY_MATRIX") == "1")
 			{

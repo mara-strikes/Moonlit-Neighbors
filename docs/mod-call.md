@@ -1,5 +1,26 @@
 # Mod.Call integration guide
 
+## Scripted phases on a registered enemy
+
+From a live ModNPC on the server or in single player, call once when
+the scripted phase starts. Pass the instance itself, not its type ID.
+
+```cs
+if (ModLoader.TryGetMod("MoonlitNeighbors", out var moonlit))
+{
+    bool accepted = moonlit.Call("PhaseYieldV1", this, 90) is true;
+}
+```
+
+The duration is 1–600 simulation ticks. Another request extends the
+deadline only if it ends later. Pass 0 to release early. A successful
+request discards pending steering. The next normal decision uses current
+eligibility, including Vanilla and permanent OptOut. A sibling of the
+same type keeps its own behavior. No registration or state is saved by
+this call. A stale instance, client request or unsupported duration
+returns false. Older versions may return null for the unknown verb.
+This is a cooperative API. Instance checks do not authenticate the caller.
+
 Moonlit Neighbors classifies unknown modded enemies conservatively as
 `AmbientOnly` by default, so other mods work alongside it with zero
 integration code and no hard dependency (`modReferences`). When you want

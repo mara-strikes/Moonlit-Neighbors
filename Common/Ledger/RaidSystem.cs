@@ -1127,7 +1127,7 @@ namespace MoonlitNeighbors.Common.Ledger
 
 		public override void PostAI(NPC npc)
 		{
-			if (!IsRaid || npc.boss)
+			if (!IsRaid || npc.boss || SteerGlobalNPC.IsYielded(npc))
 				return;
 			// Policy release mid-role (#75): this type was set to
 			// Vanilla after the raid recruited it. Settle exactly

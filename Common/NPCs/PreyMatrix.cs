@@ -62,7 +62,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		internal static float Weight(NPC predator, NPC prey)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient || predator == prey ||
-				!Live(predator) || !Live(prey)) return 0f;
+				!Live(predator) || !Live(prey) || SteerGlobalNPC.IsYielded(predator) ||
+				SteerGlobalNPC.IsYielded(prey)) return 0f;
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null || !config.PreyPreferencesEnabled ||
 				config.Level == MoonlitNeighborsLevel.Calm) return 0f;

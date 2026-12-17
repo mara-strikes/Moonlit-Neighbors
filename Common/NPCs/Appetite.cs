@@ -43,6 +43,7 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		internal bool Sample(NPC npc)
 		{
+			if (SteerGlobalNPC.IsYielded(npc)) return false;
 			var traits = TraitClassifier.Classify(npc);
 			if (!AppetiteSystem.Enabled || traits.NeverFlees ||
 				traits.IsFriendly || traits.IsTown || traits.IsCritter ||

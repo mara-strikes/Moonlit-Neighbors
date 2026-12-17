@@ -68,6 +68,9 @@ namespace MoonlitNeighbors.Common.Features
 				{
 					case "version":
 						return ApiVersion;
+					case "phaseyieldv1":
+						return args.Length == 3 && args[1] is ModNPC actor &&
+							args[2] is int ticks && SteerGlobalNPC.RequestPhaseYield(actor, ticks);
 					case "registerenemy":
 						return RegisterEnemy(args);
 					case "registerfaction":

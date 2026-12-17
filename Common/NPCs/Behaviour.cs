@@ -823,7 +823,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		internal static bool Usable(NPC npc)
 		{
 			if (npc == null || !npc.active || npc.boss || npc.friendly ||
-				npc.townNPC || npc.life <= 0)
+				npc.townNPC || npc.life <= 0 || SteerGlobalNPC.IsYielded(npc))
 				return false;
 			var raid = npc.GetGlobalNPC<RaidNPC>();
 			if (raid.IsRaid && raid.Retreating)

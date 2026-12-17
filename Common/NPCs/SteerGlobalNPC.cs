@@ -76,9 +76,45 @@ namespace MoonlitNeighbors.Common.NPCs
 		private int releaseCheckTick = -1000;
 		private int releaseRevision = -1;
 
+		// Stored on this spawn, never keyed by type or a reusable slot.
+		private ulong yieldUntil;
+
+		internal static bool IsYielded(NPC npc) => npc.ModNPC != null &&
+			npc.GetGlobalNPC<SteerGlobalNPC>().yieldUntil > Main.GameUpdateCount;
+
+		internal static bool UpdateYield(ref ulong until, ulong now, int ticks)
+		{
+			if (ticks < 0 || ticks > 600) return false;
+			until = ticks == 0 ? 0 : Math.Max(until, now + (ulong)ticks);
+			return true;
+		}
+
+		internal static bool RequestPhaseYield(ModNPC actor, int ticks)
+		{
+			if (Main.netMode == NetmodeID.MultiplayerClient || actor == null) return false;
+			NPC npc = actor.NPC;
+			if (npc == null || !npc.active || npc.life <= 0 ||
+				(uint)npc.whoAmI >= (uint)Main.maxNPCs ||
+				!ReferenceEquals(Main.npc[npc.whoAmI], npc) ||
+				!ReferenceEquals(npc.ModNPC, actor)) return false;
+			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
+			if (ticks != 0)
+			{
+				var traits = TraitClassifier.Classify(npc);
+				if (!traits.IsRegistered || traits.NeverFlees ||
+					Behaviour.IsReleased(npc, traits)) return false;
+			}
+			if (ticks == 0 && steer.yieldUntil <= Main.GameUpdateCount) return false;
+			if (!UpdateYield(ref steer.yieldUntil, Main.GameUpdateCount, ticks)) return false;
+			ClearAllSteers(npc);
+			steer.releaseRevision = -1;
+			return true;
+		}
+
 		// Slot reuse must never inherit steer/cruise state (#37).
 		private void ResetState()
 		{
+			yieldUntil = 0;
 			mode = SteerMode.None;
 			anchor = Vector2.Zero;
 			weight = 0f;
@@ -126,7 +162,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			SteerPriority priority = SteerPriority.Normal,
 			SteerOwner owner = SteerOwner.None)
 		{
-			if (npc == null || !npc.active || mode == SteerMode.None)
+			if (npc == null || !npc.active || mode == SteerMode.None || IsYielded(npc))
 				return false;
 			if (float.IsNaN(anchor.X) || float.IsNaN(anchor.Y) ||
 				float.IsInfinity(anchor.X) || float.IsInfinity(anchor.Y) ||
@@ -236,6 +272,12 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Steering is authoritative. Clients see synced velocity.
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			if (yieldUntil > Main.GameUpdateCount) return;
+			if (yieldUntil != 0)
+			{
+				yieldUntil = 0;
+				releaseRevision = -1;
+			}
 			// Policy release (#75): a released NPC is entirely
 			// vanilla, including its homing. The verdict is
 			// cached and rechecked on a 20-tick stagger (and on

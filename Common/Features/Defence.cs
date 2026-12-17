@@ -690,7 +690,7 @@ namespace MoonlitNeighbors.Common.Features
 				NPC npc = Main.npc[i];
 				if (npc == null || !npc.active || npc.boss
 					|| !npc.GetGlobalNPC<RaidNPC>().IsRaid
-					|| npc.GetGlobalNPC<RaidNPC>().Retreating)
+					|| npc.GetGlobalNPC<RaidNPC>().Retreating || NPCs.SteerGlobalNPC.IsYielded(npc))
 					continue;
 				foreach (Point beacon in beacons)
 				{

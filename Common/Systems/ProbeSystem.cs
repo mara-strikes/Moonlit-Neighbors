@@ -99,7 +99,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public override void PostAI(NPC npc)
 		{
-			if (!isProbe || !npc.active)
+			if (!isProbe || !npc.active || NPCs.SteerGlobalNPC.IsYielded(npc))
 				return;
 			// A scout stuck in rock or fallen off a sky base must not
 			// hang around forever: after 90s it is gone, outcome escaped.
