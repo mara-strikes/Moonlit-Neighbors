@@ -1,7 +1,7 @@
 # Shipping checklist: what 9/10 takes
 
 Honest gates between here and a Workshop release people rate 9/10.
-Status as of 2026-12-14, after rebrand to Moonlit Neighbors
+Status as of 2026-12-17, after rebrand to Moonlit Neighbors
 (display + internal `MoonlitNeighbors`, repo
 mara-strikes/Moonlit-Neighbors). Rig-complete, not human-playtested.
 Historical rig results below apply to the builds tested. Recheck them
@@ -12,7 +12,7 @@ Everything below respects that order.
 
 ## Done, with evidence
 
-- [x] Full planned scope built. ~12,300 lines: director, probes, raids,
+- [x] Full planned scope built. ~21,700 lines: director, probes, raids,
       adaptation ledger, faction grudge/truce, nemesis leader, behaviour
       tiers, perception cache, mutual darkness, affinities, scent trails,
       watchers, summon/town/critter sense, hollow hours, tribute, presets,
@@ -26,11 +26,12 @@ Everything below respects that order.
 - [x] Economy fires in normal play. Fresh world, simulated normal early
       play: quiet night 1, probe night 2, raid night 4. Scouts precede
       raids, rest nights guaranteed at every level.
-- [x] Audit loop. 59 issues closed with rig evidence (incl. astra
-      round #57-58, #60-63). Six open: #55 presence frequency,
-      #59 first scout-to-raid readability, #64 earned-progression
-      compat, #65 Workshop face, #66 experimental feel,
-      #67 per-client localization.
+- [x] Audit loop. Astra round #57-58, #60-63 fixed; #55 presence,
+      #64 earned-progression compat, #67 per-client localization
+      closed with rig evidence. As of 2026-12-17: 99 issues open,
+      mostly feature/design backlog from free-seat waves, not release
+      blockers. Human gates still open: #59 first scout-to-raid
+      readability, #65 Workshop face, #66 experimental feel.
 - [x] Performance measured. 150 steered NPCs at ~0.88 ms/tick steady
       on the rig, frame-budget guard sheds ambient scans first.
 - [x] SeatBot playtest rig. Protocol bot joins the modded server as a
@@ -102,8 +103,8 @@ whether the player had seen the mod before.
 - [ ] Vanilla + Moonlit Neighbors alone (earned progression), full
       progression spot checks.
 - [x] Big content/QoL stack load + classifier + simulated-era soak
-      (see Done; 839 classified spawns). Still owed: earned-progression
-      play in that stack (#64), QoL client UI, classifier
+      (see Done; 839 classified spawns). Earned-progression
+      play in that stack done (#64); still owed: QoL client UI, classifier
       appropriateness on modded enemies, no tactic leakage onto
       unknown enemies, bosses untouched, wealth/capability proxy
       sane with modded gear prices.

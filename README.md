@@ -86,7 +86,7 @@ the mod argues with you only as much as you let it.
   if they can see it themselves or hear the shout.
 - **Watchers.** Rarely, a smart enemy stops at the edge of your
   light, watches for a few seconds, and leaves if you face it or
-  close in. Unlike a scout, a watcher currently leaves without reporting.
+  close in. A watcher that gets away draws a little more attention to your town; kill it and nothing is reported.
   Capped hard so it stays a moment, not a gimmick.
 - **Phobias and philias.** Enemies have tastes that fit what they
   are: hallow things lean toward light, dungeon things shy from
