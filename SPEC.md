@@ -102,6 +102,11 @@ NPC dialogue hints ("they've been watching the moat, you know"),
 raid warning text naming the faction's mood, visual tells (role icons
 or tint) so the player reads the squad at a glance.
 
+A separate transient observation buffer records only clearly witnessed
+jump dodges of ordinary shots from vanilla Skeleton Archers. It keeps at
+most two observations per archer and target for eight seconds; it does
+not alter aim, attacks, or read player input.
+
 ## Friendly AI
 
 - **Town NPCs:** shelter-seeking during raids/events, door discipline,
