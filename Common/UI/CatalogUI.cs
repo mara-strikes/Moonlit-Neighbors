@@ -529,14 +529,6 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
-		private void ClearPendingPaste()
-		{
-			pendingPaste = null;
-			pendingPreview = "";
-			if (pasteButton != null)
-				pasteButton.SetText("Paste");
-		}
-
 		private string NameOf(int type)
 		{
 			for (int i = 0; i < CreatureCatalog.Count; i++)
