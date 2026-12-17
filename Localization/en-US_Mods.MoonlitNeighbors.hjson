@@ -165,6 +165,14 @@ Mods: {
 					Label: Hearing strength
 					Tooltip: How strongly nearby noise draws unperceiving enemies to investigate. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while hearing is on.
 				}
+				EcologyEnabled: {
+					Label: Hunger and satiation
+					Tooltip: Spawned creatures get hungry. Hunger rises slowly while a creature is alive and unfed, feeding on a nearby kill lowers it, and a hungry creature follows food scent more strongly while a fed one mostly ignores it. Tracking only: no damage, health, drops or spawn changes. Off means no hunger at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
+				}
+				EcologyStrength: {
+					Label: Hunger speed
+					Tooltip: How fast hunger rises and falls. 1 is normal, 0.5 is a slow drift, 2 is fast. Optional experimental; only matters while hunger and satiation are on.
+				}
 				PresenceEnabled: {
 					Label: Presence watchers
 					Tooltip: Rarely, something stops at the edge of your light, watches, and leaves. If it gets away it reports a little, so attention rises slightly and its faction favours the way it came. Killing it stops the report. Optional experimental, on by default; off leaves the core enemy AI game intact.

@@ -228,6 +228,37 @@ namespace MoonlitNeighbors.Common.NPCs
 				profile.Town * MathF.Log(1f + s.Town));
 		}
 
+		// Hunger-weighted score (#136): the Food term is scaled by
+		// the creature's current hunger response, so a starving
+		// beast chases food scent harder and a satiated one barely
+		// reads it. With ecology off, or for an exempt creature,
+		// this is exactly Score: hunger never invents a pull that
+		// scent alone would not have made.
+		public static float ScoreHungry(Vector2 pos, ScentProfile profile,
+			float foodMultiplier)
+		{
+			if (foodMultiplier == 1f)
+				return Score(pos, profile);
+			ScentSample s = Sample(pos);
+			return profile.Sensitivity * (
+				profile.Death * MathF.Log(1f + s.Death) +
+				profile.Danger * MathF.Log(1f + s.Danger) +
+				profile.Food * foodMultiplier * MathF.Log(1f + s.Food) +
+				profile.Town * MathF.Log(1f + s.Town));
+		}
+
+		// Food response for a creature right now: 1 when ecology is
+		// off or the creature is exempt, otherwise the hunger curve
+		// for its tracked level (HungerGlobalNPC, spawn value until
+		// its first think lands).
+		public static float FoodMultiplierFor(NPC npc, EnemyTraits traits)
+		{
+			if (!Hunger.Enabled || !Hunger.Eligible(traits))
+				return 1f;
+			float level = npc.GetGlobalNPC<HungerGlobalNPC>().HungerLevel;
+			return Hunger.ResponseFor(npc, traits, level);
+		}
+
 		// Faction reading strength and sign. Evils strongest and
 		// attracted to death/danger; dungeon/hallow medium, signs
 		// opposed; wilds weak, food and fear only. The rest sit
@@ -362,9 +393,13 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (traits.IsCritter)
 			{
 				// Prey died here. Food first, death second:
-				// this is what draws the next predator in.
+				// this is what draws the next predator in. Nearby
+				// hungry creatures that could eat it feed on the
+				// spot (#136): their hunger drops now, and the
+				// scent food term above is what draws the rest in.
 				Scent.Deposit(npc.Center, ScentKind.Food, 0.8f);
 				Scent.Deposit(npc.Center, ScentKind.Death, 0.3f);
+				NotifyNearbyFed(npc.Center);
 				return;
 			}
 			if (traits.IsTown)
@@ -381,6 +416,39 @@ namespace MoonlitNeighbors.Common.NPCs
 					0.6f + 0.3f * MathF.Log10(Math.Max(10, npc.lifeMax)),
 					0.6f, 2f);
 			Scent.Deposit(npc.Center, ScentKind.Death, amount);
+		}
+
+		// Creatures in eating range of fresh prey feed on the spot
+		// (#136): drop their hunger. Bounded scan (the same class
+		// as the town-life neighbour passes), only on kills, never
+		// in the per-tick path. Orders and engaged creatures do not
+		// stop to eat: a fleeing or raiding creature leaves the kill
+		// for the hungry ones behind it.
+		private static void NotifyNearbyFed(Vector2 center)
+		{
+			if (!Hunger.Enabled)
+				return;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || config.EcologyStrength <= 0f)
+				return;
+			const float eatRangeSq = 320f * 320f;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				NPC other = Main.npc[i];
+				if (other == null || !other.active || other.life <= 0)
+					continue;
+				if (Vector2.DistanceSquared(other.Center, center) >
+					eatRangeSq)
+					continue;
+				EnemyTraits t = TraitClassifier.Classify(other);
+				if (!Hunger.Eligible(t))
+					continue;
+				var morale = other.GetGlobalNPC<MoraleGlobalNPC>();
+				if (morale.IsFleeing || morale.IsLeader || morale.IsScout ||
+					other.GetGlobalNPC<RaidNPC>().IsRaid)
+					continue;
+				other.GetGlobalNPC<HungerGlobalNPC>().NoteFed(Hunger.FeedDrop);
+			}
 		}
 
 		public override void OnHitByItem(NPC npc, Player player, Item item,
@@ -485,12 +553,18 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (profile.Sensitivity <= 0.01f)
 				return;
 
+			// Hunger bends the food term only (#136): a starving
+			// creature follows food scent harder, a fed one mostly
+			// ignores it. Ecology off or exempt reads at 1x, exactly
+			// the plain Score path below.
+			float foodMult = Scent.FoodMultiplierFor(npc, traits);
+
 			// Gradient ascent on smell: five samples, move toward
 			// the best-smelling neighbour if it beats here by
 			// enough to matter. The same rule walks a wilds beast
 			// out of a killing field (least-bad neighbour) and
 			// walks an evil into one (best neighbour).
-			float here = Scent.Score(npc.Center, profile);
+			float here = Scent.ScoreHungry(npc.Center, profile, foodMult);
 			Vector2 bestDir = Vector2.Zero;
 			float bestScore = here;
 			const float probe = 192f;
@@ -500,7 +574,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			Probe(new Vector2(0f, -probe));
 			void Probe(Vector2 offset)
 			{
-				float s = Scent.Score(npc.Center + offset, profile);
+				float s = Scent.ScoreHungry(npc.Center + offset, profile, foodMult);
 				if (s > bestScore) { bestScore = s; bestDir = offset; }
 			}
 
