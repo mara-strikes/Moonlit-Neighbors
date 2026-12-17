@@ -222,6 +222,10 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float PresenceFrequency;
 
+		// Brief, witnessed squad-loss reaction; opt-in and steer-only.
+		[DefaultValue(false)]
+		public bool CowerEnabled;
+
 		// ---- Creature AI defaults (#74) ----
 		// Installation defaults for the #73 policy layers. World
 		// rules and session rules layer over these; presets never

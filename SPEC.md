@@ -315,6 +315,9 @@ Enemies running away is interesting in raid/probe contexts and infuriating
 in grind contexts, so context decides:
 - Scouts, leaders, and mauled squads flee/retreat. That is the memory
   mechanic and the chase is the point.
+- Optional witnessed-loss cowering is off by default: one eligible,
+  visible survivor may briefly move behind a living ally, or back away
+  once if alone. It never outranks a retreat and does not freeze or stun.
 - Ambient enemies being farmed do not flee. Wounded ambient enemies may
   back off briefly, then re-engage; drops and spawn flow stay vanilla.
 - AFK farms keep working by default: a stationary/idle player gets

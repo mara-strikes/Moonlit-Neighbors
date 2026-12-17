@@ -32,7 +32,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		FarPressure, // async-multiplayer local pressure
 		Sauce,       // ambient watcher presence (Sauce.cs)
 		Affinity,    // environmental taste / mutual darkness (Affinities.cs)
-		Scent        // pheromone gradient drift (Scent.cs)
+		Scent,       // pheromone gradient drift (Scent.cs)
+		MoraleCower  // witnessed nearby loss reaction
 	}
 
 	public enum SteerMode

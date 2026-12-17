@@ -113,6 +113,11 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		private const int ChaseCapTicks = 60 * 15; // fleeing ends after ~15s
 		private const int FleeCooldownTicks = 60 * 20;
+		private const int CowerDurationTicks = 30;
+		private const int MaxCowerLineChecks = 12;
+		private const int MaxCowerCandidateChecks = 12;
+		private const float CowerRange = 800f;
+		private const float CoverRange = 240f;
 
 		private int recentDamage;       // damage taken in the last window
 		private int recentDamageTick;   // when the window started
@@ -132,15 +137,21 @@ namespace MoonlitNeighbors.Common.NPCs
 		// re-arming flee rolls every few seconds.
 		private int rolledAllyMax;
 		private int rolledHpBand;
+		private int cowerUntilTick;
+		private bool coweredThisEpisode;
+		private Vector2 cowerAnchor;
 
 		// Director marks. Scouts/leaders are existing enemies given a job;
 		// marking one is the only way an ambient-class enemy may flee.
 		public bool IsScout { get; private set; }
 		public bool IsLeader { get; private set; }
 		public bool IsFleeing => (int)Main.GameUpdateCount < fleeUntilTick;
+		public bool IsCowering => (int)Main.GameUpdateCount < cowerUntilTick;
+		internal int CowerUntilTick => cowerUntilTick;
+		internal bool CoweredThisEpisode => coweredThisEpisode;
 
 		// Slot reuse must never inherit marks/flee state (#37).
-		private void ResetState()
+		private void ResetState(NPC npc = null)
 		{
 			recentDamage = 0;
 			recentDamageTick = 0;
@@ -153,8 +164,13 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastAttackerTick = 0;
 			rolledAllyMax = 0;
 			rolledHpBand = 0;
+			cowerUntilTick = 0;
+			coweredThisEpisode = false;
+			cowerAnchor = Vector2.Zero;
 			IsScout = false;
 			IsLeader = false;
+			if (npc != null)
+				SteerGlobalNPC.ClearSteer(npc, SteerOwner.MoraleCower);
 		}
 
 		// Genuine recovery (or a served flee + cooldown) is the
@@ -165,6 +181,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			rolledAllyMax = 0;
 			rolledHpBand = 0;
+			coweredThisEpisode = false;
 		}
 
 		// Wound severity bands, deepest last. The scout (0.60)
@@ -179,9 +196,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			: hpFrac < 0.60f ? 1
 			: 0;
 
-		public override void SetDefaults(NPC npc) => ResetState();
+		public override void SetDefaults(NPC npc) => ResetState(npc);
 
-		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
+		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState(npc);
 
 		// Marking is guarded (#51): the never-flee classes stay
 		// never-flee even if a caller wires a mark onto the
@@ -278,35 +295,110 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			ClearCower(npc);
 			EnemyTraits traits = TraitClassifier.Classify(npc);
 			if (traits.Handling != Handling.MayFlee)
 				return;
+			bool cowerEnabled = CowerFeatureEnabled() &&
+				!AiPolicy.Resolve(npc, traits).Released;
 			// Squad mauling: nearby may-flee survivors notice.
 			int now = (int)Main.GameUpdateCount;
+			NPC firstAlly = null;
+			NPC cowerer = null;
+			NPC coverAlly = null;
+			int nearbyAllies = 0;
+			int lineChecks = 0;
+			int candidateChecks = 0;
 			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC other = Main.npc[i];
-				if (!other.active || other.whoAmI == npc.whoAmI)
+				if (!other.active || other.life <= 0 ||
+					other.whoAmI == npc.whoAmI)
 					continue;
-				if (Vector2.DistanceSquared(other.Center, npc.Center) > 800f * 800f)
+				if (Vector2.DistanceSquared(other.Center, npc.Center) >
+					CowerRange * CowerRange)
 					continue;
 				EnemyTraits otherTraits = TraitClassifier.Classify(other);
 				var morale = other.GetGlobalNPC<MoraleGlobalNPC>();
-				if (otherTraits.Handling != Handling.MayFlee &&
-					!morale.IsScout && !morale.IsLeader)
+				bool moraleParticipant =
+					otherTraits.Handling == Handling.MayFlee ||
+					morale.IsScout || morale.IsLeader;
+				if (!cowerEnabled && !moraleParticipant)
 					continue;
 				if (ThreatLedger.FactionForNPC(other) !=
 					ThreatLedger.FactionForNPC(npc))
 					continue;
-				if (now - morale.allyDeathTick > 60 * 8)
-					morale.allyDeathsNearby = 0;
-				// Sliding window (#51): every ally death refreshes
-				// the tick. Anchoring decay to the first death
-				// wiped the count mid-mauling, 8s after it started
-				// however many had died since.
-				morale.allyDeathTick = now;
-				morale.allyDeathsNearby++;
+				if (moraleParticipant)
+				{
+					if (now - morale.allyDeathTick > 60 * 8)
+						morale.allyDeathsNearby = 0;
+					// Sliding window (#51): every ally death refreshes
+					// the tick. Anchoring decay to the first death
+					// wiped the count mid-mauling, 8s after it started
+					// however many had died since.
+					morale.allyDeathTick = now;
+					morale.allyDeathsNearby++;
+				}
+				if (!cowerEnabled)
+					continue;
+				bool canProvideCover = CanProvideCover(other, otherTraits);
+				if (canProvideCover)
+				{
+					nearbyAllies++;
+					if (firstAlly == null)
+						firstAlly = other;
+				}
+				if (cowerer != null)
+				{
+					if (other.whoAmI != cowerer.whoAmI &&
+						canProvideCover &&
+						coverAlly == null &&
+						Vector2.DistanceSquared(other.Center, cowerer.Center) <=
+							CoverRange * CoverRange &&
+						lineChecks < MaxCowerLineChecks)
+					{
+						lineChecks++;
+						if (Collision.CanHitLine(cowerer.Center, 1, 1,
+							other.Center, 1, 1))
+							coverAlly = other;
+					}
+					continue;
+				}
+				if (lineChecks >= MaxCowerLineChecks ||
+					candidateChecks >= MaxCowerCandidateChecks)
+					continue;
+				candidateChecks++;
+				if (!morale.CanCower(other, otherTraits))
+					continue;
+				lineChecks++;
+				if (Collision.CanHitLine(other.Center, 1, 1,
+					npc.Center, 1, 1))
+					cowerer = other;
 			}
+
+			if (!cowerEnabled || cowerer == null)
+				return;
+			if (coverAlly == null && firstAlly != null &&
+				firstAlly.whoAmI != cowerer.whoAmI &&
+				CanProvideCover(firstAlly,
+					TraitClassifier.Classify(firstAlly)) &&
+				Vector2.DistanceSquared(firstAlly.Center, cowerer.Center) <=
+					CoverRange * CoverRange &&
+				lineChecks < MaxCowerLineChecks)
+			{
+				lineChecks++;
+				if (Collision.CanHitLine(cowerer.Center, 1, 1,
+					firstAlly.Center, 1, 1))
+					coverAlly = firstAlly;
+			}
+
+			if (coverAlly == null && nearbyAllies > 1)
+				return;
+			Vector2 target = coverAlly != null
+				? BehindAlly(npc, coverAlly, cowerer)
+				: BackAwayFromLoss(npc, cowerer);
+			cowerer.GetGlobalNPC<MoraleGlobalNPC>().StartCower(
+				cowerer, target, now);
 		}
 
 		public override void PostAI(NPC npc)
@@ -315,6 +407,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 
 			int now = (int)Main.GameUpdateCount;
+			UpdateCower(npc, now);
 
 			// Expiry first: IsFleeing is already false at the cap, so
 			// checking it first made cooldown unreachable and flee
@@ -471,10 +564,116 @@ namespace MoonlitNeighbors.Common.NPCs
 		private void StartFleeing(NPC npc, Vector2 awayFrom)
 		{
 			int now = (int)Main.GameUpdateCount;
+			ClearCower(npc);
 			fleeUntilTick = now + ChaseCapTicks;
 			SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway, awayFrom,
 				SteerGlobalNPC.MaxWeight, ChaseCapTicks, 0f, SteerPriority.Critical);
 			npc.netUpdate = true;
+		}
+
+		private static bool CowerFeatureEnabled()
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			return config != null && config.CowerEnabled &&
+				config.Level != MoonlitNeighborsLevel.Calm;
+		}
+
+		private bool CanCower(NPC npc, EnemyTraits traits)
+		{
+			if (!CowerFeatureEnabled() || !BehaviourSystem.Usable(npc) ||
+				npc.justHit || npc.dontTakeDamage || IsFleeing)
+				return false;
+			bool marked = IsScout || IsLeader;
+			if ((traits.Handling != Handling.MayFlee && !marked) ||
+				traits.Handling == Handling.Exempt || traits.IsSegment ||
+				traits.IsEventEnemy || traits.IsBoss || traits.IsCritter ||
+				AiPolicy.Resolve(npc, traits).Released)
+				return false;
+			if (!marked && MoraleSystem.NearestPlayerIdle(npc.Center))
+				return false;
+			if (Main.invasionType > 0 || Main.bloodMoon || Main.eclipse ||
+				Main.pumpkinMoon || Main.snowMoon)
+				return false;
+			var behaviour = npc.GetGlobalNPC<BehaviourGlobalNPC>();
+			Intelligence tier = Behaviour.TierFor(npc, traits);
+			PanicMode panicChoice = tier == Intelligence.Dumb
+				? PanicMode.Frenzy
+				: tier == Intelligence.Tactician
+					? PanicMode.Flee
+					: Behaviour.FactionPanic(ThreatLedger.FactionForNPC(npc));
+			if (panicChoice != PanicMode.Flee ||
+				behaviour.Panic != PanicMode.None)
+				return false;
+			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
+			return !steer.IsSteering ||
+				steer.Owner == SteerOwner.MoraleCower ||
+				steer.Priority < SteerPriority.Normal;
+		}
+
+		private static bool CanProvideCover(NPC npc, EnemyTraits traits) =>
+			BehaviourSystem.Usable(npc) &&
+			traits.Handling != Handling.Exempt &&
+			!traits.IsSegment && !traits.IsEventEnemy &&
+			!traits.IsBoss && !traits.IsCritter;
+
+		private bool StartCower(NPC npc, Vector2 target, int now)
+		{
+			if (coweredThisEpisode ||
+				!CanCower(npc, TraitClassifier.Classify(npc)) ||
+				!SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
+					target, 0.18f, CowerDurationTicks, 0f,
+					SteerPriority.Normal, SteerOwner.MoraleCower))
+				return false;
+			coweredThisEpisode = true;
+			cowerUntilTick = now + CowerDurationTicks;
+			cowerAnchor = target;
+			npc.direction = target.X >= npc.Center.X ? 1 : -1;
+			npc.netUpdate = true;
+			return true;
+		}
+
+		internal void UpdateCower(NPC npc, int now)
+		{
+			if (cowerUntilTick == 0)
+				return;
+			if (now >= cowerUntilTick ||
+				!CanCower(npc, TraitClassifier.Classify(npc)))
+			{
+				ClearCower(npc);
+				return;
+			}
+			npc.direction = cowerAnchor.X >= npc.Center.X ? 1 : -1;
+			SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
+				cowerAnchor, 0.18f, Math.Min(2, cowerUntilTick - now),
+				0f, SteerPriority.Normal, SteerOwner.MoraleCower);
+		}
+
+		private void ClearCower(NPC npc)
+		{
+			bool wasCowering = cowerUntilTick != 0;
+			cowerUntilTick = 0;
+			cowerAnchor = Vector2.Zero;
+			SteerGlobalNPC.ClearSteer(npc, SteerOwner.MoraleCower);
+			if (wasCowering)
+				npc.netUpdate = true;
+		}
+
+		private static Vector2 BackAwayFromLoss(NPC loss, NPC survivor)
+		{
+			Vector2 away = survivor.Center - loss.Center;
+			if (away.LengthSquared() < 1f)
+				away = new Vector2(survivor.direction, 0f);
+			away.Normalize();
+			return survivor.Center + away * 64f;
+		}
+
+		private static Vector2 BehindAlly(NPC loss, NPC ally, NPC survivor)
+		{
+			Vector2 away = ally.Center - loss.Center;
+			if (away.LengthSquared() < 1f)
+				away = new Vector2(survivor.direction, 0f);
+			away.Normalize();
+			return ally.Center + away * (ally.width * 0.5f + 32f);
 		}
 	}
 }

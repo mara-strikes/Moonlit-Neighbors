@@ -50,6 +50,10 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
+		private static bool CowerMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_COWER") == "1";
+		private static bool PrefMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_PREFERENCE") == "1";
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -2118,6 +2122,12 @@ namespace MoonlitNeighbors.Common.Debug
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
+			if (CowerMode)
+			{
+				var (cx, cy) = BuildLayout();
+				CowerFixture.Run(new Vector2(cx * 16f, cy * 16f), Log);
+				return;
+			}
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
