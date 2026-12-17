@@ -79,7 +79,8 @@ namespace MoonlitNeighbors.Common.Systems
 	{
 		public const int LaneTown = 0;
 		public const int LaneThreat = 1;
-		public const int LaneCount = 2;
+		public const int LaneAppetite = 2;
+		public const int LaneCount = 3;
 
 		// Slots one lane may touch per tick. 64 NPC slots is a
 		// handful of distance checks; a 256-slot scan then lands

@@ -2113,8 +2113,46 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"NUMERICFIXTURE DONE pass={pass} fail={fail}");
 		}
 
+		private static void AppetiteFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) pass++; else fail++;
+				Log($"APPETITE {(ok ? "PASS" : "FAIL")} {name}");
+			}
+			Appetite dense = default, sparse = default;
+			for (ulong tick = 0; tick <= 3600; tick++)
+				dense.Sample(tick, 1);
+			sparse.Sample(0, 1);
+			sparse.Sample(3600, 1);
+			Check("sampling", dense.Points == sparse.Points && dense.Hungry && sparse.Hungry);
+			dense.Sample(3600, 10);
+			Check("paused", dense.Points == 60);
+			dense.Sample(90000, 0);
+			Check("zero rate", dense.Points == 60);
+			dense.Sample(180000, 10);
+			Check("saturation", dense.Points == 100);
+			dense.Feed();
+			Check("independent meal", !dense.Hungry && dense.Points == 20 && sparse.Hungry);
+			dense.Sample(182399, 1);
+			Check("still fed", !dense.Hungry);
+			dense.Sample(182400, 1);
+			Check("hungry again", dense.Hungry);
+			dense = default;
+			dense.Sample(200000, 1);
+			Check("fresh state", dense.Points == 0 && !dense.Hungry);
+			Log($"APPETITE DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+				Environment.GetEnvironmentVariable("HYSTEST_APPETITE") == "1")
+			{
+				AppetiteFixture();
+				return;
+			}
 			if (NumericRequested)
 			{
 				if (NumericMode)

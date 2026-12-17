@@ -132,6 +132,10 @@ Mods: {
 					Label: Flee chance
 					Tooltip: How readily smart enemies break and run when mauled or leaderless. Dumb enemies never flee either way. 1 is normal.
 				}
+				AppetiteEnabled: {
+					Label: Track creature hunger
+					Tooltip: Track hunger for eligible enemies while they are alive. This alone does not change movement or combat. Turning it off clears hunger.
+				}
 				CowerEnabled: {
 					Label: Witnessed-loss cowering
 					Tooltip: When a frightened survivor clearly sees a nearby ally fall, it may briefly step behind another ally or back away if alone. Steer-only, no stun or stat changes. Optional experimental, off by default.
