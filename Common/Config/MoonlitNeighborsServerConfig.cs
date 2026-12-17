@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using Terraria.ModLoader.Config;
 using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.Features;
@@ -98,32 +97,6 @@ namespace MoonlitNeighbors.Common.Config
 		public int PursuitTicks = 360;
 	}
 
-	// Day/night approach weight for voluntary approach decisions (#132).
-	// Neutral weight is 1 (multiplicative identity), off-path values
-	// follow the chosen bias while keeping other systems unchanged.
-	public class PhaseWeightTypeRule
-	{
-		public NPCDefinition Npc = new NPCDefinition();
-
-		[DefaultValue(false)]
-		public bool OverrideDayWeight;
-		[Range(0f, 5f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(1f)]
-		public float DayWeight;
-
-		[DefaultValue(false)]
-		public bool OverrideNightWeight;
-		[Range(0f, 5f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(1f)]
-		public float NightWeight;
-
-		public static float Inherit => 1f;
-	}
-
 	// World rules. The host sets these; clients inherit them.
 	// Scope, tightened for testers: the core mod is enemy AI --
 	// director, probes, raids, adaptation, faction memory -- and
@@ -178,7 +151,7 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float FleeChanceMultiplier;
 
-		// ---- Optional experimental: not enemy AI ----
+		// ---- Optional experimental: not experiments (#58). Default on.
 		// Each system has its own kill switch. Turning every
 		// switch in this section off leaves the core director /
 		// raid / adaptation / faction-memory game intact.
@@ -256,6 +229,31 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float LightAvoidanceStrength;
 
+		// #[149] Let idle residents seek preferred light using only cached samples.
+		// When enabled, calm NPCs with a light affinity bias their idle step
+		// toward their preferred light band using only already-cached LightAt
+		// samples — no new light sampling is performed. Server-owned; disabled
+		// by default to preserve exact vanilla behavior.
+		[DefaultValue(false)]
+		public bool IdleLightSeekingEnabled;
+
+		// #[149] light taste bias for idle stepping. Scales how strongly an
+		// NPC's affinity profile moves it toward/away from its preferred light
+		// band when idle. 0 = vanilla (no bias), 1 = full profile bias.
+		[Range(0f, 1f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(0f)]
+		public float IdleLightBias;
+
+		// #[149] idle light step interval. How often (in ticks) an idle NPC
+		// may re-evaluate its preferred light bias. Lower = more frequent
+		// bias checks, higher = less overhead.
+		[Range(10, 300)]
+		[Increment(5)]
+		[DefaultValue(60)]
+		public int IdleLightInterval;
+
 		// Default on.
 		[DefaultValue(true)]
 		public bool ScentEnabled;
@@ -276,6 +274,16 @@ namespace MoonlitNeighbors.Common.Config
 		public bool LookAwayEnabled;
 
 		public List<NPCDefinition> LookAwayOff = new List<NPCDefinition>();
+
+		// Issue #157: wound response.
+		// Master toggle: when false, all creatures use Inherit (normal morale).
+		// When true, per-type WoundResponse choices apply.
+		[DefaultValue(false)]
+		public bool WoundResponseEnabled;
+
+		// Per-type wound response choices. When a type is not listed,
+		// Inherit is used (preserving existing behaviour).
+		public List<WoundResponseTypeRule> TypeWoundResponseRules = new List<WoundResponseTypeRule>();
 
 		internal bool AllowsLookAway(int type)
 		{

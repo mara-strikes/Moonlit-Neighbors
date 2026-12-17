@@ -634,6 +634,16 @@ namespace MoonlitNeighbors.Common.Features
 				npc.friendly || npc.boss || npc.noTileCollide || barricadedDoors.Count == 0)
 				return false;
 			var role = npc.GetGlobalNPC<RaidNPC>();
+			// Respect door choice preference (issue #134):
+			// Inherit: current behaviour (prefer barricaded doors)
+			// Prefer: prioritize barricaded doors (current behaviour)
+			// Avoid: skip barricaded doors entirely
+			var doorChoice = role.DoorChoice;
+			if (doorChoice == DoorChoiceSetting.Avoid)
+			{
+				// Avoid barricaded doors: no door candidate
+				return false;
+			}
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (!role.IsRaid || config == null || config.Level == MoonlitNeighborsLevel.Calm ||
 				!DoorWindowOpen(TowerDefenceActive, RaidSystem.IsRaidActive, RaidSystem.RaidId,
