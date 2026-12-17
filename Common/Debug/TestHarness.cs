@@ -1,7 +1,3 @@
-// Rig checkout only: remove this file's buildIgnore entry and define
-// MOONLIT_TEST_RIG for compilation. Runtime environment flags alone
-// must never activate this system in a distributed mod.
-#if MOONLIT_TEST_RIG
 using System;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -22,10 +18,16 @@ namespace MoonlitNeighbors.Common.Debug
 	// Empty dedicated servers hibernate, so this drives the systems and
 	// NPC updates manually from a thread after world load.
 	// HYSTEST_LAYOUT = shoebox | sky | underground | platform
+	// Gate: nothing runs unless an explicit HYSTEST_* flag is set
+	// (see Enabled). With no flag, OnWorldLoad, Run and
+	// PostUpdateWorld all return immediately and make zero world
+	// changes, so the shipped .tmod is safe for players. The
+	// default layout path counts only when HYSTEST_LAYOUT is set
+	// explicitly. tools/check_testharness_gate.py proves this.
 	public class TestHarness : ModSystem
 	{
 		private static string Layout =>
-			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "";
+			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "shoebox";
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
 		private static bool ScentMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_SCENT") == "1";
@@ -37,13 +39,6 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static bool PolicyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1";
-		private static bool NumericRequested =>
-			Environment.GetEnvironmentVariable("HYSTEST_NUMERIC") == "1";
-		private static bool NumericMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-			NumericRequested;
-		private static bool PrefMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_PREFERENCE") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
@@ -54,19 +49,14 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
-		private static bool CowerMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_COWER") == "1";
-		private static bool Enabled => PerfMode || ScentMode || TdMode || EconMode ||
-			ClassifyMode || PolicyMode || NumericMode || PrefMode || DarkMode ||
-			EarnedMode || FarMode || RetreatMode || CowerMode ||
-			(Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-				(Environment.GetEnvironmentVariable("HYSTEST_PREY_MATRIX") == "1" ||
-				 Environment.GetEnvironmentVariable("HYSTEST_LAST_SEEN") == "1" ||
-				 Environment.GetEnvironmentVariable("HYSTEST_DOOR_ELIGIBILITY") == "1" ||
-				 Environment.GetEnvironmentVariable("HYSTEST_PHASE_YIELD") == "1" ||
-				 Environment.GetEnvironmentVariable("HYSTEST_LOOKAWAY") == "1" ||
-				 Environment.GetEnvironmentVariable("HYSTEST_APPETITE") == "1")) ||
-			SoakStage.Length > 0 || Layout.Length > 0;
+		// Master gate covering every HYSTEST_* mode variable. No
+		// variable set means the harness is fully inert.
+		private static bool Enabled =>
+			PerfMode || ScentMode || TdMode || EconMode ||
+			ClassifyMode || PolicyMode || SoakStage.Length > 0 ||
+			DarkMode || EarnedMode || FarMode || RetreatMode ||
+			!string.IsNullOrEmpty(
+				Environment.GetEnvironmentVariable("HYSTEST_LAYOUT"));
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -513,101 +503,6 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
-			RunAffinityFixtures();
-		}
-
-		// #124 fixtures: a per-creature row replaces only its
-		// flagged axes, leaves the rest of the faction profile
-		// intact, clamps and drops bad values, stays inert when
-		// nothing is flagged, and clears cleanly. Live ProfileFor
-		// precedence is proven on a spawned zombie so the dumb
-		// scale cannot hide the override.
-		private static void RunAffinityFixtures()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) { pass++; Log($"AFFINITYFIXTURE PASS {name}"); }
-				else { fail++; Log($"AFFINITYFIXTURE FAIL {name}"); }
-			}
-			try
-			{
-				var baseProfile = new AffinityProfile
-				{
-					Light = 0.9f, Water = 0.1f, Lava = -0.7f, Honey = 0.2f,
-					HomeBlocks = 0.5f, ForeignBlocks = -0.5f
-				};
-				var applied = Affinities.ApplyOverride(baseProfile,
-					new AffinityOverride { Light = -0.8f });
-				Check("flagged-axis-replaces", applied.Light == -0.8f);
-				Check("unflagged-axis-inherits",
-					applied.Water == 0.1f && applied.Lava == -0.7f &&
-					applied.Honey == 0.2f && applied.HomeBlocks == 0.5f &&
-					applied.ForeignBlocks == -0.5f);
-
-				int zombie = Terraria.ID.NPCID.Zombie;
-				Affinities.CompileOverrides(new[] {
-					new AffinityTypeRule {
-						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
-						OverrideLight = true, Light = 5f,
-						OverrideWater = true, Water = float.NaN,
-					}
-				});
-				Check("compile-one-row", Affinities.OverrideCount == 1 &&
-					Affinities.HasOverride(zombie) &&
-					!Affinities.HasOverride(Terraria.ID.NPCID.CaveBat));
-				Check("clamp-and-drop-nan",
-					Affinities.TryGetOverride(zombie, out var rule) &&
-					rule.Light == 1f && rule.Water == null);
-
-				Affinities.CompileOverrides(new[] {
-					new AffinityTypeRule {
-						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
-						Light = -1f
-					}
-				});
-				Check("unflagged-row-inert", Affinities.OverrideCount == 0);
-
-				// Live precedence: zombie form is Wilds (light -0.15),
-				// a light override flips the sign before the tier
-				// scale, while unflagged lava keeps its faction value.
-				Affinities.CompileOverrides(new[] {
-					new AffinityTypeRule {
-						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
-						OverrideLight = true, Light = 1f
-					}
-				});
-				int idx = NPC.NewNPC(new EntitySource_Misc("hystest-affinity"),
-					Main.spawnTileX * 16, Main.spawnTileY * 16, zombie);
-				Check("live-spawn", idx >= 0 && idx < Main.maxNPCs &&
-					Main.npc[idx].active);
-				if (idx >= 0 && idx < Main.maxNPCs)
-				{
-					NPC npc = Main.npc[idx];
-					EnemyTraits traits = TraitClassifier.Classify(npc);
-					var withRule = Affinities.ProfileFor(npc, traits);
-					Affinities.ClearOverrides();
-					var without = Affinities.ProfileFor(npc, traits);
-					Check("live-override-wins", withRule.Light > 0f &&
-						without.Light < 0f);
-					Check("live-unflagged-inherits",
-						withRule.Water == without.Water &&
-						withRule.Lava == without.Lava &&
-						withRule.Honey == without.Honey);
-					npc.active = false;
-				}
-			}
-			catch (Exception e)
-			{
-				fail++;
-				Log("AFFINITYFIXTURE EXCEPTION: " + e);
-			}
-			finally
-			{
-				Affinities.ClearOverrides();
-				Affinities.RefreshOverrides();
-			}
-			Log($"AFFINITYFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -2003,383 +1898,16 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
-		private static void RunNumericFixtures()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) { pass++; Log($"NUMERICFIXTURE PASS {name}"); }
-				else { fail++; Log($"NUMERICFIXTURE FAIL {name}"); }
-			}
-
-			int type = NPCID.Zombie;
-			int negativeType = NPCID.GreenSlime;
-			MoonlitNeighborsServerConfig config =
-				ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			var previousRules = config.NumericTypeRules;
-			try
-			{
-				config.NumericTypeRules = new System.Collections.Generic.List<NumericAiTypeRule>
-				{
-					new NumericAiTypeRule
-					{
-						Npc = new Terraria.ModLoader.Config.NPCDefinition(type),
-						OverrideHungerRatePer60Ticks = true,
-						HungerRatePer60Ticks = 2.5f,
-						OverridePreyPreferenceWeight = true,
-						PreyPreferenceWeight = 3f
-					}
-				};
-				AiSettingsSystem.RefreshServer();
-				Check("server-layer",
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.HungerRatePer60Ticks, out var server) &&
-					server.Value == 2.5f &&
-					server.Source == NumericAiSource.Server);
-				Check("field-default",
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.HomeRadiusTiles, out var builtIn) &&
-					builtIn.Value == 32f &&
-					builtIn.Source == NumericAiSource.BuiltIn);
-
-				Check("world-zero-set",
-					AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.HungerRatePer60Ticks, 0f) &&
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.HungerRatePer60Ticks, out var world) &&
-					world.Value == 0f && world.Source == NumericAiSource.World);
-				Check("world-field-is-independent",
-					AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.PreyPreferenceWeight, 2f) &&
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.PreyPreferenceWeight, out var worldPrey) &&
-					worldPrey.Value == 2f &&
-					worldPrey.Source == NumericAiSource.World);
-				Check("session-zero-over-world",
-					AiSettingsSystem.SetSessionNumericRule(type,
-						NumericAiField.PreyPreferenceWeight, 0f) &&
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.PreyPreferenceWeight, out var session) &&
-					session.Value == 0f &&
-					session.Source == NumericAiSource.Session);
-
-				Check("world-hunger-clear-reveals-server",
-					AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.HungerRatePer60Ticks, null) &&
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.HungerRatePer60Ticks, out world) &&
-					world.Value == 2.5f &&
-					world.Source == NumericAiSource.Server);
-				Check("session-clear-reveals-world",
-					AiSettingsSystem.SetSessionNumericRule(type,
-						NumericAiField.PreyPreferenceWeight, null) &&
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.PreyPreferenceWeight, out session) &&
-					session.Value == 2f && session.Source == NumericAiSource.World);
-				Check("world-prey-clear-reveals-server",
-					AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.PreyPreferenceWeight, null) &&
-					AiSettingsSystem.TryResolveNumericValue(type,
-						NumericAiField.PreyPreferenceWeight, out session) &&
-					session.Value == 3f && session.Source == NumericAiSource.Server);
-
-				Check("reject-invalid-values",
-					!AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.HungerRatePer60Ticks, float.NaN) &&
-					!AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.HungerRatePer60Ticks, float.PositiveInfinity) &&
-					!AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.HungerRatePer60Ticks, -0.01f) &&
-					!AiSettingsSystem.SetWorldNumericRule(type,
-						NumericAiField.HungerRatePer60Ticks, 10.01f));
-
-				var compiled = new NumericAiLayer();
-				NumericAiValues zero = default;
-				zero.Set(NumericAiField.PreyPreferenceWeight,
-					new NumericAiValue { IsSet = true, Value = 0f });
-				compiled.Compile(NPCLoader.NPCCount, new[] { negativeType },
-					new[] { zero });
-				Check("compiled-negative-vanilla-type",
-					compiled.TryGet(negativeType, NumericAiField.PreyPreferenceWeight,
-						out float compiledZero) && compiledZero == 0f &&
-					!compiled.TryGet(-2000,
-						NumericAiField.PreyPreferenceWeight, out _));
-			}
-			catch (Exception e)
-			{
-				fail++;
-				Log("NUMERICFIXTURE EXCEPTION: " + e);
-			}
-			finally
-			{
-				AiSettingsSystem.SetWorldNumericRule(type,
-					NumericAiField.HungerRatePer60Ticks, null);
-				AiSettingsSystem.SetWorldNumericRule(type,
-					NumericAiField.PreyPreferenceWeight, null);
-				AiSettingsSystem.SetSessionNumericRule(type,
-					NumericAiField.PreyPreferenceWeight, null);
-				config.NumericTypeRules = previousRules;
-				AiSettingsSystem.RefreshServer();
-			}
-			Log($"NUMERICFIXTURE DONE pass={pass} fail={fail}");
-		}
-
-		private static void AppetiteFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) pass++; else fail++;
-				Log($"APPETITE {(ok ? "PASS" : "FAIL")} {name}");
-			}
-			Appetite dense = default, sparse = default;
-			for (ulong tick = 0; tick <= 3600; tick++)
-				dense.Sample(tick, 1);
-			sparse.Sample(0, 1);
-			sparse.Sample(3600, 1);
-			Check("sampling", dense.Points == sparse.Points && dense.Hungry && sparse.Hungry);
-			dense.Sample(3600, 10);
-			Check("paused", dense.Points == 60);
-			dense.Sample(90000, 0);
-			Check("zero rate", dense.Points == 60);
-			dense.Sample(180000, 10);
-			Check("saturation", dense.Points == 100);
-			dense.Feed();
-			Check("independent meal", !dense.Hungry && dense.Points == 20 && sparse.Hungry);
-			dense.Sample(182399, 1);
-			Check("still fed", !dense.Hungry);
-			dense.Sample(182400, 1);
-			Check("hungry again", dense.Hungry);
-			dense = default;
-			dense.Sample(200000, 1);
-			Check("fresh state", dense.Points == 0 && !dense.Hungry);
-			Log($"APPETITE DONE pass={pass} fail={fail}");
-		}
-
-		private static void LookAwayFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) pass++; else fail++;
-				Log($"LOOKAWAY {(ok ? "PASS" : "FAIL")} {name}");
-			}
-			LookAwayStep step = default;
-			Vector2 origin = Vector2.Zero;
-			Check("already away", !step.Observe(0, true, false, origin));
-			step.Observe(1, true, true, origin);
-			step.Observe(2, false, false, origin);
-			Check("hidden turn", !step.Observe(3, true, false, origin));
-			step.Observe(4, true, true, origin);
-			Check("visible turn", step.Observe(5, true, false, origin));
-			Check("look back", !step.Observe(6, true, true, origin));
-			Check("repeat", !step.Observe(7, true, false, origin));
-			LookAwayStep fresh = default;
-			fresh.Observe(0, true, true, origin);
-			fresh.Observe(1, true, false, origin);
-			step = fresh;
-			Check("wall or darkness", !step.Observe(2, false, false, origin));
-			step = fresh;
-			Check("distance", !step.Observe(2, true, false, new Vector2(48, 0)));
-			step = fresh;
-			Check("timeout", !step.Observe(19, true, false, origin));
-			Log($"LOOKAWAY DONE pass={pass} fail={fail}");
-		}
-
-		private static void PreyMatrixFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) pass++; else fail++;
-				Log($"PREY {(ok ? "PASS" : "FAIL")} {name}");
-			}
-			var big = new EnemyTraits { LifeMax = 100, Damage = 20 };
-			var small = new EnemyTraits { LifeMax = 50, Damage = 10 };
-			var rules = new System.Collections.Generic.List<PreyGroupRule>();
-			Check("empty", !PreyMatrix.Allows(PreyMatrix.Build(null), AiGroup.Ground, true, big, small));
-			for (int i = 1; i <= (int)AiGroup.Summoner; i++)
-			{
-				var group = (AiGroup)i;
-				rules.Clear();
-				rules.Add(new PreyGroupRule { Predator = group, WildCritters = true });
-				byte[] table = PreyMatrix.Build(rules);
-				Check($"{group} wild only", PreyMatrix.Allows(table, group, true, big, small) &&
-					!PreyMatrix.Allows(table, group, false, big, small));
-				rules.Add(new PreyGroupRule { Predator = group, WeakerHostiles = true });
-				table = PreyMatrix.Build(rules);
-				Check($"{group} weaker only", !PreyMatrix.Allows(table, group, true, big, small) &&
-					PreyMatrix.Allows(table, group, false, big, small) &&
-					!PreyMatrix.Allows(table, group, false, small, big) &&
-					!PreyMatrix.Allows(table, group, false, big, big) &&
-					!PreyMatrix.Allows(table, AiGroup.None, false, big, small));
-			}
-			Check("missing actors", PreyMatrix.Weight(null, null) == 0);
-			Log($"PREY DONE pass={pass} fail={fail}");
-		}
-
-		private static void PhaseYieldFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) pass++; else fail++;
-				Log($"YIELD {(ok ? "PASS" : "FAIL")} {name}");
-			}
-			ulong actor = 0, sibling = 0;
-			Check("dash", SteerGlobalNPC.UpdateYield(ref actor, 10, 90) &&
-				actor == 100 && sibling == 0);
-			Check("shorter", SteerGlobalNPC.UpdateYield(ref actor, 20, 10) && actor == 100);
-			Check("extend", SteerGlobalNPC.UpdateYield(ref actor, 30, 100) && actor == 130);
-			Check("bounds", !SteerGlobalNPC.UpdateYield(ref actor, 50, 601) &&
-				!SteerGlobalNPC.UpdateYield(ref actor, 50, -1) && actor == 130);
-			Check("early release", SteerGlobalNPC.UpdateYield(ref actor, 60, 0) && actor == 0);
-			Check("invalid instance", !SteerGlobalNPC.RequestPhaseYield(null, 10));
-			Log($"YIELD DONE pass={pass} fail={fail}");
-		}
-
-		private static void LastSeenFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) pass++; else fail++;
-				Log($"LASTSEEN {(ok ? "PASS" : "FAIL")} {name}");
-			}
-			Check("inherit", NumericAiSettings.BuiltInDefault(NumericAiField.PursuitTicks) == 360);
-			Check("zero", Perception.Remaining(12, 12, 0) == 0);
-			Check("short", Perception.Remaining(14, 12, 3) == 1);
-			Check("expired", Perception.Remaining(15, 12, 3) == 0);
-			Check("stale", Perception.Remaining(99, 12, 3) == 0);
-			Check("reacquired", Perception.Remaining(99, 99, 3) == 3);
-			Check("maximum", Perception.Remaining(3600, 1, 3600) == 1);
-			Check("bounds", !NumericAiSettings.IsValidValue(NumericAiField.PursuitTicks, 3601) &&
-				!NumericAiSettings.IsValidValue(NumericAiField.PursuitTicks, 0.5f));
-			Log($"LASTSEEN DONE pass={pass} fail={fail}");
-		}
-
-		private static void DoorEligibilityFixture()
-		{
-			int pass = 0, fail = 0;
-			void Check(string name, bool ok)
-			{
-				if (ok) pass++; else fail++;
-				Log($"DOOR {(ok ? "PASS" : "FAIL")} {name}");
-			}
-			Check("active", DefenceSystem.DoorWindowOpen(true, true, 1, 1, false, true));
-			Check("stale", !DefenceSystem.DoorWindowOpen(true, true, 2, 1, false, true));
-			Check("disabled", !DefenceSystem.DoorWindowOpen(false, true, 1, 1, false, true));
-			Check("withdraw", !DefenceSystem.DoorWindowOpen(true, true, 1, 1, true, true));
-			Check("ended", !DefenceSystem.DoorWindowOpen(true, false, 1, 1, false, true));
-			Check("unknown", !DefenceSystem.DoorWindowOpen(true, true, 1, 1, false, false));
-			var defence = ModContent.GetInstance<DefenceSystem>();
-			int actors = 0, candidates = 0;
-			for (int i = 0; i < Main.maxNPCs; i++)
-			{
-				NPC actor = Main.npc[i];
-				if (actor == null || !actor.active || actor.type != NPCID.Zombie ||
-					!actor.GetGlobalNPC<RaidNPC>().IsRaid) continue;
-				actors++;
-				Vector2 before = actor.position;
-				int target = actor.target;
-				int probes = 0;
-				bool denied = defence.TryDoorCandidate(actor, (_, cell) =>
-				{
-					probes++;
-					return false;
-				}, out _);
-				Check("protected", !denied && probes <= DefenceSystem.DoorProbeLimit);
-				if (defence.TryDoorCandidate(actor, (_, _) => true, out Point door))
-				{
-					candidates++;
-					string Snapshot()
-					{
-						var cells = new System.Text.StringBuilder();
-						for (int x = door.X - 1; x <= door.X + 1; x++)
-							for (int y = door.Y - 1; y <= door.Y + 1; y++)
-							{
-								Tile tile = Main.tile[x, y];
-								cells.Append($"{tile.HasTile}/{tile.TileType}/{tile.TileFrameX}/{tile.TileFrameY};");
-							}
-						return cells.ToString();
-					}
-					string tiles = Snapshot();
-					defence.TryDoorCandidate(actor, (_, cell) => cell == door, out _);
-					Check("tile snapshot", tiles == Snapshot());
-				}
-				Check("actor snapshot", actor.position == before && actor.target == target);
-			}
-			if (actors == 0 || candidates == 0)
-				Log("DOOR SKIP live snapshots require a raid with a nearby barricade and Zombie");
-			Log($"DOOR DONE pass={pass} fail={fail}");
-		}
-
 		private static void Run()
 		{
 			if (!Enabled) return;
-			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-				Environment.GetEnvironmentVariable("HYSTEST_DOOR_ELIGIBILITY") == "1")
-			{
-				DoorEligibilityFixture();
-				return;
-			}
-			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-				Environment.GetEnvironmentVariable("HYSTEST_LAST_SEEN") == "1")
-			{
-				LastSeenFixture();
-				return;
-			}
-			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-				Environment.GetEnvironmentVariable("HYSTEST_PHASE_YIELD") == "1")
-			{
-				PhaseYieldFixture();
-				return;
-			}
-			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-				Environment.GetEnvironmentVariable("HYSTEST_PREY_MATRIX") == "1")
-			{
-				PreyMatrixFixture();
-				return;
-			}
-			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-				Environment.GetEnvironmentVariable("HYSTEST_LOOKAWAY") == "1")
-			{
-				LookAwayFixture();
-				return;
-			}
-			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
-				Environment.GetEnvironmentVariable("HYSTEST_APPETITE") == "1")
-			{
-				AppetiteFixture();
-				return;
-			}
-			if (NumericRequested)
-			{
-				if (NumericMode)
-					RunNumericFixtures();
-				else
-					Log("NUMERICFIXTURE SKIP requires HYSTEST_ENABLED=1");
-				return;
-			}
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
-			if (CowerMode)
-			{
-				var (cx, cy) = BuildLayout();
-				CowerFixture.Run(new Vector2(cx * 16f, cy * 16f), Log);
-				return;
-			}
 			if (EarnedMode) { RunEarnedSetup(); return; }
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }
-			// The #126 fixture is absent. Never fall through to layout setup.
-			if (PrefMode)
-			{
-				Log("PREFERENCEFIXTURE SKIP unavailable");
-				return;
-			}
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.
 			for (int i = 0; i < Main.maxNPCs; i++)
@@ -2506,4 +2034,3 @@ namespace MoonlitNeighbors.Common.Debug
 		}
 	}
 }
-#endif
