@@ -180,6 +180,29 @@ namespace MoonlitNeighbors.Common.Config
 		[Slider]
 		[DefaultValue(1f)]
 		public float ScentStrength;
+// #[149] idle light seeking
+// When enabled, calm residents seek their preferred light band using cached samples. Server-owned; off by default.
+[DefaultValue(false)]
+public bool IdleLightSeekingEnabled;
+
+// #[149] light taste bias for idle stepping. Scales how strongly an
+// NPC's affinity profile moves it toward/away from its preferred light
+// band when idle. 0 = vanilla (no bias), 1 = full profile bias.
+[Range(0f, 1f)]
+[Increment(0.05f)]
+[Slider]
+[DefaultValue(0f)]
+public float IdleLightBias;
+
+// #[149] idle light step interval. How often (in ticks) an idle NPC
+// may re-evaluate its preferred light bias. Lower = more frequent
+// bias checks, higher = less overhead.
+[Range(10, 300)]
+[Increment(5)]
+[DefaultValue(60)]
+public int IdleLightInterval;
+
+
 
 		// Presence watchers (#55): rare ambient enemies that watch
 		// and withdraw, and report a little if they get away.

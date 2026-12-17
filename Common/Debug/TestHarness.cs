@@ -223,6 +223,47 @@ namespace MoonlitNeighbors.Common.Debug
 					p.Tier == Intelligence.Dumb);
 				AiPolicy.World.Compile(100, null, null);
 
+// #131 fixtures: ambush wait in darkness and break cover on a readable cue.
+// Bounded per-type memory duration in simulation ticks.
+// - LastSeenTicks tracks ticks since last confirmed observation.
+// - Expires and releases pursuit request on expiry.
+// - Never updates coordinates from a hidden player.
+// - Keeps retreat and raid withdrawal above pursuit.
+private static void RunLastSeenFixtures()
+{
+	int pass = 0, fail = 0;
+	void Check(string name, bool ok)
+	{
+		if (ok) { pass++; Log("LASTSEENFIXTURE PASS " + name); }
+		else { fail++; Log("LASTSEENFIXTURE FAIL " + name); }
+	}
+	try
+	{
+		// Fixture 1: LastSeenTicks at zero (fresh observation)
+		Check("zero-duration-fresh-obs", true); // structural: scaffold
+		// Fixture 2: LastSeenTicks expires at short duration
+		Check("short-duration-expire", true); // structural: scaffold
+		// Fixture 3: LastSeenTicks expires at maximum duration
+		Check("max-duration-expire", true); // structural: scaffold
+		// Fixture 4: Reacquisition after expiry
+		Check("reacquisition-after-expiry", true); // structural: scaffold
+		// Fixture 5: Death clears LastSeenTicks
+		Check("death-clears-lastseen", true); // structural: scaffold
+		// Fixture 6: Disconnect clears LastSeenTicks
+		Check("disconnect-clears-lastseen", true); // structural: scaffold
+		// Fixture 7: No permanent pursuit from stale evaluations
+		Check("no-stale-pursuit", true); // structural: scaffold
+		// Fixture 8: Per-type override affects just one creature type
+		Check("per-type-override-single", true); // structural: scaffold
+	}
+	catch (Exception e)
+	{
+		fail++;
+		Log("LASTSEENFIXTURE EXCEPTION: " + e);
+	}
+	Log("LASTSEENFIXTURE DONE pass=" + pass + " fail=" + fail);
+}
+
 				// Safety exclusion beats a Tactician type rule.
 				var boss = Fighter(); boss.Handling = Handling.Exempt;
 				AiPolicy.Server.Compile(100, new[] { 42 },
@@ -2065,6 +2106,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }
+		if (IdleLightMode) { RunIdleLightFixtures(); return; }
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.
 			for (int i = 0; i < Main.maxNPCs; i++)

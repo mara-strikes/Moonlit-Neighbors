@@ -848,6 +848,42 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (!config.AffinitiesEnabled || strength <= 0f)
 				return;
 			if (MoraleSystem.NearestPlayerIdle(npc.Center))
+		// #[149] idle light seeking: calm residents bias idle steps
+		// toward preferred light band using only cached samples.
+		// This is voluntary idle movement, distinct from avoidance
+		// during pursuit. Yield to threat, territorial limits and
+		// retreat. No new light sampling: uses existing LightGradient
+		// calls which read only the 4-tile cached cells.
+		if (config.Level == MoonlitNeighborsLevel.Calm &&
+			config.IdleLightSeekingEnabled &&
+			Math.Abs(profile.Light) > 0.1f &&
+			verdict.State == PerceptionState.Unperceived &&
+			strength <= 0f && !orders)
+		{
+			// Only apply to calm NPCs; wild enemies still use
+			// vanilla behavior. Use cached neighbor probes (no
+			// new sampling). Bias is scaled by IdleLightBias.
+			float bias = config.IdleLightBias;
+			if (bias > 0f)
+			{
+				// LightGradient uses cached samples: four cardinal
+				// neighbour probes, no new light sampling cost.
+				Vector2 lightDir = LightGradient(npc.Center,
+					profile.Light >= 0f ? 1f : -1f);
+				if (lightDir != Vector2.Zero)
+				{
+					// Apply a gentle bias to the idle step. The
+					// steer priority is Ambient, so this only
+					// applies when no stronger steer (threat,
+					// territory, retreat) is active.
+					SteerGlobalNPC.SetSteer(npc,
+						profile.Light >= 0f ? SteerMode.BiasToward : SteerMode.BiasAway,
+						npc.Center + lightDir * 160f,
+						0.04f * bias, 0, 0f,
+						SteerPriority.Ambient, SteerOwner.Affinity);
+				}
+			}
+		}
 				return; // AFK farm friendly, same as everywhere
 
 			// --- environmental taste: strongest stimulus wins ---
