@@ -192,10 +192,6 @@ Mods: {
 					Label: Critter reactions (all)
 					Tooltip: Default reactions for every critter type without its own rule. Inherit and Full reactions are the designed behaviour. Warnings only keeps genuine warnings and drops the extra drift home and dawn clustering. Vanilla leaves critters exactly as the base game.
 				}
-				TargetingAll: {
-					Label: Targeting preference (all)
-					Tooltip: Default targeting preference for every creature type without its own rule. Inherit falls back to Nearest (existing behaviour). Nearest picks the closest target. LowestHealth targets the lowest health fraction. LightCarrier targets the brightest target. NPCFocus only scores targets already legal to this creature (for NPC-vs-NPC).
-				}
 				TypeRules: {
 					Label: Per-creature rules
 					Tooltip: Sparse rules for individual creature types. A rule set to Inherit changes nothing. A creature already in a fight picks up a changed rule at its next think, with no restart. A rule for a creature from a mod that is not loaded stays saved and inactive until that mod returns.
@@ -203,10 +199,6 @@ Mods: {
 				AffinityTypeRules: {
 					Label: Per-creature affinity overrides
 					Tooltip: Sparse affinity overrides for individual creature types. A rule only replaces the axes it flags, the rest of the creature's profile still comes from the global table. A row with no flags does nothing.
-				}
-				TargetingTypeRules: {
-					Label: Per-creature targeting rules
-					Tooltip: Sparse targeting preference rules for individual creature types. Inherit falls back to TargetingAll or Nearest. A rule set to Inherit changes nothing.
 				}
 				NumericTypeRules: {
 					Label: Per-creature numeric defaults

@@ -244,21 +244,12 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(CritterSetting.Inherit)]
 		public CritterSetting CritterAll;
 
-		// Per-creature targeting preference (#126). Inherit falls
-		// back to Nearest (existing behaviour).
-		[DefaultValue(TargetingMode.Inherit)]
-		public TargetingMode TargetingAll;
-
 		public List<AiTypeRule> TypeRules = new List<AiTypeRule>();
 
 		// Per-creature affinity overrides (#124). Sparse: a row
 		// only replaces the axes it flags, the rest of the
 		// creature's profile still comes from the global table.
 		public List<AffinityTypeRule> AffinityTypeRules = new List<AffinityTypeRule>();
-
-		// Per-creature targeting preference rules (#126).
-		// Inherit falls back to TargetingAll or Nearest.
-		public List<TargetingTypeRule> TargetingTypeRules = new List<TargetingTypeRule>();
 
 		// Sparse numeric per-type defaults. Individual fields
 		// inherit independently; zero is a valid explicit value.
@@ -283,8 +274,6 @@ namespace MoonlitNeighbors.Common.Config
 				TownAll = TownSetting.Inherit;
 			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))
 				CritterAll = CritterSetting.Inherit;
-			if (!Enum.IsDefined(typeof(TargetingMode), TargetingAll))
-				TargetingAll = TargetingMode.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
