@@ -617,6 +617,86 @@ namespace MoonlitNeighbors.Common.Features
 			}
 		}
 
+		// Permission is supplied by the interaction owner, never inferred
+		// from the presence of a closed door. No cached target or tile writes.
+		internal const int DoorProbeLimit = 8;
+
+		internal static bool DoorWindowOpen(bool enabled, bool active, int current,
+			int recorded, bool withdrawing, bool permitted) =>
+			enabled && active && current != 0 && current == recorded && !withdrawing && permitted;
+
+		internal bool TryDoorCandidate(NPC npc, Func<NPC, Point, bool> canInteract,
+			out Point candidate)
+		{
+			candidate = default;
+			if (Main.netMode == NetmodeID.MultiplayerClient || npc == null ||
+				!npc.active || npc.life <= 0 || npc.type != NPCID.Zombie ||
+				npc.friendly || npc.boss || npc.noTileCollide || barricadedDoors.Count == 0)
+				return false;
+			var role = npc.GetGlobalNPC<RaidNPC>();
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (!role.IsRaid || config == null || config.Level == MoonlitNeighborsLevel.Calm ||
+				!DoorWindowOpen(TowerDefenceActive, RaidSystem.IsRaidActive, RaidSystem.RaidId,
+					seenRaidId, role.Retreating || boughtOff, canInteract != null) ||
+				NPCs.SteerGlobalNPC.IsYielded(npc) ||
+				NPCs.Behaviour.IsReleased(npc, NPCs.TraitClassifier.Classify(npc)))
+				return false;
+
+			int count = barricadedDoors.Count;
+			int first = (int)((Main.GameUpdateCount / 120 + (ulong)npc.whoAmI) % (ulong)count);
+			float best = float.MaxValue;
+			for (int i = 0; i < Math.Min(count, DoorProbeLimit); i++)
+			{
+				var door = barricadedDoors[(first + i) % count];
+				if (!MatchesBarricade(door)) continue;
+				Point cell = new Point(door.ClosedColumn, door.Origin.Y + 1);
+				// Aim only at a clear approach on the attacker's own side.
+				float x = cell.X * 16f + 8f;
+				Vector2 approach = new Vector2(x + (npc.Center.X < x ? -1 : 1) *
+					(10f + npc.width * 0.5f), (cell.Y + 2) * 16f - npc.height * 0.5f);
+				float distance = Vector2.DistanceSquared(npc.Center, approach);
+				if (distance >= best || distance > 320f * 320f ||
+					Collision.SolidCollision(approach - npc.Size * 0.5f, npc.width, npc.height) ||
+					!Collision.CanHitLine(npc.position, npc.width, npc.height,
+						approach - npc.Size * 0.5f, npc.width, npc.height) ||
+					!canInteract(npc, cell)) continue;
+				candidate = cell;
+				best = distance;
+			}
+			return best < float.MaxValue;
+		}
+
+		private static bool MatchesBarricade(BarricadedDoor door)
+		{
+			if (!DoorCellsInBounds(door.Origin.X, door.Origin.Y) ||
+				door.FrameX == null || door.FrameY == null ||
+				door.FrameX.Length != 6 || door.FrameY.Length != 6 ||
+				(door.ClosedColumn != door.Origin.X &&
+				 door.ClosedColumn != door.Origin.X + 1))
+				return false;
+			// Skip restoration entirely if any destination cell
+			// changed since barricading: a block placed in the
+			// vacated swing column is the player's build now,
+			// and overwriting it is grief. Closed column must
+			// still be our closed door, swing column must
+			// still be empty.
+			bool unchanged = true;
+			int swingColumn = door.ClosedColumn == door.Origin.X
+				? door.Origin.X + 1 : door.Origin.X;
+			for (int yy = door.Origin.Y; yy <= door.Origin.Y + 2 && unchanged; yy++)
+			{
+				Tile closed = Main.tile[door.ClosedColumn, yy];
+				Tile swing = Main.tile[swingColumn, yy];
+				if (closed == null || !closed.HasTile
+					|| closed.TileType != TileID.ClosedDoor
+					|| closed.TileFrameX != door.ClosedFrameX
+					|| closed.TileFrameY != (short)(door.ClosedFrameYBase + (yy - door.Origin.Y) * 18)
+					|| swing == null || swing.HasTile)
+					unchanged = false;
+			}
+			return unchanged;
+		}
+
 		private void RestoreDoors()
 		{
 			// Finally-clear (#49): whatever a record does, it
@@ -627,33 +707,7 @@ namespace MoonlitNeighbors.Common.Features
 			{
 			foreach (BarricadedDoor door in barricadedDoors)
 			{
-				if (!DoorCellsInBounds(door.Origin.X, door.Origin.Y) ||
-					door.FrameX == null || door.FrameY == null ||
-					door.FrameX.Length != 6 || door.FrameY.Length != 6 ||
-					(door.ClosedColumn != door.Origin.X &&
-					 door.ClosedColumn != door.Origin.X + 1))
-					continue;
-				// Skip restoration entirely if any destination cell
-				// changed since barricading: a block placed in the
-				// vacated swing column is the player's build now,
-				// and overwriting it is grief. Closed column must
-				// still be our closed door, swing column must
-				// still be empty.
-				bool unchanged = true;
-				int swingColumn = door.ClosedColumn == door.Origin.X
-					? door.Origin.X + 1 : door.Origin.X;
-				for (int yy = door.Origin.Y; yy <= door.Origin.Y + 2 && unchanged; yy++)
-				{
-					Tile closed = Main.tile[door.ClosedColumn, yy];
-					Tile swing = Main.tile[swingColumn, yy];
-					if (closed == null || !closed.HasTile
-						|| closed.TileType != TileID.ClosedDoor
-						|| closed.TileFrameX != door.ClosedFrameX
-						|| closed.TileFrameY != (short)(door.ClosedFrameYBase + (yy - door.Origin.Y) * 18)
-						|| swing == null || swing.HasTile)
-						unchanged = false;
-				}
-				if (!unchanged)
+				if (!MatchesBarricade(door))
 					continue;
 				for (int yy = door.Origin.Y; yy <= door.Origin.Y + 2; yy++)
 					Main.tile[door.ClosedColumn, yy].ClearTile();

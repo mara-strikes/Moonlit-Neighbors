@@ -1,5 +1,15 @@
 # Moonlit Neighbors — spec v0.9
 
+### Barricade eligibility (#236)
+
+Only an attacking vanilla Zombie in the current raid can query a barricade.
+The caller must explicitly confirm interaction permission for that door.
+Missing permission denies selection. The query checks at most eight recorded
+doors per call and returns the closest visible, unobstructed approach within
+20 tiles. The starting index advances every 120 ticks. Call at most once per
+retarget interval, never retry in a loop. A result is valid only for that
+decision. No door edits, target changes or movement are authorized by the query.
+
 A vanilla+ Terraria mod (tModLoader) where the world learns.
 Enemies probe, adapt, retreat, and raid. Town NPCs learn to defend
 themselves. Difficulty comes from behaviour, not stat padding.

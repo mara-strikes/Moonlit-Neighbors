@@ -62,6 +62,7 @@ namespace MoonlitNeighbors.Common.Debug
 			(Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				(Environment.GetEnvironmentVariable("HYSTEST_PREY_MATRIX") == "1" ||
 				 Environment.GetEnvironmentVariable("HYSTEST_LAST_SEEN") == "1" ||
+				 Environment.GetEnvironmentVariable("HYSTEST_DOOR_ELIGIBILITY") == "1" ||
 				 Environment.GetEnvironmentVariable("HYSTEST_PHASE_YIELD") == "1" ||
 				 Environment.GetEnvironmentVariable("HYSTEST_LOOKAWAY") == "1" ||
 				 Environment.GetEnvironmentVariable("HYSTEST_APPETITE") == "1")) ||
@@ -2257,9 +2258,71 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"LASTSEEN DONE pass={pass} fail={fail}");
 		}
 
+		private static void DoorEligibilityFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) pass++; else fail++;
+				Log($"DOOR {(ok ? "PASS" : "FAIL")} {name}");
+			}
+			Check("active", DefenceSystem.DoorWindowOpen(true, true, 1, 1, false, true));
+			Check("stale", !DefenceSystem.DoorWindowOpen(true, true, 2, 1, false, true));
+			Check("disabled", !DefenceSystem.DoorWindowOpen(false, true, 1, 1, false, true));
+			Check("withdraw", !DefenceSystem.DoorWindowOpen(true, true, 1, 1, true, true));
+			Check("ended", !DefenceSystem.DoorWindowOpen(true, false, 1, 1, false, true));
+			Check("unknown", !DefenceSystem.DoorWindowOpen(true, true, 1, 1, false, false));
+			var defence = ModContent.GetInstance<DefenceSystem>();
+			int actors = 0, candidates = 0;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				NPC actor = Main.npc[i];
+				if (actor == null || !actor.active || actor.type != NPCID.Zombie ||
+					!actor.GetGlobalNPC<RaidNPC>().IsRaid) continue;
+				actors++;
+				Vector2 before = actor.position;
+				int target = actor.target;
+				int probes = 0;
+				bool denied = defence.TryDoorCandidate(actor, (_, cell) =>
+				{
+					probes++;
+					return false;
+				}, out _);
+				Check("protected", !denied && probes <= DefenceSystem.DoorProbeLimit);
+				if (defence.TryDoorCandidate(actor, (_, _) => true, out Point door))
+				{
+					candidates++;
+					string Snapshot()
+					{
+						var cells = new System.Text.StringBuilder();
+						for (int x = door.X - 1; x <= door.X + 1; x++)
+							for (int y = door.Y - 1; y <= door.Y + 1; y++)
+							{
+								Tile tile = Main.tile[x, y];
+								cells.Append($"{tile.HasTile}/{tile.TileType}/{tile.TileFrameX}/{tile.TileFrameY};");
+							}
+						return cells.ToString();
+					}
+					string tiles = Snapshot();
+					defence.TryDoorCandidate(actor, (_, cell) => cell == door, out _);
+					Check("tile snapshot", tiles == Snapshot());
+				}
+				Check("actor snapshot", actor.position == before && actor.target == target);
+			}
+			if (actors == 0 || candidates == 0)
+				Log("DOOR SKIP live snapshots require a raid with a nearby barricade and Zombie");
+			Log($"DOOR DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
 			if (!Enabled) return;
+			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+				Environment.GetEnvironmentVariable("HYSTEST_DOOR_ELIGIBILITY") == "1")
+			{
+				DoorEligibilityFixture();
+				return;
+			}
 			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				Environment.GetEnvironmentVariable("HYSTEST_LAST_SEEN") == "1")
 			{
