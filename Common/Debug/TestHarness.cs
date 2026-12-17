@@ -1,3 +1,7 @@
+// Rig checkout only: remove this file's buildIgnore entry and define
+// MOONLIT_TEST_RIG for compilation. Runtime environment flags alone
+// must never activate this system in a distributed mod.
+#if MOONLIT_TEST_RIG
 using System;
 using Microsoft.Xna.Framework;
 using Terraria;
@@ -2260,3 +2264,4 @@ namespace MoonlitNeighbors.Common.Debug
 		}
 	}
 }
+#endif

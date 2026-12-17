@@ -1,3 +1,4 @@
 displayName = Moonlit Neighbors
 author = mara
 version = 0.1.0
+buildIgnore = Common/Debug/TestHarness.cs
