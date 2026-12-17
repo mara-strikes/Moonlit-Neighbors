@@ -95,6 +95,7 @@ namespace MoonlitNeighbors.Common.Systems
 			if (config == null)
 				return;
 			AiPolicy.Server.All = config.HostileAll;
+			PreyMatrix.Compile(config.PreyGroups);
 			FriendlyPolicy.ServerTownAll = config.TownAll;
 			FriendlyPolicy.ServerCritterAll = config.CritterAll;
 

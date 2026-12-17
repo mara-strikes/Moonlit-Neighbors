@@ -243,6 +243,11 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(false)]
 		public bool AppetiteEnabled;
 
+		[DefaultValue(false)]
+		public bool PreyPreferencesEnabled;
+
+		public List<PreyGroupRule> PreyGroups = new List<PreyGroupRule>();
+
 		// ---- Creature AI defaults (#74) ----
 		// Installation defaults for the #73 policy layers. World
 		// rules and session rules layer over these; presets never

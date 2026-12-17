@@ -297,6 +297,11 @@ namespace MoonlitNeighbors.Common.Ambient
 		// and panicked penned critters against (and out of) the fence.
 		// Ground critters only need left/right barriers plus a floor;
 		// flyers need a roof as well or the pen is open sky.
+		internal static bool IsWildPrey(NPC npc) =>
+			Allowlist.ContainsKey(npc.type) && !npc.SpawnedFromStatue &&
+			FriendlyPolicy.EffectiveCritterFor(npc.type) == CritterSetting.FullReactions &&
+			!IsPenned(npc);
+
 		private static bool IsPenned(NPC npc)
 		{
 			int x = (int)(npc.Center.X / 16f);

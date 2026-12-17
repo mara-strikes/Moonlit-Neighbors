@@ -2175,8 +2175,46 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"LOOKAWAY DONE pass={pass} fail={fail}");
 		}
 
+		private static void PreyMatrixFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) pass++; else fail++;
+				Log($"PREY {(ok ? "PASS" : "FAIL")} {name}");
+			}
+			var big = new EnemyTraits { LifeMax = 100, Damage = 20 };
+			var small = new EnemyTraits { LifeMax = 50, Damage = 10 };
+			var rules = new System.Collections.Generic.List<PreyGroupRule>();
+			Check("empty", !PreyMatrix.Allows(PreyMatrix.Build(null), AiGroup.Ground, true, big, small));
+			for (int i = 1; i <= (int)AiGroup.Summoner; i++)
+			{
+				var group = (AiGroup)i;
+				rules.Clear();
+				rules.Add(new PreyGroupRule { Predator = group, WildCritters = true });
+				byte[] table = PreyMatrix.Build(rules);
+				Check($"{group} wild only", PreyMatrix.Allows(table, group, true, big, small) &&
+					!PreyMatrix.Allows(table, group, false, big, small));
+				rules.Add(new PreyGroupRule { Predator = group, WeakerHostiles = true });
+				table = PreyMatrix.Build(rules);
+				Check($"{group} weaker only", !PreyMatrix.Allows(table, group, true, big, small) &&
+					PreyMatrix.Allows(table, group, false, big, small) &&
+					!PreyMatrix.Allows(table, group, false, small, big) &&
+					!PreyMatrix.Allows(table, group, false, big, big) &&
+					!PreyMatrix.Allows(table, AiGroup.None, false, big, small));
+			}
+			Check("missing actors", PreyMatrix.Weight(null, null) == 0);
+			Log($"PREY DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+				Environment.GetEnvironmentVariable("HYSTEST_PREY_MATRIX") == "1")
+			{
+				PreyMatrixFixture();
+				return;
+			}
 			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				Environment.GetEnvironmentVariable("HYSTEST_LOOKAWAY") == "1")
 			{

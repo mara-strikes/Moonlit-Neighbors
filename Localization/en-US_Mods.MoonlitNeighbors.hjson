@@ -132,6 +132,14 @@ Mods: {
 					Label: Flee chance
 					Tooltip: How readily smart enemies break and run when mauled or leaderless. Dumb enemies never flee either way. 1 is normal.
 				}
+				PreyPreferencesEnabled: {
+					Label: Enable prey preferences
+					Tooltip: Allow listed groups to score potential prey. This does not start hunts. A predator type with zero preference weight never selects prey.
+				}
+				PreyGroups: {
+					Label: Predator groups
+					Tooltip: Choose wild critters and weaker enemies separately. Unlisted groups have no prey. The last rule for a group wins. Weaker enemies must have both lower maximum life and lower base damage.
+				}
 				AppetiteEnabled: {
 					Label: Track creature hunger
 					Tooltip: Track hunger for eligible enemies while they are alive. This alone does not change movement or combat. Turning it off clears hunger.
