@@ -53,6 +53,18 @@ namespace MoonlitNeighbors.Common.NPCs
 	// no allocations in the hot path, Ambient steer priority so
 	// tactics/flee/raid orders always win. This layer is weather,
 	// not orders.
+	// One per-creature override row (#124), compiled from the
+	// server config into a flat table keyed by live NPC type id.
+	// A null axis means inherit: the global faction/trait value
+	// stands. Non-null replaces that axis only.
+	public struct AffinityOverride
+	{
+		public float? Light;
+		public float? Water;
+		public float? Lava;
+		public float? Honey;
+	}
+
 	public struct AffinityProfile
 	{
 		// -1 phobia .. +1 philia. 0 = does not care.
@@ -66,6 +78,82 @@ namespace MoonlitNeighbors.Common.NPCs
 
 	public static class Affinities
 	{
+		// ---- per-creature override table (#124) ----
+		// Compiled from the server config on load and whenever
+		// the config changes (MoonlitNeighborsServerConfig.
+		// OnChanged calls RefreshOverrides). Keyed by live type
+		// id, like the AI policy layers: a rule for unloaded
+		// content compiles to nothing until it returns.
+		private static Dictionary<int, AffinityOverride> overrides =
+			new Dictionary<int, AffinityOverride>();
+
+		public static int OverrideCount => overrides.Count;
+
+		public static bool HasOverride(int npcType) =>
+			overrides.ContainsKey(npcType);
+
+		// Compile (or clear, with null/empty) the override table
+		// from config rows. NaN/Infinity axis values are dropped
+		// per axis; the rest clamps to -1..1. A row flagging no
+		// axis is skipped, so an all-inherit row stays inert.
+		public static void CompileOverrides(
+			IEnumerable<AffinityTypeRule> rules)
+		{
+			var next = new Dictionary<int, AffinityOverride>();
+			if (rules != null)
+			{
+				foreach (AffinityTypeRule rule in rules)
+				{
+					if (rule == null || rule.Npc == null || rule.Npc.Type < 0)
+						continue;
+					var o = new AffinityOverride {
+						Light = Axis(rule.OverrideLight, rule.Light),
+						Water = Axis(rule.OverrideWater, rule.Water),
+						Lava = Axis(rule.OverrideLava, rule.Lava),
+						Honey = Axis(rule.OverrideHoney, rule.Honey),
+					};
+					if (o.Light == null && o.Water == null &&
+						o.Lava == null && o.Honey == null)
+						continue;
+					next[rule.Npc.Type] = o;
+				}
+			}
+			overrides = next;
+		}
+
+		private static float? Axis(bool flagged, float value) =>
+			flagged && !float.IsNaN(value) && !float.IsInfinity(value)
+				? MathHelper.Clamp(value, -1f, 1f) : (float?)null;
+
+		// Refresh from the live server config. Called from
+		// config OnChanged and at profile derivation time is NOT
+		// needed: OnChanged fires on every synced edit.
+		public static void RefreshOverrides()
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			CompileOverrides(config?.AffinityTypeRules);
+		}
+
+		public static void ClearOverrides() =>
+			overrides = new Dictionary<int, AffinityOverride>();
+
+		// Apply a rule's flagged axes over a derived profile.
+		// Pure and static so rig fixtures can prove precedence
+		// without an NPC instance.
+		public static AffinityProfile ApplyOverride(
+			AffinityProfile profile, AffinityOverride rule)
+		{
+			if (rule.Light != null) profile.Light = rule.Light.Value;
+			if (rule.Water != null) profile.Water = rule.Water.Value;
+			if (rule.Lava != null) profile.Lava = rule.Lava.Value;
+			if (rule.Honey != null) profile.Honey = rule.Honey.Value;
+			return profile;
+		}
+
+		public static bool TryGetOverride(int npcType,
+			out AffinityOverride rule) =>
+			overrides.TryGetValue(npcType, out rule);
+
 		// ---- profile derivation: faction first, traits bend it ----
 		public static AffinityProfile ProfileFor(NPC npc, EnemyTraits traits)
 		{
@@ -115,6 +203,14 @@ namespace MoonlitNeighbors.Common.NPCs
 				p.Lava = Math.Max(p.Lava, 0.7f);
 			if (npc.noTileCollide)
 				p.HomeBlocks *= 0.3f; // ghosts do not care about floors
+
+			// Per-creature override (#124): the player's explicit
+			// rule for this exact type beats faction and trait bends
+			// on the axes it flags. Applied before the scale below,
+			// so dumb and unknown creatures still only whisper even
+			// when overridden.
+			if (TryGetOverride(npc.type, out AffinityOverride rule))
+				p = ApplyOverride(p, rule);
 
 			// Appropriateness scale: dumb gets a whisper, tacticians
 			// get full opinions, unknown modded gets weather only.
@@ -882,8 +978,20 @@ namespace MoonlitNeighbors.Common.NPCs
 
 	public class AffinitiesSystem : ModSystem
 	{
-		public override void ClearWorld() => Affinities.ClearLightCache();
-		public override void OnWorldLoad() => Affinities.ClearLightCache();
+		// Overrides are config-scoped, not world-scoped, so they
+		// survive a world change. Recompile on load anyway: a
+		// fresh world must never run on a table compiled against
+		// another world's loaded content (#124).
+		public override void ClearWorld()
+		{
+			Affinities.ClearLightCache();
+			Affinities.ClearOverrides();
+		}
+		public override void OnWorldLoad()
+		{
+			Affinities.ClearLightCache();
+			Affinities.RefreshOverrides();
+		}
 		public override void OnWorldUnload() => Affinities.ClearLightCache();
 	}
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using Terraria.ModLoader.Config;
 using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.Features;
@@ -62,41 +63,6 @@ namespace MoonlitNeighbors.Common.Config
 		public float Honey;
 	}
 
-	public class NumericAiTypeRule
-	{
-		public NPCDefinition Npc = new NPCDefinition();
-
-		[DefaultValue(false)]
-		public bool OverrideHungerRatePer60Ticks;
-		[Range(0f, 10f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(1f)]
-		public float HungerRatePer60Ticks;
-
-		[DefaultValue(false)]
-		public bool OverridePreyPreferenceWeight;
-		[Range(0f, 5f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(1f)]
-		public float PreyPreferenceWeight;
-
-		[DefaultValue(false)]
-		public bool OverrideHomeRadiusTiles;
-		[Range(0f, 200f)]
-		[Increment(1f)]
-		[Slider]
-		[DefaultValue(32f)]
-		public float HomeRadiusTiles;
-
-		[DefaultValue(false)]
-		public bool OverridePursuitTicks;
-		[Range(0, 3600)]
-		[DefaultValue(360)]
-		public int PursuitTicks = 360;
-	}
-
 	// World rules. The host sets these; clients inherit them.
 	// Scope, tightened for testers: the core mod is enemy AI --
 	// director, probes, raids, adaptation, faction memory -- and
@@ -151,7 +117,7 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float FleeChanceMultiplier;
 
-		// ---- Optional experimental: not experiments (#58). Default on.
+		// ---- Optional experimental: not enemy AI ----
 		// Each system has its own kill switch. Turning every
 		// switch in this section off leaves the core director /
 		// raid / adaptation / faction-memory game intact.
@@ -160,11 +126,6 @@ namespace MoonlitNeighbors.Common.Config
 		// Everyday cues, not experiments (#58). Default on.
 		[DefaultValue(true)]
 		public bool CritterWarningsEnabled;
-
-		// Territorial predators (#129): wild predators claim a home
-		// range and stop a chase at its edge. Default on.
-		[DefaultValue(true)]
-		public bool TerritoryEnabled;
 
 		// Default on.
 		[DefaultValue(true)]
@@ -210,50 +171,6 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float AffinityStrength;
 
-		// Issue #127: light taste, tuned on its two uses
-		// independently. Both default to 1, which is exactly the
-		// old single-taste behaviour. Detection strength scales
-		// only the profile bend on perception range (mutual
-		// darkness base sight still applies at 0); avoidance
-		// strength scales only the light steering in
-		// affinities (other tastes still apply at 0).
-		[Range(0f, 2f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(1f)]
-		public float LightDetectionStrength;
-
-		[Range(0f, 2f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(1f)]
-		public float LightAvoidanceStrength;
-
-		// #[149] Let idle residents seek preferred light using only cached samples.
-		// When enabled, calm NPCs with a light affinity bias their idle step
-		// toward their preferred light band using only already-cached LightAt
-		// samples — no new light sampling is performed. Server-owned; disabled
-		// by default to preserve exact vanilla behavior.
-		[DefaultValue(false)]
-		public bool IdleLightSeekingEnabled;
-
-		// #[149] light taste bias for idle stepping. Scales how strongly an
-		// NPC's affinity profile moves it toward/away from its preferred light
-		// band when idle. 0 = vanilla (no bias), 1 = full profile bias.
-		[Range(0f, 1f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(0f)]
-		public float IdleLightBias;
-
-		// #[149] idle light step interval. How often (in ticks) an idle NPC
-		// may re-evaluate its preferred light bias. Lower = more frequent
-		// bias checks, higher = less overhead.
-		[Range(10, 300)]
-		[Increment(5)]
-		[DefaultValue(60)]
-		public int IdleLightInterval;
-
 		// Default on.
 		[DefaultValue(true)]
 		public bool ScentEnabled;
@@ -264,66 +181,17 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(1f)]
 		public float ScentStrength;
 
-		// Hearing (#130): nearby loud actions draw a coarse
-		// investigation. An enemy that has not perceived the
-		// player walks to the neighbourhood of the noise and stops;
-		// it learns nothing exact. Default on.
-		[DefaultValue(true)]
-		public bool HearingEnabled;
-
-		[Range(0f, 2f)]
-		[Increment(0.05f)]
-		[Slider]
-		[DefaultValue(1f)]
-		public float HearingStrength;
-
 		// Presence watchers (#55): rare ambient enemies that watch
 		// and withdraw, and report a little if they get away.
 		// Default on; frequency 0 is off in practice.
 		[DefaultValue(true)]
 		public bool PresenceEnabled;
 
-		[DefaultValue(false)]
-		public bool LookAwayEnabled;
-
-		public List<NPCDefinition> LookAwayOff = new List<NPCDefinition>();
-
-		// Issue #157: wound response.
-		// Master toggle: when false, all creatures use Inherit (normal morale).
-		// When true, per-type WoundResponse choices apply.
-		[DefaultValue(false)]
-		public bool WoundResponseEnabled;
-
-		// Per-type wound response choices. When a type is not listed,
-		// Inherit is used (preserving existing behaviour).
-		public List<WoundResponseTypeRule> TypeWoundResponseRules = new List<WoundResponseTypeRule>();
-
-		internal bool AllowsLookAway(int type)
-		{
-			if (!LookAwayEnabled) return false;
-			if (LookAwayOff != null)
-				foreach (var excluded in LookAwayOff)
-					if (excluded != null && excluded.Type == type) return false;
-			return true;
-		}
-
 		[Range(0f, 2f)]
 		[Increment(0.05f)]
 		[Slider]
 		[DefaultValue(1f)]
 		public float PresenceFrequency;
-
-		// Brief, witnessed squad-loss reaction; opt-in and steer-only.
-		[DefaultValue(false)]
-		public bool CowerEnabled;
-
-		[DefaultValue(false)]
-		public bool AppetiteEnabled;
-
-		[DefaultValue(false)]
-		public bool PreyPreferencesEnabled;
-
-		public List<PreyGroupRule> PreyGroups = new List<PreyGroupRule>();
 
 		// ---- Creature AI defaults (#74) ----
 		// Installation defaults for the #73 policy layers. World
@@ -349,10 +217,6 @@ namespace MoonlitNeighbors.Common.Config
 		// only replaces the axes it flags, the rest of the
 		// creature's profile still comes from the global table.
 		public List<AffinityTypeRule> AffinityTypeRules = new List<AffinityTypeRule>();
-
-		// Sparse numeric per-type defaults. Individual fields
-		// inherit independently; zero is a valid explicit value.
-		public List<NumericAiTypeRule> NumericTypeRules = new List<NumericAiTypeRule>();
 
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]

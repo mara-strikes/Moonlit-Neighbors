@@ -193,6 +193,10 @@ Mods: {
 					Label: Per-creature rules
 					Tooltip: Sparse rules for individual creature types. A rule set to Inherit changes nothing. A creature already in a fight picks up a changed rule at its next think, with no restart. A rule for a creature from a mod that is not loaded stays saved and inactive until that mod returns.
 				}
+				AffinityTypeRules: {
+					Label: Per-creature taste overrides
+					Tooltip: One creature ruining your run does not need the whole taste table edited. Add a row for that creature and flag only the tastes you want changed. Unflagged tastes still come from its faction, dumb creatures still only whisper, and removing the row puts it straight back.
+				}
 			}
 			MoonlitNeighborsClientConfig: {
 				DisplayName: Personal Settings

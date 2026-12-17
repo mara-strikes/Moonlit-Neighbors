@@ -566,6 +566,101 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
+			RunAffinityFixtures();
+		}
+
+		// #124 fixtures: a per-creature row replaces only its
+		// flagged axes, leaves the rest of the faction profile
+		// intact, clamps and drops bad values, stays inert when
+		// nothing is flagged, and clears cleanly. Live ProfileFor
+		// precedence is proven on a spawned zombie so the dumb
+		// scale cannot hide the override.
+		private static void RunAffinityFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"AFFINITYFIXTURE PASS {name}"); }
+				else { fail++; Log($"AFFINITYFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				var baseProfile = new AffinityProfile
+				{
+					Light = 0.9f, Water = 0.1f, Lava = -0.7f, Honey = 0.2f,
+					HomeBlocks = 0.5f, ForeignBlocks = -0.5f
+				};
+				var applied = Affinities.ApplyOverride(baseProfile,
+					new AffinityOverride { Light = -0.8f });
+				Check("flagged-axis-replaces", applied.Light == -0.8f);
+				Check("unflagged-axis-inherits",
+					applied.Water == 0.1f && applied.Lava == -0.7f &&
+					applied.Honey == 0.2f && applied.HomeBlocks == 0.5f &&
+					applied.ForeignBlocks == -0.5f);
+
+				int zombie = Terraria.ID.NPCID.Zombie;
+				Affinities.CompileOverrides(new[] {
+					new AffinityTypeRule {
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
+						OverrideLight = true, Light = 5f,
+						OverrideWater = true, Water = float.NaN,
+					}
+				});
+				Check("compile-one-row", Affinities.OverrideCount == 1 &&
+					Affinities.HasOverride(zombie) &&
+					!Affinities.HasOverride(Terraria.ID.NPCID.CaveBat));
+				Check("clamp-and-drop-nan",
+					Affinities.TryGetOverride(zombie, out var rule) &&
+					rule.Light == 1f && rule.Water == null);
+
+				Affinities.CompileOverrides(new[] {
+					new AffinityTypeRule {
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
+						Light = -1f
+					}
+				});
+				Check("unflagged-row-inert", Affinities.OverrideCount == 0);
+
+				// Live precedence: zombie form is Wilds (light -0.15),
+				// a light override flips the sign before the tier
+				// scale, while unflagged lava keeps its faction value.
+				Affinities.CompileOverrides(new[] {
+					new AffinityTypeRule {
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(zombie),
+						OverrideLight = true, Light = 1f
+					}
+				});
+				int idx = NPC.NewNPC(new EntitySource_Misc("hystest-affinity"),
+					Main.spawnTileX * 16, Main.spawnTileY * 16, zombie);
+				Check("live-spawn", idx >= 0 && idx < Main.maxNPCs &&
+					Main.npc[idx].active);
+				if (idx >= 0 && idx < Main.maxNPCs)
+				{
+					NPC npc = Main.npc[idx];
+					EnemyTraits traits = TraitClassifier.Classify(npc);
+					var withRule = Affinities.ProfileFor(npc, traits);
+					Affinities.ClearOverrides();
+					var without = Affinities.ProfileFor(npc, traits);
+					Check("live-override-wins", withRule.Light > 0f &&
+						without.Light < 0f);
+					Check("live-unflagged-inherits",
+						withRule.Water == without.Water &&
+						withRule.Lava == without.Lava &&
+						withRule.Honey == without.Honey);
+					npc.active = false;
+				}
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("AFFINITYFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				Affinities.ClearOverrides();
+				Affinities.RefreshOverrides();
+			}
+			Log($"AFFINITYFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
