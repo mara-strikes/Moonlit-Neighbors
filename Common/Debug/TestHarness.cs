@@ -25,7 +25,7 @@ namespace MoonlitNeighbors.Common.Debug
 	public class TestHarness : ModSystem
 	{
 		private static string Layout =>
-			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "shoebox";
+			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "";
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
 		private static bool ScentMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_SCENT") == "1";
@@ -56,8 +56,14 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		private static bool CowerMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_COWER") == "1";
-		private static bool PrefMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_PREFERENCE") == "1";
+		private static bool Enabled => PerfMode || ScentMode || TdMode || EconMode ||
+			ClassifyMode || PolicyMode || NumericMode || PrefMode || DarkMode ||
+			EarnedMode || FarMode || RetreatMode || CowerMode ||
+			(Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+				(Environment.GetEnvironmentVariable("HYSTEST_PREY_MATRIX") == "1" ||
+				 Environment.GetEnvironmentVariable("HYSTEST_LOOKAWAY") == "1" ||
+				 Environment.GetEnvironmentVariable("HYSTEST_APPETITE") == "1")) ||
+			SoakStage.Length > 0 || Layout.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -87,6 +93,7 @@ namespace MoonlitNeighbors.Common.Debug
 
 		public override void OnWorldLoad()
 		{
+			if (!Enabled) return;
 			Log($"world loaded layout={Layout} dayTime={Main.dayTime} time={Main.time} spawn={Main.spawnTileX},{Main.spawnTileY} world={Main.maxTilesX}x{Main.maxTilesY}");
 			System.Threading.Tasks.Task.Run(async () =>
 			{
@@ -1231,6 +1238,7 @@ namespace MoonlitNeighbors.Common.Debug
 
 		public override void PostUpdateWorld()
 		{
+			if (!Enabled) return;
 			if (EarnedMode) { EarnedTick(); return; }
 			if (!DarkMode || darkPhase >= 3)
 				return;
@@ -2229,6 +2237,7 @@ namespace MoonlitNeighbors.Common.Debug
 
 		private static void Run()
 		{
+			if (!Enabled) return;
 			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				Environment.GetEnvironmentVariable("HYSTEST_PHASE_YIELD") == "1")
 			{
@@ -2274,8 +2283,12 @@ namespace MoonlitNeighbors.Common.Debug
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }
-			// #126 targeting preference fixture
-			if (PrefMode) { RunPreferenceWinnerFixture(); return; }
+			// The #126 fixture is absent. Never fall through to layout setup.
+			if (PrefMode)
+			{
+				Log("PREFERENCEFIXTURE SKIP unavailable");
+				return;
+			}
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.
 			for (int i = 0; i < Main.maxNPCs; i++)
