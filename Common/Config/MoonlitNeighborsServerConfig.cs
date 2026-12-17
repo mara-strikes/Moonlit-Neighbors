@@ -162,6 +162,11 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CritterWarningsEnabled;
 
+		// Territorial predators (#129): wild predators claim a home
+		// range and stop a chase at its edge. Default on.
+		[DefaultValue(true)]
+		public bool TerritoryEnabled;
+
 		// Default on.
 		[DefaultValue(true)]
 		public bool ForecastEnabled;

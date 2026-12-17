@@ -104,6 +104,10 @@ Mods: {
 					Label: Critter warnings
 					Tooltip: Birds scatter, fireflies drop, and bunnies face trouble before it arrives. A warning you can see, not just read. On Calm they only turn to face trouble, no panic. On by default.
 				}
+				TerritoryEnabled: {
+					Label: Territorial predators
+					Tooltip: Wild predators claim a home range and stop a chase at its edge. Leave the territory and stay out for a minute and they lose interest and walk home. Off leaves them exactly as vanilla. On by default.
+				}
 				ForecastEnabled: {
 					Label: Dusk forecast
 					Tooltip: One short message at dusk, only when the night ahead needs a decision. Quiet nights say nothing. On by default.
