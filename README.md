@@ -33,13 +33,13 @@ the mod argues with you only as much as you let it.
 
 ### Pick your first night
 
-- **Stirring** is the default. Keep the dusk forecast on and watch for
-  scouts as pressure builds. Raids can make combat harder.
-- **Cozy Builder** sets the game master to Calm and disables probes. Choose
-  it before building to avoid new raids. A raid already underway finishes.
-  Critters still quietly turn to face nearby trouble on Calm.
-- **Hold the Town** opts into tower defence, including temporary door
-  barricades. Leave it off if you want doors left alone.
+- **Stirring**: The default. Dusk forecast on. Scouts show up as
+  pressure builds. Raids can make a night go bad.
+- **Cozy Builder**: Calm. No probes, no new raids. Pick it before
+  you build. A raid already running still finishes. Critters still
+  turn toward trouble nearby.
+- **Hold the Town**: Tower defence on, including temporary door
+  barricades. Leave it off if you don't want your doors touched.
 
 ## What it does
 
