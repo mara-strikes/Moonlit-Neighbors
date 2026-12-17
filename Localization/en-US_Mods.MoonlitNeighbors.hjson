@@ -204,6 +204,10 @@ Mods: {
 					Label: Per-creature targeting rules
 					Tooltip: Sparse targeting preference rules for individual creature types. Inherit falls back to TargetingAll or Nearest. A rule set to Inherit changes nothing.
 				}
+				NumericTypeRules: {
+					Label: Per-creature numeric defaults
+					Tooltip: Hunger rate is appetite units per 60 simulation ticks (0 to 10, default 1). Prey preference is a multiplier (0 to 5, zero excludes, default 1). Home radius is in tiles (0 to 200, default 32). Fields inherit independently, and zero is a real value. These baselines do not alter gameplay until their consumer is implemented.
+				}
 			}
 			MoonlitNeighborsClientConfig: {
 				DisplayName: Personal Settings

@@ -63,6 +63,35 @@ namespace MoonlitNeighbors.Common.Config
 		public float Honey;
 	}
 
+	public class NumericAiTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(false)]
+		public bool OverrideHungerRatePer60Ticks;
+		[Range(0f, 10f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float HungerRatePer60Ticks;
+
+		[DefaultValue(false)]
+		public bool OverridePreyPreferenceWeight;
+		[Range(0f, 5f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float PreyPreferenceWeight;
+
+		[DefaultValue(false)]
+		public bool OverrideHomeRadiusTiles;
+		[Range(0f, 200f)]
+		[Increment(1f)]
+		[Slider]
+		[DefaultValue(32f)]
+		public float HomeRadiusTiles;
+	}
+
 	// World rules. The host sets these; clients inherit them.
 	// Scope, tightened for testers: the core mod is enemy AI --
 	// director, probes, raids, adaptation, faction memory -- and
@@ -226,6 +255,10 @@ namespace MoonlitNeighbors.Common.Config
 		// Per-creature targeting preference rules (#126).
 		// Inherit falls back to TargetingAll or Nearest.
 		public List<TargetingTypeRule> TargetingTypeRules = new List<TargetingTypeRule>();
+
+		// Sparse numeric per-type defaults. Individual fields
+		// inherit independently; zero is a valid explicit value.
+		public List<NumericAiTypeRule> NumericTypeRules = new List<NumericAiTypeRule>();
 
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]

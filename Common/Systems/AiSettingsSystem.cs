@@ -23,6 +23,13 @@ namespace MoonlitNeighbors.Common.Systems
 		public int Setting; // HostileSetting, TownSetting or CritterSetting by list
 	}
 
+	public struct StoredNumericAiRule
+	{
+		public string Mod;
+		public string Name;
+		public NumericAiValues Values;
+	}
+
 	// Owns the three policy layers' data (#74): server defaults
 	// come from the native ServerSide ModConfig, world deltas
 	// live in versioned world save data, and the session layer
@@ -47,6 +54,13 @@ namespace MoonlitNeighbors.Common.Systems
 			new List<StoredAiRule>();
 		private static readonly List<StoredAiRule> SessionCritterRules =
 			new List<StoredAiRule>();
+		private static readonly List<StoredNumericAiRule> WorldNumericRules =
+			new List<StoredNumericAiRule>();
+		private static readonly List<StoredNumericAiRule> SessionNumericRules =
+			new List<StoredNumericAiRule>();
+		private static readonly NumericAiLayer ServerNumeric = new NumericAiLayer();
+		private static readonly NumericAiLayer WorldNumeric = new NumericAiLayer();
+		private static readonly NumericAiLayer SessionNumeric = new NumericAiLayer();
 		private static HostileSetting worldHostileAll = HostileSetting.Inherit;
 
 		public static int WorldRuleCount => WorldHostileRules.Count;
@@ -58,13 +72,20 @@ namespace MoonlitNeighbors.Common.Systems
 			WorldHostileRules.Clear();
 			WorldTownRules.Clear();
 			WorldCritterRules.Clear();
+			WorldNumericRules.Clear();
 			worldHostileAll = HostileSetting.Inherit;
 			FriendlyPolicy.ClearWorld();
 			ClearSession();
 			CompileWorld();
+			WorldNumeric.Clear();
 		}
 
-		public override void OnWorldUnload() => ClearSession();
+		public override void OnWorldUnload()
+		{
+			ClearSession();
+			WorldNumericRules.Clear();
+			WorldNumeric.Clear();
+		}
 
 		// ---- server layer (native config) ----
 
@@ -104,7 +125,56 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.Server.Compile(capacity,
 				n == ids.Length ? ids : Trim(ids, n),
 				n == settings.Length ? settings : Trim(settings, n));
+
+			CompileServerNumeric(config.NumericTypeRules);
 			AiPolicy.BumpRevision();
+		}
+
+		private static void CompileServerNumeric(List<NumericAiTypeRule> rules)
+		{
+			if (rules == null)
+			{
+				ServerNumeric.Compile(NPCLoader.NPCCount, null, null);
+				return;
+			}
+			int count = Math.Min(rules.Count, MaxTypeRules);
+			var ids = new int[count];
+			var values = new NumericAiValues[count];
+			int n = 0;
+			for (int i = 0; i < count; i++)
+			{
+				NumericAiTypeRule rule = rules[i];
+				if (rule == null || rule.Npc == null)
+					continue;
+				int type = rule.Npc.Type;
+				if (type < 0)
+					continue;
+				NumericAiValues row = default;
+				if (rule.OverrideHungerRatePer60Ticks &&
+					NumericAiSettings.IsValidValue(
+						NumericAiField.HungerRatePer60Ticks,
+						rule.HungerRatePer60Ticks))
+					row.Set(NumericAiField.HungerRatePer60Ticks,
+						new NumericAiValue { IsSet = true, Value = rule.HungerRatePer60Ticks });
+				if (rule.OverridePreyPreferenceWeight &&
+					NumericAiSettings.IsValidValue(
+						NumericAiField.PreyPreferenceWeight,
+						rule.PreyPreferenceWeight))
+					row.Set(NumericAiField.PreyPreferenceWeight,
+						new NumericAiValue { IsSet = true, Value = rule.PreyPreferenceWeight });
+				if (rule.OverrideHomeRadiusTiles &&
+					NumericAiSettings.IsValidValue(
+						NumericAiField.HomeRadiusTiles,
+						rule.HomeRadiusTiles))
+					row.Set(NumericAiField.HomeRadiusTiles,
+						new NumericAiValue { IsSet = true, Value = rule.HomeRadiusTiles });
+				ids[n] = type;
+				values[n] = row;
+				n++;
+			}
+			ServerNumeric.Compile(NPCLoader.NPCCount,
+				n == ids.Length ? ids : Trim(ids, n),
+				n == values.Length ? values : Trim(values, n));
 		}
 
 		private static T[] Trim<T>(T[] source, int n)
@@ -402,6 +472,133 @@ namespace MoonlitNeighbors.Common.Systems
 			return false;
 		}
 
+		private static void CompileNumericRules(
+			List<StoredNumericAiRule> rules, NumericAiLayer layer)
+		{
+			var ids = new int[rules.Count];
+			var values = new NumericAiValues[rules.Count];
+			int n = 0;
+			for (int i = 0; i < rules.Count; i++)
+			{
+				StoredNumericAiRule rule = rules[i];
+				if (!TryResolveType(rule.Mod, rule.Name, out int type))
+					continue;
+				ids[n] = type;
+				values[n] = rule.Values;
+				n++;
+			}
+			layer.Compile(NPCLoader.NPCCount,
+				n == ids.Length ? ids : Trim(ids, n),
+				n == values.Length ? values : Trim(values, n));
+		}
+
+		private static bool SetNumericRuleInList(
+			List<StoredNumericAiRule> rules, int type,
+			NumericAiField field, float? value)
+		{
+			if (!NumericAiSettings.IsValidField(field) ||
+				(value.HasValue &&
+				 !NumericAiSettings.IsValidValue(field, value.Value)) ||
+				!TryIdentity(type, out string mod, out string name))
+				return false;
+
+			for (int i = 0; i < rules.Count; i++)
+			{
+				StoredNumericAiRule rule = rules[i];
+				if (rule.Mod != mod || rule.Name != name)
+					continue;
+				rule.Values.Set(field, value.HasValue
+					? new NumericAiValue { IsSet = true, Value = value.Value }
+					: default);
+				if (rule.Values.IsEmpty)
+					rules.RemoveAt(i);
+				else
+					rules[i] = rule;
+				return true;
+			}
+
+			if (!value.HasValue)
+				return true;
+			if (rules.Count >= MaxTypeRules)
+				return false;
+			NumericAiValues values = default;
+			values.Set(field, new NumericAiValue
+			{
+				IsSet = true,
+				Value = value.Value
+			});
+			rules.Add(new StoredNumericAiRule
+			{
+				Mod = mod,
+				Name = name,
+				Values = values
+			});
+			return true;
+		}
+
+		public static bool SetWorldNumericRule(int type,
+			NumericAiField field, float? value)
+		{
+			if (!SetNumericRuleInList(WorldNumericRules, type, field, value))
+				return false;
+			CompileNumericRules(WorldNumericRules, WorldNumeric);
+			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		public static bool SetSessionNumericRule(int type,
+			NumericAiField field, float? value)
+		{
+			if (!SetNumericRuleInList(SessionNumericRules, type, field, value))
+				return false;
+			CompileNumericRules(SessionNumericRules, SessionNumeric);
+			AiPolicy.BumpRevision();
+			return true;
+		}
+
+		public static bool TryResolveNumericValue(int type,
+			NumericAiField field, out ResolvedNumericAiValue resolved)
+		{
+			if (!NumericAiSettings.IsValidField(field))
+			{
+				resolved = default;
+				return false;
+			}
+			if (SessionNumeric.TryGet(type, field, out float value))
+			{
+				resolved = new ResolvedNumericAiValue
+				{
+					Value = value,
+					Source = NumericAiSource.Session
+				};
+				return true;
+			}
+			if (WorldNumeric.TryGet(type, field, out value))
+			{
+				resolved = new ResolvedNumericAiValue
+				{
+					Value = value,
+					Source = NumericAiSource.World
+				};
+				return true;
+			}
+			if (ServerNumeric.TryGet(type, field, out value))
+			{
+				resolved = new ResolvedNumericAiValue
+				{
+					Value = value,
+					Source = NumericAiSource.Server
+				};
+				return true;
+			}
+			resolved = new ResolvedNumericAiValue
+			{
+				Value = NumericAiSettings.BuiltInDefault(field),
+				Source = NumericAiSource.BuiltIn
+			};
+			return true;
+		}
+
 		// ---- mutation API (validated by callers, #77) ----
 
 		// Set or clear (Inherit) one world type rule. Returns
@@ -492,6 +689,8 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.Session.Clear();
 			SessionTownRules.Clear();
 			SessionCritterRules.Clear();
+			SessionNumericRules.Clear();
+			SessionNumeric.Clear();
 			FriendlyPolicy.ClearSession();
 			AiPolicy.BumpRevision();
 		}

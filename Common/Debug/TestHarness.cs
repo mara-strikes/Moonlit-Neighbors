@@ -33,6 +33,13 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static bool PolicyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1";
+		private static bool NumericRequested =>
+			Environment.GetEnvironmentVariable("HYSTEST_NUMERIC") == "1";
+		private static bool NumericMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+			NumericRequested;
+		private static bool PrefMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_PREFERENCE") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
@@ -1977,8 +1984,137 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		private static void RunNumericFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"NUMERICFIXTURE PASS {name}"); }
+				else { fail++; Log($"NUMERICFIXTURE FAIL {name}"); }
+			}
+
+			int type = NPCID.Zombie;
+			int negativeType = NPCID.GreenSlime;
+			MoonlitNeighborsServerConfig config =
+				ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			var previousRules = config.NumericTypeRules;
+			try
+			{
+				config.NumericTypeRules = new System.Collections.Generic.List<NumericAiTypeRule>
+				{
+					new NumericAiTypeRule
+					{
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(type),
+						OverrideHungerRatePer60Ticks = true,
+						HungerRatePer60Ticks = 2.5f,
+						OverridePreyPreferenceWeight = true,
+						PreyPreferenceWeight = 3f
+					}
+				};
+				AiSettingsSystem.RefreshServer();
+				Check("server-layer",
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.HungerRatePer60Ticks, out var server) &&
+					server.Value == 2.5f &&
+					server.Source == NumericAiSource.Server);
+				Check("field-default",
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.HomeRadiusTiles, out var builtIn) &&
+					builtIn.Value == 32f &&
+					builtIn.Source == NumericAiSource.BuiltIn);
+
+				Check("world-zero-set",
+					AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.HungerRatePer60Ticks, 0f) &&
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.HungerRatePer60Ticks, out var world) &&
+					world.Value == 0f && world.Source == NumericAiSource.World);
+				Check("world-field-is-independent",
+					AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.PreyPreferenceWeight, 2f) &&
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.PreyPreferenceWeight, out var worldPrey) &&
+					worldPrey.Value == 2f &&
+					worldPrey.Source == NumericAiSource.World);
+				Check("session-zero-over-world",
+					AiSettingsSystem.SetSessionNumericRule(type,
+						NumericAiField.PreyPreferenceWeight, 0f) &&
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.PreyPreferenceWeight, out var session) &&
+					session.Value == 0f &&
+					session.Source == NumericAiSource.Session);
+
+				Check("world-hunger-clear-reveals-server",
+					AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.HungerRatePer60Ticks, null) &&
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.HungerRatePer60Ticks, out world) &&
+					world.Value == 2.5f &&
+					world.Source == NumericAiSource.Server);
+				Check("session-clear-reveals-world",
+					AiSettingsSystem.SetSessionNumericRule(type,
+						NumericAiField.PreyPreferenceWeight, null) &&
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.PreyPreferenceWeight, out session) &&
+					session.Value == 2f && session.Source == NumericAiSource.World);
+				Check("world-prey-clear-reveals-server",
+					AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.PreyPreferenceWeight, null) &&
+					AiSettingsSystem.TryResolveNumericValue(type,
+						NumericAiField.PreyPreferenceWeight, out session) &&
+					session.Value == 3f && session.Source == NumericAiSource.Server);
+
+				Check("reject-invalid-values",
+					!AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.HungerRatePer60Ticks, float.NaN) &&
+					!AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.HungerRatePer60Ticks, float.PositiveInfinity) &&
+					!AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.HungerRatePer60Ticks, -0.01f) &&
+					!AiSettingsSystem.SetWorldNumericRule(type,
+						NumericAiField.HungerRatePer60Ticks, 10.01f));
+
+				var compiled = new NumericAiLayer();
+				NumericAiValues zero = default;
+				zero.Set(NumericAiField.PreyPreferenceWeight,
+					new NumericAiValue { IsSet = true, Value = 0f });
+				compiled.Compile(NPCLoader.NPCCount, new[] { negativeType },
+					new[] { zero });
+				Check("compiled-negative-vanilla-type",
+					compiled.TryGet(negativeType, NumericAiField.PreyPreferenceWeight,
+						out float compiledZero) && compiledZero == 0f &&
+					!compiled.TryGet(-2000,
+						NumericAiField.PreyPreferenceWeight, out _));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("NUMERICFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				AiSettingsSystem.SetWorldNumericRule(type,
+					NumericAiField.HungerRatePer60Ticks, null);
+				AiSettingsSystem.SetWorldNumericRule(type,
+					NumericAiField.PreyPreferenceWeight, null);
+				AiSettingsSystem.SetSessionNumericRule(type,
+					NumericAiField.PreyPreferenceWeight, null);
+				config.NumericTypeRules = previousRules;
+				AiSettingsSystem.RefreshServer();
+			}
+			Log($"NUMERICFIXTURE DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
+			if (NumericRequested)
+			{
+				if (NumericMode)
+					RunNumericFixtures();
+				else
+					Log("NUMERICFIXTURE SKIP requires HYSTEST_ENABLED=1");
+				return;
+			}
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
@@ -1987,8 +2123,6 @@ namespace MoonlitNeighbors.Common.Debug
 			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }
 			// #126 targeting preference fixture
-			private static bool PrefMode =>
-				Environment.GetEnvironmentVariable("HYSTEST_PREFERENCE") == "1";
 			if (PrefMode) { RunPreferenceWinnerFixture(); return; }
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.

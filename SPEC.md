@@ -334,6 +334,15 @@ pressure slider, challenge marks, readability aids. Presets on top:
 cozy builder, vanilla, hyper-modded OP stack, spice my boring run,
 hardcore. Labels and tooltips in house voice.
 
+Numeric creature defaults resolve each field independently through
+session, world, server, then built-in values. Type rules use stable
+mod/name identities and compile into flat runtime tables; reads do not
+perform string lookups or allocate. Hunger rate is appetite units per
+60 simulation ticks (0 to 10, built-in 1), prey preference is a multiplier
+(0 to 5, built-in 1), and home radius is in tiles (0 to 200, built-in
+32). Zero is an explicit value; clearing an override restores the next
+layer. These settings are dormant until their gameplay consumers ship.
+
 ## Round 2 adopted (2026-12-13, seats; synthesis in planning/round2/)
 - Fleeing: information/reward, never punishment chase; ambient grind,
   event enemies, bosses, unknown enemies never flee; chase cap ~15s.
