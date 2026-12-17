@@ -61,6 +61,8 @@ namespace MoonlitNeighbors.Common.Debug
 			EarnedMode || FarMode || RetreatMode || CowerMode ||
 			(Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				(Environment.GetEnvironmentVariable("HYSTEST_PREY_MATRIX") == "1" ||
+				 Environment.GetEnvironmentVariable("HYSTEST_LAST_SEEN") == "1" ||
+				 Environment.GetEnvironmentVariable("HYSTEST_PHASE_YIELD") == "1" ||
 				 Environment.GetEnvironmentVariable("HYSTEST_LOOKAWAY") == "1" ||
 				 Environment.GetEnvironmentVariable("HYSTEST_APPETITE") == "1")) ||
 			SoakStage.Length > 0 || Layout.Length > 0;
@@ -2235,9 +2237,35 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"YIELD DONE pass={pass} fail={fail}");
 		}
 
+		private static void LastSeenFixture()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) pass++; else fail++;
+				Log($"LASTSEEN {(ok ? "PASS" : "FAIL")} {name}");
+			}
+			Check("inherit", NumericAiSettings.BuiltInDefault(NumericAiField.PursuitTicks) == 360);
+			Check("zero", Perception.Remaining(12, 12, 0) == 0);
+			Check("short", Perception.Remaining(14, 12, 3) == 1);
+			Check("expired", Perception.Remaining(15, 12, 3) == 0);
+			Check("stale", Perception.Remaining(99, 12, 3) == 0);
+			Check("reacquired", Perception.Remaining(99, 99, 3) == 3);
+			Check("maximum", Perception.Remaining(3600, 1, 3600) == 1);
+			Check("bounds", !NumericAiSettings.IsValidValue(NumericAiField.PursuitTicks, 3601) &&
+				!NumericAiSettings.IsValidValue(NumericAiField.PursuitTicks, 0.5f));
+			Log($"LASTSEEN DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
 			if (!Enabled) return;
+			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
+				Environment.GetEnvironmentVariable("HYSTEST_LAST_SEEN") == "1")
+			{
+				LastSeenFixture();
+				return;
+			}
 			if (Environment.GetEnvironmentVariable("HYSTEST_ENABLED") == "1" &&
 				Environment.GetEnvironmentVariable("HYSTEST_PHASE_YIELD") == "1")
 			{

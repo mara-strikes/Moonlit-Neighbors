@@ -90,6 +90,12 @@ namespace MoonlitNeighbors.Common.Config
 		[Slider]
 		[DefaultValue(32f)]
 		public float HomeRadiusTiles;
+
+		[DefaultValue(false)]
+		public bool OverridePursuitTicks;
+		[Range(0, 3600)]
+		[DefaultValue(360)]
+		public int PursuitTicks = 360;
 	}
 
 	// World rules. The host sets these; clients inherit them.

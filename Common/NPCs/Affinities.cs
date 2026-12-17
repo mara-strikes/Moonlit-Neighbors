@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using MoonlitNeighbors.Common.Config;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.Ledger;
+using MoonlitNeighbors.Common.Systems;
 using Microsoft.Xna.Framework;
 using Terraria;
 using Terraria.DataStructures;
@@ -418,6 +419,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		public float LightPlayer;
 		public Vector2 LastSeenCenter;
 		public int LastSeenTick;
+		public int PursuitDuration;
+		public int PursuitRemaining;
 		public int VerdictTick;
 		public bool Eligible;
 	}
@@ -425,6 +428,11 @@ namespace MoonlitNeighbors.Common.NPCs
 	public static class Perception
 	{
 		public const int LostTrackTicks = 60 * 6;
+		internal static int Remaining(int now, int seen, int duration)
+		{
+			int elapsed = unchecked(now - seen);
+			return elapsed >= 0 && elapsed < duration ? duration - elapsed : 0;
+		}
 		public const int ContactTicks = 60 * 2;
 		private const int VerdictFreshTicks = 45;
 
@@ -468,16 +476,24 @@ namespace MoonlitNeighbors.Common.NPCs
 				lightNpc, lightPlayer, profile);
 			float dist = Vector2.Distance(npc.Center, player.Center);
 			int now = (int)Main.GameUpdateCount;
-			if (dist <= range || aff.HasFreshContact(player.whoAmI, now))
+			AiSettingsSystem.TryResolveNumericValue(npc.type, NumericAiField.PursuitTicks, out var rule);
+			bool inherited = rule.Source == NumericAiSource.BuiltIn;
+			// Preserve vanilla Moonlit contact grace for inherited rules. A
+			// configured window only refreshes on sight or the hit itself.
+			bool seen = dist <= range && (inherited || Collision.CanHitLine(
+				npc.position, npc.width, npc.height, player.position, player.width, player.height));
+			if (seen || (inherited && aff.HasFreshContact(player.whoAmI, now) && aff.SamePlayer(player)))
 			{
 				aff.NoteSeen(player, now);
 				return aff.StoreVerdict(PerceptionState.Perceived,
 					player.whoAmI, range, dist, lightNpc, lightPlayer, true);
 			}
-			if (aff.LastSeenPlayerIndex == player.whoAmI &&
-				now - aff.LastSeenTickValue < LostTrackTicks)
+			int duration = inherited ? LostTrackTicks : (int)rule.Value;
+			int remaining = Remaining(now, aff.LastSeenTickValue, duration);
+			if (aff.LastSeenPlayerIndex == player.whoAmI && remaining > 0 &&
+				aff.SamePlayer(player))
 				return aff.StoreVerdict(PerceptionState.LostTrack,
-					player.whoAmI, range, dist, lightNpc, lightPlayer, true);
+					player.whoAmI, range, dist, lightNpc, lightPlayer, true, duration, remaining);
 			return aff.StoreVerdict(PerceptionState.Unperceived,
 				player.whoAmI, range, dist, lightNpc, lightPlayer, true);
 		}
@@ -557,6 +573,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		private Vector2 lastSeenPlayer;
 		private int lastSeenTick;
 		private int lastTarget = -1;
+		private string lastTargetKey;
+		internal bool SamePlayer(Player player) =>
+			lastTargetKey == player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 		private int contactPlayer = -1;
 		private int contactTick = -100000;
 		private PerceptionVerdict cachedVerdict;
@@ -574,11 +593,12 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastSeenPlayer = player.Center;
 			lastSeenTick = now;
 			lastTarget = player.whoAmI;
+			lastTargetKey = player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 		}
 
 		internal PerceptionVerdict StoreVerdict(PerceptionState state,
 			int playerIndex, float range, float dist,
-			float lightNpc, float lightPlayer, bool eligible)
+			float lightNpc, float lightPlayer, bool eligible, int duration = 0, int remaining = 0)
 		{
 			cachedVerdict = new PerceptionVerdict
 			{
@@ -590,6 +610,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				LightPlayer = lightPlayer,
 				LastSeenCenter = lastSeenPlayer,
 				LastSeenTick = lastSeenTick,
+				PursuitDuration = duration,
+				PursuitRemaining = remaining,
 				VerdictTick = (int)Main.GameUpdateCount,
 				Eligible = eligible,
 			};
@@ -604,6 +626,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastSeenPlayer = Vector2.Zero;
 			lastSeenTick = 0;
 			lastTarget = -1;
+			lastTargetKey = null;
 			contactPlayer = -1;
 			contactTick = -100000;
 			cachedVerdict = default;
@@ -717,12 +740,11 @@ namespace MoonlitNeighbors.Common.NPCs
 				// hesitates there, gives up. Normal priority now:
 				// this is the perception order, not weather, and
 				// Behaviour yields to the same verdict.
-				float age = (now - verdict.LastSeenTick) /
-					(float)Perception.LostTrackTicks;
+				float fraction = verdict.PursuitRemaining / (float)verdict.PursuitDuration;
 				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
 					verdict.LastSeenCenter,
-					0.22f * Math.Max(strength, 0.5f) * (1f - age),
-					20, 120f, SteerPriority.Normal, SteerOwner.Affinity);
+					0.22f * Math.Max(strength, 0.5f) * fraction,
+					Math.Min(20, verdict.PursuitRemaining), 120f, SteerPriority.Normal, SteerOwner.Affinity, target);
 				return;
 			}
 			if (orders)

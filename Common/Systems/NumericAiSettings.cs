@@ -7,7 +7,8 @@ namespace MoonlitNeighbors.Common.Systems
 	{
 		HungerRatePer60Ticks,
 		PreyPreferenceWeight,
-		HomeRadiusTiles
+		HomeRadiusTiles,
+		PursuitTicks
 	}
 
 	public enum NumericAiSource
@@ -29,6 +30,7 @@ namespace MoonlitNeighbors.Common.Systems
 		public NumericAiValue HungerRatePer60Ticks;
 		public NumericAiValue PreyPreferenceWeight;
 		public NumericAiValue HomeRadiusTiles;
+		public NumericAiValue PursuitTicks;
 
 		public NumericAiValue For(NumericAiField field) =>
 			field switch
@@ -36,6 +38,7 @@ namespace MoonlitNeighbors.Common.Systems
 				NumericAiField.HungerRatePer60Ticks => HungerRatePer60Ticks,
 				NumericAiField.PreyPreferenceWeight => PreyPreferenceWeight,
 				NumericAiField.HomeRadiusTiles => HomeRadiusTiles,
+				NumericAiField.PursuitTicks => PursuitTicks,
 				_ => default
 			};
 
@@ -52,13 +55,16 @@ namespace MoonlitNeighbors.Common.Systems
 				case NumericAiField.HomeRadiusTiles:
 					HomeRadiusTiles = value;
 					break;
+				case NumericAiField.PursuitTicks:
+					PursuitTicks = value;
+					break;
 			}
 		}
 
 		public bool IsEmpty =>
 			!HungerRatePer60Ticks.IsSet &&
 			!PreyPreferenceWeight.IsSet &&
-			!HomeRadiusTiles.IsSet;
+			!HomeRadiusTiles.IsSet && !PursuitTicks.IsSet;
 	}
 
 	public struct ResolvedNumericAiValue
@@ -75,13 +81,15 @@ namespace MoonlitNeighbors.Common.Systems
 				NumericAiField.HungerRatePer60Ticks => 1f,
 				NumericAiField.PreyPreferenceWeight => 1f,
 				NumericAiField.HomeRadiusTiles => 32f,
+				NumericAiField.PursuitTicks => Perception.LostTrackTicks,
 				_ => 0f
 			};
 
 		public static bool IsValidField(NumericAiField field) =>
 			field == NumericAiField.HungerRatePer60Ticks ||
 			field == NumericAiField.PreyPreferenceWeight ||
-			field == NumericAiField.HomeRadiusTiles;
+			field == NumericAiField.HomeRadiusTiles ||
+			field == NumericAiField.PursuitTicks;
 
 		public static bool IsValidValue(NumericAiField field, float value)
 		{
@@ -95,6 +103,8 @@ namespace MoonlitNeighbors.Common.Systems
 					return value >= 0f && value <= 5f;
 				case NumericAiField.HomeRadiusTiles:
 					return value >= 0f && value <= 200f;
+				case NumericAiField.PursuitTicks:
+					return value >= 0f && value <= 3600f && value == MathF.Truncate(value);
 				default:
 					return false;
 			}
@@ -120,7 +130,7 @@ namespace MoonlitNeighbors.Common.Systems
 						continue;
 					NumericAiValues valid = next[index];
 					for (int fieldIndex = 0; fieldIndex <=
-						(int)NumericAiField.HomeRadiusTiles; fieldIndex++)
+						(int)NumericAiField.PursuitTicks; fieldIndex++)
 					{
 						NumericAiField field = (NumericAiField)fieldIndex;
 						NumericAiValue candidate = values[i].For(field);

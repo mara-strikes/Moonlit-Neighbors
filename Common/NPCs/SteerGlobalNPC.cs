@@ -64,6 +64,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		private float weight;
 		private float holdDistance;
 		private int expiryTick;
+		private Player pursuitTarget;
+		private int pursuitRevision;
 		private SteerPriority priority;
 		private SteerOwner owner;
 		private float cruiseSpeed; // observed, smoothed
@@ -120,6 +122,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			weight = 0f;
 			holdDistance = 0f;
 			expiryTick = 0;
+			pursuitTarget = null;
 			priority = SteerPriority.Ambient;
 			owner = SteerOwner.None;
 			cruiseSpeed = 0f;
@@ -160,7 +163,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		public static bool SetSteer(NPC npc, SteerMode mode, Vector2 anchor,
 			float weight, int durationTicks, float holdDistance = 0f,
 			SteerPriority priority = SteerPriority.Normal,
-			SteerOwner owner = SteerOwner.None)
+			SteerOwner owner = SteerOwner.None, Player pursuitTarget = null)
 		{
 			if (npc == null || !npc.active || mode == SteerMode.None || IsYielded(npc))
 				return false;
@@ -219,6 +222,8 @@ namespace MoonlitNeighbors.Common.NPCs
 
 			steer.priority = priority;
 			steer.owner = owner;
+			steer.pursuitTarget = pursuitTarget;
+			steer.pursuitRevision = AiPolicy.Revision;
 			steer.mode = mode;
 			steer.anchor = anchor;
 			steer.weight = MathHelper.Clamp(weight, 0f, cap);
@@ -273,6 +278,15 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			if (yieldUntil > Main.GameUpdateCount) return;
+			if (pursuitTarget != null && (!IsSteering || !pursuitTarget.active || pursuitTarget.dead ||
+				(uint)pursuitTarget.whoAmI >= (uint)Main.maxPlayers ||
+				!ReferenceEquals(Main.player[pursuitTarget.whoAmI], pursuitTarget) ||
+				!Perception.Enabled || pursuitRevision != AiPolicy.Revision ||
+				!npc.GetGlobalNPC<AffinitiesGlobalNPC>().SamePlayer(pursuitTarget)))
+			{
+				pursuitTarget = null;
+				mode = SteerMode.None;
+			}
 			if (yieldUntil != 0)
 			{
 				yieldUntil = 0;

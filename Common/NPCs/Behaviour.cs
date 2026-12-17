@@ -1304,8 +1304,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				if (!npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
 					SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
 						verdict.LastSeenCenter, 0.22f,
-						ThinkInterval + 5, 120f,
-						SteerPriority.Normal, SteerOwner.Behaviour);
+						Math.Min(ThinkInterval + 5, verdict.PursuitRemaining), 120f,
+						SteerPriority.Normal, SteerOwner.Behaviour, target);
 				return;
 			}
 			// Panic anchors are last-seen, never exact position,

@@ -169,6 +169,10 @@ namespace MoonlitNeighbors.Common.Systems
 						rule.HomeRadiusTiles))
 					row.Set(NumericAiField.HomeRadiusTiles,
 						new NumericAiValue { IsSet = true, Value = rule.HomeRadiusTiles });
+				if (rule.OverridePursuitTicks &&
+					NumericAiSettings.IsValidValue(NumericAiField.PursuitTicks, rule.PursuitTicks))
+					row.Set(NumericAiField.PursuitTicks,
+						new NumericAiValue { IsSet = true, Value = rule.PursuitTicks });
 				ids[n] = type;
 				values[n] = row;
 				n++;
