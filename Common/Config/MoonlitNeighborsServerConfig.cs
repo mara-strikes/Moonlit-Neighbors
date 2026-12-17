@@ -204,6 +204,20 @@ public int IdleLightInterval;
 
 
 
+		// Ecology track (#136): hunger and satiation on a spawned
+		// creature. Hunger rises while a creature is alive and
+		// unfed, feeding drops it, and a hungry creature reads food
+		// scent more strongly. Tracking only: no damage, health,
+		// drops or spawn changes. Default on.
+		[DefaultValue(true)]
+		public bool EcologyEnabled;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float EcologyStrength;
+
 		// Presence watchers (#55): rare ambient enemies that watch
 		// and withdraw, and report a little if they get away.
 		// Default on; frequency 0 is off in practice.
