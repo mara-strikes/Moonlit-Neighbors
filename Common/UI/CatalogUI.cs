@@ -723,11 +723,11 @@ namespace MoonlitNeighbors.Common.UI
 				}
 			}
 			var skipped = new List<int>();
-			AiChangeRequest[] batch = CatalogClipboard.BuildPaste(
+			AiChangeRequest[] pasteBatch = CatalogClipboard.BuildPaste(
 				new[] { selectedType },
 				new[] { CategoryOf(selectedType) },
 				scope, AiPolicy.Revision, skipped);
-			if (batch == null)
+			if (pasteBatch == null)
 			{
 				SetStatus(skipped.Count > 0
 					? "Paste skipped: different role."
@@ -738,8 +738,8 @@ namespace MoonlitNeighbors.Common.UI
 			// write at the chosen scope, and apply only on the
 			// confirming second Paste press.
 			CatalogClipboard.PreviewLine[] lines =
-				CatalogClipboard.BuildPreview(batch);
-			pendingPaste = batch;
+				CatalogClipboard.BuildPreview(pasteBatch);
+			pendingPaste = pasteBatch;
 			pendingPreview = "\nPaste preview (" + scope + "):";
 			bool anyChange = false;
 			foreach (CatalogClipboard.PreviewLine line in lines)

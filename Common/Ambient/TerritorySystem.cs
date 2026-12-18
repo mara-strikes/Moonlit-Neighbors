@@ -63,7 +63,6 @@ namespace MoonlitNeighbors.Common.Ambient
 
 		private TerritoryState _state;
 		private Vector2 _home;
-		private bool _hasHome;
 		private int _outsideTicks;
 
 		public bool IsTerritorial => _state != TerritoryState.Unclaimed;
@@ -74,7 +73,6 @@ namespace MoonlitNeighbors.Common.Ambient
 		{
 			_state = TerritoryState.Unclaimed;
 			_home = Vector2.Zero;
-			_hasHome = false;
 			_outsideTicks = 0;
 		}
 
@@ -87,7 +85,6 @@ namespace MoonlitNeighbors.Common.Ambient
 		// event enemies; role assignment stays narrow on purpose.
 		private static readonly HashSet<int> PredatorTypes = new()
 		{
-			NPCID.BloodWolf,
 			NPCID.Werewolf,
 		};
 
@@ -225,7 +222,6 @@ namespace MoonlitNeighbors.Common.Ambient
 				if (AnotherClaimNear(npc, npc.Center))
 					return;
 				_home = npc.Center;
-				_hasHome = true;
 				_state = TerritoryState.Claimed;
 				_outsideTicks = 0;
 				return;

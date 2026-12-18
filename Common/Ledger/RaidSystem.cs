@@ -1066,6 +1066,13 @@ namespace MoonlitNeighbors.Common.Ledger
 		}
 	}
 
+	public enum DoorChoiceSetting
+	{
+		Inherit,
+		Prefer,
+		Avoid
+	}
+
 	// Raid squad behaviour plus the kill bookkeeping that feeds the
 	// ledger. Steer, don't drive: capped velocity bias in PostAI,
 	// vanilla AI keeps the wheel, npc.ai[] is never written.
@@ -1077,6 +1084,7 @@ namespace MoonlitNeighbors.Common.Ledger
 		public bool IsLeader;
 		public bool Retreating;
 		public Faction Faction = Faction.Wilds;
+		public DoorChoiceSetting DoorChoice = DoorChoiceSetting.Inherit;
 
 		internal Vector2 Anchor;
 		private int retreatTicks;
@@ -1099,6 +1107,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			IsLeader = false;
 			Retreating = false;
 			Faction = Faction.Wilds;
+			DoorChoice = DoorChoiceSetting.Inherit;
 			Anchor = Vector2.Zero;
 			retreatTicks = 0;
 			stuckTicks = 0;

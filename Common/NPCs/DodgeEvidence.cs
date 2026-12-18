@@ -448,7 +448,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			IsVisibleTarget(shooter, target);
 
 		private static bool IsGrounded(Player target) =>
-			target.collideY && Math.Abs(target.velocity.Y) < 0.01f;
+			Math.Abs(target.velocity.Y) < 0.01f;
 
 		private static bool ShotCouldReachTarget(Projectile projectile,
 			Player target)
@@ -481,8 +481,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC npc = Main.npc[i];
-				if (npc != null)
-					npc.GetGlobalNPC<DodgeEvidenceGlobalNPC>().ResetWorldState();
+				// Globals may already be unregistered during
+				// unload; a missing instance has nothing to reset.
+				if (npc != null && npc.TryGetGlobalNPC(
+					out DodgeEvidenceGlobalNPC state))
+					state.ResetWorldState();
 			}
 			DodgeEvidenceGlobalNPC.ResetSpawnSequence();
 		}

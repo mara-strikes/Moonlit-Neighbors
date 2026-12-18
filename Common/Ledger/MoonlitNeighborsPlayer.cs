@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.NPCs;
 		using MoonlitNeighbors.Common.UI;
 using Microsoft.Xna.Framework;
@@ -21,6 +22,60 @@ namespace MoonlitNeighbors.Common.Ledger
 		// 0..200, mirrors the client config. 100 is normal.
 		public int PersonalPressure { get; private set; } = 100;
 		public Chattiness ChattinessLevel { get; private set; } = Chattiness.Vanilla;
+
+		// Personal PvE damage tuning, mirrored from the client
+		// config and synced so the server resolves the same
+		// effective percentages the client displays. The host
+		// bounds in server config still clamp these.
+		public bool OverrideOutgoingPvEDamage { get; private set; }
+		public int PersonalOutgoingPvEDamage { get; private set; } = 100;
+		public bool OverrideIncomingPvEDamage { get; private set; }
+		public int PersonalIncomingPvEDamage { get; private set; } = 100;
+
+		public bool ApplyPersonalPvEDamage(bool overrideOutgoing,
+			int outgoingPercent, bool overrideIncoming,
+			int incomingPercent)
+		{
+			outgoingPercent = Math.Clamp(outgoingPercent, 50, 150);
+			incomingPercent = Math.Clamp(incomingPercent, 50, 150);
+			bool changed = OverrideOutgoingPvEDamage != overrideOutgoing
+				|| PersonalOutgoingPvEDamage != outgoingPercent
+				|| OverrideIncomingPvEDamage != overrideIncoming
+				|| PersonalIncomingPvEDamage != incomingPercent;
+			OverrideOutgoingPvEDamage = overrideOutgoing;
+			PersonalOutgoingPvEDamage = outgoingPercent;
+			OverrideIncomingPvEDamage = overrideIncoming;
+			PersonalIncomingPvEDamage = incomingPercent;
+			return changed;
+		}
+
+		// Slot reuse: nothing transient survives into the next
+		// occupant. Identity clears only when the caller knows
+		// the slot changed hands (disconnect/world boundary).
+		public void ResetForSlotReuse(bool clearIdentity)
+		{
+			PersonalPressure = 100;
+			ChattinessLevel = Chattiness.Vanilla;
+			ManualChallengeMark = false;
+			GraceTicks = 0;
+			Capability = 1f;
+			capabilityTimer = 0;
+			miningTimer = 0;
+			lastNoiseTick = -100000;
+			IdleTicks = 0;
+			ApplyPersonalPvEDamage(false, 100, false, 100);
+			if (clearIdentity)
+				stableId = "";
+		}
+
+		public static void ClearSyncRateLimit(int playerIndex)
+		{
+			if (playerIndex >= 0 && playerIndex < LastSyncTick.Length)
+				LastSyncTick[playerIndex] = 0;
+		}
+
+		public static void ClearAllSyncRateLimits() =>
+			Array.Clear(LastSyncTick, 0, LastSyncTick.Length);
 
 		// Opt-in challenge mark: scouts track you, leaders focus you,
 		// raid rewards improve. Two separate sources, never conflated:
@@ -103,6 +158,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			// by the sync packet (remote).
 			PersonalPressure = 100;
 			ChattinessLevel = Chattiness.Vanilla;
+			ApplyPersonalPvEDamage(false, 100, false, 100);
 			GraceTicks = 0;
 			Capability = 1f;
 			capabilityTimer = 0;
@@ -142,6 +198,10 @@ namespace MoonlitNeighbors.Common.Ledger
 				PersonalPressure = Math.Clamp(config.PersonalPressure, 0, 200);
 				ChattinessLevel = Enum.IsDefined(typeof(Chattiness), config.ChattinessLevel)
 					? config.ChattinessLevel : Chattiness.Vanilla;
+				ApplyPersonalPvEDamage(config.OverrideOutgoingPvEDamage,
+					config.PersonalOutgoingPvEDamage,
+					config.OverrideIncomingPvEDamage,
+					config.PersonalIncomingPvEDamage);
 			}
 		}
 
@@ -230,6 +290,9 @@ namespace MoonlitNeighbors.Common.Ledger
 		// now (same slot, same type, active); anything else,
 		// including projectiles whose owner cannot be proven,
 		// is recorded as an honest unknown.
+		public override void ModifyHurt(ref Player.HurtModifiers modifiers) =>
+			DamageControl.ApplyIncomingDamage(Player, ref modifiers);
+
 		public override void OnHurt(Player.HurtInfo info)
 		{
 			if (Main.netMode == NetmodeID.Server ||
@@ -303,6 +366,9 @@ namespace MoonlitNeighbors.Common.Ledger
 			clone.PersonalPressure = PersonalPressure;
 			clone.ManualChallengeMark = ManualChallengeMark;
 			clone.ChattinessLevel = ChattinessLevel;
+			clone.ApplyPersonalPvEDamage(OverrideOutgoingPvEDamage,
+				PersonalOutgoingPvEDamage, OverrideIncomingPvEDamage,
+				PersonalIncomingPvEDamage);
 			clone.stableId = stableId;
 		}
 
@@ -312,6 +378,10 @@ namespace MoonlitNeighbors.Common.Ledger
 			if (clone.PersonalPressure != PersonalPressure
 				|| clone.ManualChallengeMark != ManualChallengeMark
 				|| clone.ChattinessLevel != ChattinessLevel
+				|| clone.OverrideOutgoingPvEDamage != OverrideOutgoingPvEDamage
+				|| clone.PersonalOutgoingPvEDamage != PersonalOutgoingPvEDamage
+				|| clone.OverrideIncomingPvEDamage != OverrideIncomingPvEDamage
+				|| clone.PersonalIncomingPvEDamage != PersonalIncomingPvEDamage
 				|| clone.stableId != stableId)
 			{
 				SendSync(toWho: -1, fromWho: Player.whoAmI);
@@ -331,6 +401,12 @@ namespace MoonlitNeighbors.Common.Ledger
 			// Stable identity appended; older readers ignore the
 			// trailing bytes, older writers are tolerated below.
 			packet.Write(stableId ?? "");
+			// Personal damage tuning appended; older readers
+			// ignore the trailing bytes.
+			packet.Write(OverrideOutgoingPvEDamage);
+			packet.Write((byte)PersonalOutgoingPvEDamage);
+			packet.Write(OverrideIncomingPvEDamage);
+			packet.Write((byte)PersonalIncomingPvEDamage);
 			packet.Send(toWho, fromWho);
 		}
 
@@ -368,6 +444,17 @@ namespace MoonlitNeighbors.Common.Ledger
 					!Guid.TryParseExact(incomingId, "N", out _))
 					return;
 			}
+			// Personal damage tuning appended after identity;
+			// tolerate packets from before it existed.
+			bool overrideOut = false, overrideIn = false;
+			int personalOut = 100, personalIn = 100;
+			if (reader.BaseStream.Length - reader.BaseStream.Position >= 4)
+			{
+				overrideOut = reader.ReadBoolean();
+				personalOut = Math.Clamp((int)reader.ReadByte(), 50, 150);
+				overrideIn = reader.ReadBoolean();
+				personalIn = Math.Clamp((int)reader.ReadByte(), 50, 150);
+			}
 			// Server only accepts a client speaking for itself.
 			if (Main.netMode == NetmodeID.Server && playerIndex != whoAmI)
 				return;
@@ -385,6 +472,10 @@ namespace MoonlitNeighbors.Common.Ledger
 			bool changed = hp.PersonalPressure != clamped
 				|| hp.ManualChallengeMark != mark
 				|| hp.ChattinessLevel != chattiness
+				|| hp.OverrideOutgoingPvEDamage != overrideOut
+				|| hp.PersonalOutgoingPvEDamage != personalOut
+				|| hp.OverrideIncomingPvEDamage != overrideIn
+				|| hp.PersonalIncomingPvEDamage != personalIn
 				|| identityChanged;
 			if (!changed)
 				return; // unchanged: no apply, no relay amplification
@@ -422,6 +513,8 @@ namespace MoonlitNeighbors.Common.Ledger
 			hp.PersonalPressure = clamped;
 			hp.ManualChallengeMark = mark;
 			hp.ChattinessLevel = chattiness;
+			hp.ApplyPersonalPvEDamage(overrideOut, personalOut,
+				overrideIn, personalIn);
 
 			// Server relays so every client agrees on targeting weights.
 			if (Main.netMode == NetmodeID.Server)

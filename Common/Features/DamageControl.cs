@@ -150,33 +150,26 @@ namespace MoonlitNeighbors.Common.Features
 			return Math.Max(1, (int)Math.Round(damage * mult));
 		}
 
-		public static void ApplyIncomingDamage(Player victim, ref Player.HurtInfo info)
+		public static void ApplyIncomingDamage(Player victim,
+			ref Player.HurtModifiers modifiers)
 		{
-			if (info.PvP || info.Damage <= 0)
+			if (modifiers.PvP)
 				return;
-
 			EffectiveDamageValue effective = ResolveIncoming(victim);
 			if (effective.IsNeutral)
 				return;
-
-			int npcIndex = info.DamageSource?.SourceNPCIndex ?? -1;
-			if (npcIndex >= 0 && npcIndex < Main.maxNPCs)
+			if (modifiers.DamageSource != null &&
+				modifiers.DamageSource.TryGetCausingEntity(out Entity source))
 			{
-				NPC npc = Main.npc[npcIndex];
-				if (IsEligibleNpc(npc))
-					info.Damage = ScaleDamage(info.Damage, effective.Percent);
-				return;
-			}
-
-			if ((info.DamageSource?.SourcePlayerIndex ?? -1) >= 0)
-				return;
-
-			int projIndex = info.DamageSource?.SourceProjectileIndex ?? -1;
-			if (projIndex >= 0 && projIndex < Main.maxProjectiles)
-			{
-				Projectile proj = Main.projectile[projIndex];
-				if (proj != null && proj.active && proj.hostile && !proj.friendly && !proj.trap)
-					info.Damage = ScaleDamage(info.Damage, effective.Percent);
+				if (source is NPC npc)
+				{
+					if (IsEligibleNpc(npc))
+						modifiers.FinalDamage *= effective.Percent / 100f;
+					return;
+				}
+				if (source is Projectile proj && proj.active &&
+					proj.hostile && !proj.friendly && !proj.trap)
+					modifiers.FinalDamage *= effective.Percent / 100f;
 			}
 		}
 
@@ -225,38 +218,34 @@ namespace MoonlitNeighbors.Common.Features
 	{
 		public override bool InstancePerEntity => false;
 
-		public override void ModifyHitByItem(NPC npc, Player player, Item item, ref NPC.HitInfo hit, ref int damageDone)
+		public override void ModifyHitByItem(NPC npc, Player player,
+			Item item, ref NPC.HitModifiers modifiers)
 		{
-			if (hit.PvP || hit.Damage <= 0)
+			if (!DamageControl.IsVerifiedPlayer(player) ||
+				!DamageControl.IsEligibleNpc(npc))
 				return;
-			if (!DamageControl.IsVerifiedPlayer(player) || !DamageControl.IsEligibleNpc(npc))
-				return;
-
-			EffectiveDamageValue effective = DamageControl.ResolveOutgoing(player);
-			if (effective.IsNeutral)
-				return;
-
-			hit.Damage = DamageControl.ScaleDamage(hit.Damage, effective.Percent);
+			EffectiveDamageValue effective =
+				DamageControl.ResolveOutgoing(player);
+			if (!effective.IsNeutral)
+				modifiers.FinalDamage *= effective.Percent / 100f;
 		}
 
-		public override void ModifyHitByProjectile(NPC npc, Projectile projectile, ref NPC.HitInfo hit, ref int damageDone)
+		public override void ModifyHitByProjectile(NPC npc,
+			Projectile projectile, ref NPC.HitModifiers modifiers)
 		{
-			if (hit.PvP || hit.Damage <= 0)
-				return;
-			if (projectile == null || !projectile.active || projectile.hostile || projectile.trap || projectile.npcProj)
+			if (projectile == null || !projectile.active ||
+				projectile.hostile || projectile.trap || projectile.npcProj)
 				return;
 			if (projectile.owner < 0 || projectile.owner >= Main.maxPlayers)
 				return;
-
 			Player player = Main.player[projectile.owner];
-			if (!DamageControl.IsVerifiedPlayer(player) || !DamageControl.IsEligibleNpc(npc))
+			if (!DamageControl.IsVerifiedPlayer(player) ||
+				!DamageControl.IsEligibleNpc(npc))
 				return;
-
-			EffectiveDamageValue effective = DamageControl.ResolveOutgoing(player);
-			if (effective.IsNeutral)
-				return;
-
-			hit.Damage = DamageControl.ScaleDamage(hit.Damage, effective.Percent);
+			EffectiveDamageValue effective =
+				DamageControl.ResolveOutgoing(player);
+			if (!effective.IsNeutral)
+				modifiers.FinalDamage *= effective.Percent / 100f;
 		}
 	}
 

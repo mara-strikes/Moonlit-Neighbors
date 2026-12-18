@@ -848,6 +848,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (!config.AffinitiesEnabled || strength <= 0f)
 				return;
 			if (MoraleSystem.NearestPlayerIdle(npc.Center))
+			{
 		// #[149] idle light seeking: calm residents bias idle steps
 		// toward preferred light band using only cached samples.
 		// This is voluntary idle movement, distinct from avoidance
@@ -858,7 +859,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			config.IdleLightSeekingEnabled &&
 			Math.Abs(profile.Light) > 0.1f &&
 			verdict.State == PerceptionState.Unperceived &&
-			strength <= 0f && !orders)
+			!orders)
 		{
 			// Only apply to calm NPCs; wild enemies still use
 			// vanilla behavior. Use cached neighbor probes (no
@@ -885,6 +886,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 		}
 				return; // AFK farm friendly, same as everywhere
+			}
 
 			// --- environmental taste: strongest stimulus wins ---
 			float light = Affinities.LightAt(npc.Center);

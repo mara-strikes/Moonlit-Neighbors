@@ -63,6 +63,67 @@ namespace MoonlitNeighbors.Common.Config
 		public float Honey;
 	}
 
+	public enum OverrideTriState
+	{
+		Inherit,
+		Enabled,
+		Disabled
+	}
+
+	// One sparse per-type pack alarm rule (#125).
+	public class PackAlarmTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Enabled;
+
+		[DefaultValue(Intelligence.Inherit)]
+		public Intelligence MinTier = Intelligence.Inherit;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
+	// One sparse per-type numeric AI rule. Only flagged fields apply.
+	public class NumericAiTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(false)]
+		public bool OverrideHungerRatePer60Ticks;
+		[Range(0f, 10f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float HungerRatePer60Ticks = 1f;
+
+		[DefaultValue(false)]
+		public bool OverridePreyPreferenceWeight;
+		[Range(0f, 5f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float PreyPreferenceWeight = 1f;
+
+		[DefaultValue(false)]
+		public bool OverrideHomeRadiusTiles;
+		[Range(0f, 200f)]
+		[Increment(1f)]
+		[Slider]
+		[DefaultValue(32f)]
+		public float HomeRadiusTiles = 32f;
+
+		[DefaultValue(false)]
+		public bool OverridePursuitTicks;
+		[Range(0f, 3600f)]
+		[Increment(10f)]
+		[Slider]
+		[DefaultValue(240f)]
+		public float PursuitTicks = 240f;
+	}
+
 	// World rules. The host sets these; clients inherit them.
 	// Scope, tightened for testers: the core mod is enemy AI --
 	// director, probes, raids, adaptation, faction memory -- and
@@ -263,6 +324,117 @@ namespace MoonlitNeighbors.Common.Config
 		// only replaces the axes it flags, the rest of the
 		// creature's profile still comes from the global table.
 		public List<AffinityTypeRule> AffinityTypeRules = new List<AffinityTypeRule>();
+
+		[Header("CreatureSystems")]
+		[DefaultValue(true)]
+		public bool CowerEnabled;
+
+		[DefaultValue(true)]
+		public bool TerritoryEnabled;
+
+		[DefaultValue(true)]
+		public bool AppetiteEnabled;
+
+		[DefaultValue(true)]
+		public bool PreyPreferencesEnabled;
+
+		[DefaultValue(false)]
+		public bool WatcherLookAwayEnabled;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float LightDetectionStrength;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float LightAvoidanceStrength;
+
+		[Header("PackAlarm")]
+		[DefaultValue(true)]
+		public bool PackAlarmEnabled;
+
+		[DefaultValue(Intelligence.Instinct)]
+		public Intelligence PackAlarmMinTier;
+
+		[Range(60, 3600)]
+		[Increment(30)]
+		[Slider]
+		[DefaultValue(600)]
+		public int PackAlarmDuration;
+
+		[Range(160, 2400)]
+		[Increment(40)]
+		[Slider]
+		[DefaultValue(800)]
+		public int PackAlarmRadius;
+
+		[Range(0, 16)]
+		[Increment(1)]
+		[Slider]
+		[DefaultValue(4)]
+		public int PackAlarmMaxResponders;
+
+		public List<PackAlarmTypeRule> PackAlarmTypeRules =
+			new List<PackAlarmTypeRule>();
+
+		[Header("DamageBalance")]
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(100)]
+		public int OutgoingPvEDamage;
+
+		[DefaultValue(true)]
+		public bool AllowPersonalOutgoingPvEDamage;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(50)]
+		public int PersonalOutgoingPvEDamageMin;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(150)]
+		public int PersonalOutgoingPvEDamageMax;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(100)]
+		public int IncomingPvEDamage;
+
+		[DefaultValue(true)]
+		public bool AllowPersonalIncomingPvEDamage;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(50)]
+		public int PersonalIncomingPvEDamageMin;
+
+		[Range(50, 150)]
+		[Increment(5)]
+		[Slider]
+		[DefaultValue(150)]
+		public int PersonalIncomingPvEDamageMax;
+
+		public List<PreyGroupRule> PreyGroups =
+			new List<PreyGroupRule>();
+
+		public List<NumericAiTypeRule> NumericTypeRules =
+			new List<NumericAiTypeRule>();
+
+		// Watcher look-away experiment gate. Per-type opt-in can
+		// layer over this later; the global switch is the kill
+		// switch and defaults off.
+		public bool AllowsLookAway(int npcType) =>
+			WatcherLookAwayEnabled;
 
 		// UI entry for presets: picking one applies its bundle.
 		[Header("Preset")]

@@ -9,6 +9,7 @@ using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ModLoader.Config;
 
 namespace MoonlitNeighbors.Common.NPCs
 {
@@ -20,7 +21,8 @@ namespace MoonlitNeighbors.Common.NPCs
 	// are, so we do not hand them tactics.
 	public enum Intelligence
 	{
-		Dumb,      // slimes, passive things, unknowns: vanilla, suicidal
+		Inherit = -1, // rule sentinel: use the layer below
+		Dumb = 0,      // slimes, passive things, unknowns: vanilla, suicidal
 		Instinct,  // bats, eyes, beasts: scatter, swarm, no planning
 		Cunning,   // fighters, archers: spacing, flanking, damage reaction
 		Tactician  // casters, humanoid leaders: bait, press, coordinate
@@ -207,7 +209,6 @@ namespace MoonlitNeighbors.Common.NPCs
 		private static Faction PackAlarmEventFaction;
 		private static readonly HashSet<int> PackAlarmResponded = new HashSet<int>();
 		private static readonly List<NPC> PackAlarmCandidates = new List<NPC>(64);
-		private static int packAlarmTimer;
 
 		public static void ResetFarCounters()
 		{
@@ -288,7 +289,6 @@ namespace MoonlitNeighbors.Common.NPCs
 			PackAlarmEventFaction = Faction.None;
 			PackAlarmResponded.Clear();
 			PackAlarmCandidates.Clear();
-			packAlarmTimer = 0;
 		}
 
 		// Pack Alarm (#125): per-type gate. Inherit follows the
@@ -343,7 +343,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			Faction faction = caller.GetGlobalNPC<RaidNPC>().IsRaid
 				? caller.GetGlobalNPC<RaidNPC>().Faction
 				: ModCallApi.FactionFor(caller);
-			Intelligence tier = TierFor(caller, traits);
+			Intelligence tier = Behaviour.TierFor(caller, traits);
 			Intelligence minTier = config.PackAlarmMinTier;
 			// Per-type MinTier override if set.
 			NPCDefinition def = new NPCDefinition(caller.type);
@@ -430,7 +430,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				if (traits.IsSegment || traits.IsEventEnemy)
 					continue;
 				// Tier check.
-				Intelligence tier = TierFor(npc, traits);
+				Intelligence tier = Behaviour.TierFor(npc, traits);
 				Intelligence minTier = config.PackAlarmMinTier;
 				NPCDefinition def = new NPCDefinition(npc.type);
 				foreach (var rule in config.PackAlarmTypeRules)

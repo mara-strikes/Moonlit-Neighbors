@@ -91,6 +91,9 @@ Mods: {
 					OptionalExperimental: Optional experimental combat and world rules
 					Preset: Preset
 					AiDefaults: Creature AI defaults
+					CreatureSystems: Creature systems
+					PackAlarm: Pack alarm
+					DamageBalance: PvE damage balance
 				}
 				Level: {
 					Label: Pressure level
@@ -199,6 +202,86 @@ Mods: {
 				PresenceFrequency: {
 					Label: Presence frequency
 					Tooltip: How often watchers turn up. 1 is normal and rare, 0.5 is rarer, 2 is twice as often, 0 is effectively never. Later eras allow slightly bolder watchers. Optional experimental; only matters while presence watchers are on.
+				}
+				CowerEnabled: {
+					Label: Cowering
+					Tooltip: A mauled enemy may break off and cower behind cover instead of fighting to the death. On by default.
+				}
+				TerritoryEnabled: {
+					Label: Territory
+					Tooltip: Wild predators claim a home range and give up a chase at its edge instead of following you across the map. On by default.
+				}
+				AppetiteEnabled: {
+					Label: Appetite
+					Tooltip: Hungry creatures read food scent more strongly and drift toward a meal. On by default.
+				}
+				PreyPreferencesEnabled: {
+					Label: Prey preferences
+					Tooltip: Predators may prefer prey their group is configured to hunt. On by default.
+				}
+				WatcherLookAwayEnabled: {
+					Label: Watcher look-away
+					Tooltip: Experimental: a watcher may move while you are not looking at it. Off by default.
+				}
+				LightDetectionStrength: {
+					Label: Light detection strength
+					Tooltip: How strongly light on a target affects whether enemies notice it. 1 is normal, 0 turns the effect off.
+				}
+				LightAvoidanceStrength: {
+					Label: Light avoidance strength
+					Tooltip: How strongly light-shy enemies avoid bright ground. 1 is normal, 0 turns the effect off.
+				}
+				PackAlarmEnabled: {
+					Label: Pack alarm
+					Tooltip: An enemy that spots you may rally nearby allies of the same faction once. On by default.
+				}
+				PackAlarmMinTier: {
+					Label: Pack alarm minimum tier
+					Tooltip: The least intelligence an enemy needs to raise or answer a pack alarm.
+				}
+				PackAlarmDuration: {
+					Label: Pack alarm duration
+					Tooltip: How long a pack alarm stays active, in ticks. 60 ticks is one second.
+				}
+				PackAlarmRadius: {
+					Label: Pack alarm radius
+					Tooltip: How far a pack alarm carries, in pixels.
+				}
+				PackAlarmMaxResponders: {
+					Label: Pack alarm responders
+					Tooltip: The most allies one pack alarm can rally.
+				}
+				OutgoingPvEDamage: {
+					Label: Outgoing PvE damage
+					Tooltip: World-wide percentage of damage players deal to eligible enemies. 100 is normal.
+				}
+				AllowPersonalOutgoingPvEDamage: {
+					Label: Allow personal outgoing damage
+					Tooltip: Let each player set their own outgoing PvE damage within the host bounds below.
+				}
+				PersonalOutgoingPvEDamageMin: {
+					Label: Personal outgoing minimum
+					Tooltip: The lowest personal outgoing PvE damage percentage the host allows.
+				}
+				PersonalOutgoingPvEDamageMax: {
+					Label: Personal outgoing maximum
+					Tooltip: The highest personal outgoing PvE damage percentage the host allows.
+				}
+				IncomingPvEDamage: {
+					Label: Incoming PvE damage
+					Tooltip: World-wide percentage of damage eligible enemies deal to players. 100 is normal.
+				}
+				AllowPersonalIncomingPvEDamage: {
+					Label: Allow personal incoming damage
+					Tooltip: Let each player set their own incoming PvE damage within the host bounds below.
+				}
+				PersonalIncomingPvEDamageMin: {
+					Label: Personal incoming minimum
+					Tooltip: The lowest personal incoming PvE damage percentage the host allows.
+				}
+				PersonalIncomingPvEDamageMax: {
+					Label: Personal incoming maximum
+					Tooltip: The highest personal incoming PvE damage percentage the host allows.
 				}
 				Preset: {
 					Label: Preset

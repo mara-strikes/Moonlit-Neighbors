@@ -33,7 +33,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		Sauce,       // ambient watcher presence (Sauce.cs)
 		Affinity,    // environmental taste / mutual darkness (Affinities.cs)
 		Scent,       // pheromone gradient drift (Scent.cs)
-		Hearing      // noise investigation, coarse anchor (Hearing.cs)
+		Hearing,     // noise investigation, coarse anchor (Hearing.cs)
+		MoraleCower, // morale cover-seeking (MoraleSystem.cs)
+		Territory    // home-range leash (TerritorySystem.cs)
 	}
 
 	public enum SteerMode
@@ -75,6 +77,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		private bool policyReleased;
 		private int releaseCheckTick = -1000;
 		private int releaseRevision = -1;
+		private int yieldUntilTick;
 
 		// Slot reuse must never inherit steer/cruise state (#37).
 		private void ResetState()
@@ -92,6 +95,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			policyReleased = false;
 			releaseCheckTick = -1000;
 			releaseRevision = -1;
+			yieldUntilTick = 0;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -121,12 +125,36 @@ namespace MoonlitNeighbors.Common.NPCs
 		//    it expires, which is what stops panic-vs-flee and
 		//    skirmish-vs-far-pressure flip-flopping every think;
 		//  - higher priority preempts regardless of owner.
+		// Scripted-phase yield (#174): a modded enemy in a phase
+		// its own AI must fully own can ask Moonlit steering to
+		// stand down for a bounded window. While yielded, no new
+		// steer lands and PostAI applies no bias or homing damp.
+		public static bool IsYielded(NPC npc) =>
+			npc != null && npc.active &&
+			(int)Main.GameUpdateCount <
+			npc.GetGlobalNPC<SteerGlobalNPC>().yieldUntilTick;
+
+		public static bool RequestPhaseYield(ModNPC actor, int ticks)
+		{
+			NPC npc = actor?.NPC;
+			if (npc == null || !npc.active || ticks <= 0)
+				return false;
+			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
+			steer.yieldUntilTick = (int)Main.GameUpdateCount +
+				Math.Min(ticks, 60 * 60);
+			ClearAllSteers(npc);
+			return true;
+		}
+
 		public static bool SetSteer(NPC npc, SteerMode mode, Vector2 anchor,
 			float weight, int durationTicks, float holdDistance = 0f,
 			SteerPriority priority = SteerPriority.Normal,
-			SteerOwner owner = SteerOwner.None)
+			SteerOwner owner = SteerOwner.None,
+			Player perceivedTarget = null)
 		{
 			if (npc == null || !npc.active || mode == SteerMode.None)
+				return false;
+			if (IsYielded(npc))
 				return false;
 			if (float.IsNaN(anchor.X) || float.IsNaN(anchor.Y) ||
 				float.IsInfinity(anchor.X) || float.IsInfinity(anchor.Y) ||
@@ -258,6 +286,8 @@ namespace MoonlitNeighbors.Common.NPCs
 					ClearAllSteers(npc);
 				return;
 			}
+			if ((int)Main.GameUpdateCount < yieldUntilTick)
+				return; // scripted phase owns this NPC entirely
 			if (mode == SteerMode.None)
 			{
 				// No steer order: vanilla homing still gets

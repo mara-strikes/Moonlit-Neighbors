@@ -412,7 +412,7 @@ namespace MoonlitNeighbors.Common.Systems
 				case OpUndo:
 					if (Main.netMode == NetmodeID.MultiplayerClient)
 						return;
-					UndoEntrySnapshot snapshot;
+					AiMutation.UndoEntrySnapshot snapshot;
 					bool hadUndo = AiMutation.TryPeekUndo(whoAmI, out snapshot);
 					MutationResult undoResult = AiMutation.Undo(whoAmI);
 					SendAck(whoAmI, undoResult);

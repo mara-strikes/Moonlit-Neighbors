@@ -13,7 +13,8 @@ namespace MoonlitNeighbors.Common.Ledger
 	// belongs to the Wilds, which is the safe, gentle default.
 	public enum Faction
 	{
-		Wilds,
+		None = -1,
+		Wilds = 0,
 		Corruption,
 		Crimson,
 		Jungle,
