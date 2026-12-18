@@ -32,6 +32,13 @@ namespace MoonlitNeighbors.Common.Ambient
 		private const float HurtShelterCap = 2.4f;
 		private const float ShelterDeadzone = 3f * 16f; // close enough: stop pushing
 		private const float SpacingRadius = 28f;
+		// Shelter latch (playtest night 1): once night or danger sends
+		// an NPC home, it stays settled until a calm dawn. Without
+		// hysteresis, shelter steering and vanilla wandering took
+		// turns at the doorway and doors clattered all night.
+		private const int CalmReleaseTicks = 600;
+		private int _shelterLatched;
+		private int _calmTicks;
 
 		// Config instance cached once (#50), same reasoning as
 		// CritterWarnings: fields read live, instance stable.
@@ -49,8 +56,16 @@ namespace MoonlitNeighbors.Common.Ambient
 			// modulo, not a config lookup. Town NPCs are few,
 			// but there is no reason to steer every one of them
 			// every tick either.
-			if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 10 != 0)
+			bool thinkTick = (Main.GameUpdateCount + (uint)npc.whoAmI) % 10 == 0;
+			// Settled latch runs every tick: damping only on the
+			// 10-tick think let vanilla AI re-accelerate through
+			// doors between thinks.
+			if (!thinkTick)
+			{
+				if (_shelterLatched > 0 && TownLifeSystem.IsIndoors(npc))
+					SettleIndoors(npc);
 				return;
+			}
 			var config = Config;
 			if (config != null && !config.FriendlyAIEnabled)
 				return; // kill switch
@@ -65,6 +80,7 @@ namespace MoonlitNeighbors.Common.Ambient
 			bool calm = config != null && config.Level == MoonlitNeighborsLevel.Calm;
 
 			bool hurt = npc.life < npc.lifeMax * 0.35f;
+			bool night = !Main.dayTime;
 			// Local danger sense: a hostile actually near this NPC
 			// matters even when no global alert is up (a zombie
 			// that wandered in at noon, a scout at the door).
@@ -75,8 +91,26 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Calm: no ambient steering; hurt or locally
 			// threatened NPCs still head home. Calm is about
 			// the director, not about standing in a zombie.
-			if (hurt || localDanger ||
-				(!shelterOnly && !calm && TownLifeSystem.IsAlert))
+			bool wantShelter = hurt || localDanger
+				|| (!shelterOnly && !calm
+					&& (TownLifeSystem.IsAlert || night));
+			if (wantShelter)
+			{
+				_shelterLatched = 1;
+				_calmTicks = 0;
+			}
+			else if (_shelterLatched > 0)
+			{
+				// Release only on a calm dawn, after a delay, so
+				// a brief lull at 3am does not empty the house.
+				_calmTicks += 10;
+				if (Main.dayTime && _calmTicks >= CalmReleaseTicks)
+				{
+					_shelterLatched = 0;
+					_calmTicks = 0;
+				}
+			}
+			if (wantShelter || _shelterLatched > 0)
 				SteerToShelter(npc, hurt || localDanger);
 
 			// Indoors with danger outside: face it and settle
@@ -89,7 +123,10 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.spriteDirection = npc.direction;
 			}
 
-			if (!shelterOnly && !calm && TownLifeSystem.IsAlert)
+			// No spacing while latched indoors: separation pushes
+			// were one more force shoving NPCs toward doorways.
+			if (!shelterOnly && !calm && TownLifeSystem.IsAlert
+				&& _shelterLatched == 0)
 				ApplySpacing(npc);
 		}
 
@@ -118,6 +155,37 @@ namespace MoonlitNeighbors.Common.Ambient
 				}
 			}
 			return best;
+		}
+
+		// Every-tick settle for a latched NPC already indoors: bleed
+		// horizontal velocity, and never let vanilla wander carry it
+		// out through a door. Entering is untouched (outdoors branch
+		// never calls this), so coming home still works.
+		private static void SettleIndoors(NPC npc)
+		{
+			if (Vector2.Distance(npc.Center, TownLifeSystem.ShelterFor(npc))
+				> ShelterDeadzone * 3f)
+				return; // wrong room: think-tick steering handles it
+			npc.velocity.X *= 0.55f;
+			if (Math.Abs(npc.velocity.X) < 0.15f)
+				npc.velocity.X = 0f;
+			int dir = Math.Sign(npc.velocity.X);
+			if (dir != 0 && DoorAhead(npc, dir))
+				npc.velocity.X = 0f;
+		}
+
+		private static bool DoorAhead(NPC npc, int dir)
+		{
+			int feetY = (int)((npc.Center.Y + npc.height / 2f - 4f) / 16f);
+			int bodyY = (int)(npc.Center.Y / 16f);
+			for (int step = 1; step <= 2; step++)
+			{
+				int x = (int)((npc.Center.X
+					+ dir * (npc.width / 2f + step * 12f)) / 16f);
+				if (IsDoor(x, feetY) || IsDoor(x, bodyY))
+					return true;
+			}
+			return false;
 		}
 
 		private static void SteerToShelter(NPC npc, bool hurt)

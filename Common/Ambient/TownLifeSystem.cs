@@ -22,7 +22,7 @@ namespace MoonlitNeighbors.Common.Ambient
 	public class TownLifeSystem : ModSystem
 	{
 		private const int ScanInterval = 60;    // ticks between town scans
-		private const int AlertLinger = 180;    // 3 seconds after danger ends
+		private const int AlertLinger = 1800;   // 30s after danger: door hysteresis, no yo-yo
 		private const float BossAlertRadius = 120f * 16f;
 
 		/// <summary>True while the town should shelter. Server-authoritative;
