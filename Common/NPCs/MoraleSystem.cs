@@ -113,7 +113,7 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		private const int ChaseCapTicks = 60 * 15; // fleeing ends after ~15s
 		private const int FleeCooldownTicks = 60 * 20;
-		private const int CowerDurationTicks = 30;
+		private const int CowerDurationTicks = 55; // #187: long enough to read as hesitation
 		private const int MaxCowerLineChecks = 12;
 		private const int MaxCowerCandidateChecks = 12;
 		private const float CowerRange = 800f;
@@ -584,7 +584,13 @@ namespace MoonlitNeighbors.Common.NPCs
 				npc.justHit || npc.dontTakeDamage || IsFleeing)
 				return false;
 			bool marked = IsScout || IsLeader;
-			if ((traits.Handling != Handling.MayFlee && !marked) ||
+			// #187: hesitation is not flight. Steerable beasts
+			// with at least instinct may flinch behind an ally
+			// even though they never flee; dumb stays dumb.
+			bool mayHesitate = traits.Handling == Handling.MayFlee ||
+				(traits.Handling == Handling.Steerable &&
+				 Behaviour.TierFor(npc, traits) >= Intelligence.Instinct);
+			if ((!mayHesitate && !marked) ||
 				traits.Handling == Handling.Exempt || traits.IsSegment ||
 				traits.IsEventEnemy || traits.IsBoss || traits.IsCritter ||
 				AiPolicy.Resolve(npc, traits).Released)
@@ -621,7 +627,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (coweredThisEpisode ||
 				!CanCower(npc, TraitClassifier.Classify(npc)) ||
 				!SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-					target, 0.18f, CowerDurationTicks, 0f,
+					target, 0.28f, CowerDurationTicks, 0f,
 					SteerPriority.Normal, SteerOwner.MoraleCower))
 				return false;
 			coweredThisEpisode = true;
@@ -644,7 +650,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 			npc.direction = cowerAnchor.X >= npc.Center.X ? 1 : -1;
 			SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-				cowerAnchor, 0.18f, Math.Min(2, cowerUntilTick - now),
+				cowerAnchor, 0.28f, Math.Min(2, cowerUntilTick - now),
 				0f, SteerPriority.Normal, SteerOwner.MoraleCower);
 		}
 

@@ -6,6 +6,7 @@ Mods: {
 			ForecastFullMoonBusy: The moon is full tonight and the town has drawn a lot of attention, so expect company.
 			ForecastFullMoonQuiet: The moon is full tonight, but nothing unusual is expected.
 			ForecastRain: Rain is coming tonight, and enemies are harder to hear in the rain.
+			ForecastFirstNight: Night falls and the town settles in. Watch the treeline; not everything out there walks straight at you.
 			ForecastAttention: The Guide thinks the wilds are paying attention to this place, and he may be right.
 			RaidDawnRetreat: Dawn is coming, and the raid is pulling back.
 			RaidBreakingOff: The raid is breaking off, and the survivors will remember this.
@@ -206,6 +207,10 @@ Mods: {
 				CowerEnabled: {
 					Label: Cowering
 					Tooltip: A mauled enemy may break off and cower behind cover instead of fighting to the death. On by default.
+				}
+				CombatRestraintEnabled: {
+					Label: Combat restraint
+					Tooltip: Enemies recover visibly after a missed charge, break away after landing a hit, and brace, lunge, or tire when badly wounded. Dumb enemies stay dumb. On by default.
 				}
 				TerritoryEnabled: {
 					Label: Territory

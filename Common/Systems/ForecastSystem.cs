@@ -101,6 +101,12 @@ namespace MoonlitNeighbors.Common.Systems
 				return Loc.M("ForecastRain");
 			if (highAttention)
 				return Loc.M("ForecastAttention");
+			// #246: the first nights teach, even when quiet.
+			// A silent first night reads as "the mod does
+			// nothing"; one plain line points eyes at the
+			// treeline where scouts and watchers appear.
+			if (DirectorSystem.NightCount <= 2)
+				return Loc.M("ForecastFirstNight");
 
 			return null; // quiet night, say nothing
 		}

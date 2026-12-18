@@ -897,6 +897,21 @@ namespace MoonlitNeighbors.Common.NPCs
 		private int perceivedTick; // last in-range refresh
 		private bool packAlarmRaised;
 
+		// Visible combat restraint (#184/#185/#157/#188).
+		// One small state machine, steer-only: a missed charge
+		// brakes and steps back, a landed hit breaks away, a
+		// badly wounded enemy braces then lunges, holds, or
+		// tires. Dumb and unknown-modded never enter it.
+		private int restraintPhase; // 0 none 1 brace 2 lunge 3 recovery
+		private int restraintUntilTick;
+		private int restraintCooldownUntilTick;
+		private Vector2 restraintAnchor;
+		private bool woundEpisodeDone;
+		private float lastHpFrac = 1f;
+		private int chargeArmedTick;
+		private int chargeDir;
+		private int contactTick;
+
 		// Slot reuse must never inherit tier/panic/attacker (#37).
 		private void ResetState()
 		{
@@ -925,6 +940,15 @@ namespace MoonlitNeighbors.Common.NPCs
 			perceivedHpFrac = 1f;
 			perceivedTick = 0;
 			packAlarmRaised = false;
+			restraintPhase = 0;
+			restraintUntilTick = 0;
+			restraintCooldownUntilTick = 0;
+			restraintAnchor = Vector2.Zero;
+			woundEpisodeDone = false;
+			lastHpFrac = 1f;
+			chargeArmedTick = 0;
+			chargeDir = 0;
+			contactTick = 0;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -1242,11 +1266,200 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 		}
 
+
+		// #185: a confirmed contact hit is the skirmisher cue.
+		// Cunning ground melee breaks diagonally away instead
+		// of face-trading; instinct/dumb keep swarming.
+		public override void OnHitPlayer(NPC npc, Player target,
+			Player.HurtInfo hurtInfo)
+		{
+			if (Main.netMode == NetmodeID.MultiplayerClient)
+				return;
+			int now = (int)Main.GameUpdateCount;
+			contactTick = now;
+			chargeArmedTick = 0;
+			if (!RestraintEligible(npc, out EnemyTraits traits))
+				return;
+			if (tier < Intelligence.Cunning ||
+				traits.Movement != MovementFamily.Ground ||
+				traits.Attack != AttackStyle.Contact ||
+				restraintPhase != 0 || now < restraintCooldownUntilTick)
+				return;
+			Vector2 away = npc.Center - target.Center;
+			if (away.LengthSquared() < 1f)
+				away = new Vector2(-npc.direction, 0f);
+			away.Normalize();
+			Vector2 side = new Vector2(-away.Y, away.X) * flankSign;
+			restraintAnchor = npc.Center + away * 200f + side * 160f;
+			restraintPhase = 3;
+			restraintUntilTick = now + 45;
+			restraintCooldownUntilTick = now + 240;
+			SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
+				restraintAnchor, SteerGlobalNPC.MaxWeight, 45, 0f,
+				SteerPriority.High, SteerOwner.Behaviour);
+			npc.netUpdate = true;
+		}
+
+		private bool RestraintEligible(NPC npc, out EnemyTraits traits)
+		{
+			traits = TraitClassifier.Classify(npc);
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || !config.CombatRestraintEnabled ||
+				config.Level == MoonlitNeighborsLevel.Calm)
+				return false;
+			if (!BehaviourSystem.Usable(npc) || released ||
+				traits.Handling == Handling.Exempt ||
+				traits.Handling == Handling.AmbientOnly ||
+				traits.IsSegment || traits.IsEventEnemy ||
+				traits.IsBoss || traits.IsCritter ||
+				traits.Attack == AttackStyle.Passive)
+				return false;
+			EnsureTier(npc);
+			if (released || tier == Intelligence.Dumb)
+				return false; // dumb stays dumb
+			if (Panic != PanicMode.None ||
+				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
+				return false;
+			return true;
+		}
+
+		// Per-tick but field-cheap: velocity/hp reads only,
+		// steer orders on phase changes. Runs before the
+		// 20-tick think so a charge pass is actually seen.
+		private void UpdateRestraint(NPC npc, int now)
+		{
+			if (!RestraintEligible(npc, out EnemyTraits traits))
+			{
+				restraintPhase = 0;
+				chargeArmedTick = 0;
+				return;
+			}
+			Player target = TargetPlayer(npc);
+			float hpFrac = npc.lifeMax > 0
+				? npc.life / (float)npc.lifeMax : 1f;
+			if (hpFrac > 0.55f)
+				woundEpisodeDone = false;
+
+			// Phase progression (#157/#188): brace, then the
+			// committed lunge or the tired step back. One
+			// episode per wounding; healing re-arms it.
+			if (restraintPhase != 0)
+			{
+				if (now < restraintUntilTick)
+					return;
+				if (restraintPhase == 1 && target != null)
+				{
+					// Brace over: lunge at the last seen point
+					// (anchor frozen at brace start), or, for
+					// the exhausted, give ground instead.
+					bool lunge = restraintAnchor != Vector2.Zero;
+					restraintPhase = lunge ? 2 : 3;
+					restraintUntilTick = now + (lunge ? 35 : 55);
+					if (lunge)
+						SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
+							restraintAnchor, SteerGlobalNPC.MaxWeight, 35,
+							0f, SteerPriority.High, SteerOwner.Behaviour);
+					else
+						SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
+							target.Center, 0.30f, 55, 0f,
+							SteerPriority.High, SteerOwner.Behaviour);
+					npc.netUpdate = true;
+					return;
+				}
+				// Lunge/recovery spent: longer recovery after a
+				// lunge is the punish window (#188).
+				if (restraintPhase == 2 && target != null)
+				{
+					restraintPhase = 3;
+					restraintUntilTick = now + 60;
+					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
+						target.Center, 0.28f, 60, 0f,
+						SteerPriority.High, SteerOwner.Behaviour);
+					npc.netUpdate = true;
+					return;
+				}
+				restraintPhase = 0;
+				restraintCooldownUntilTick =
+					Math.Max(restraintCooldownUntilTick, now + 180);
+			}
+
+			// Wound crossing (#157): brace visibly first.
+			// Frenzy factions and instinct beasts lunge after;
+			// cunning/tactician hold ground, then tire.
+			if (!woundEpisodeDone && lastHpFrac >= 0.30f &&
+				hpFrac < 0.30f && target != null &&
+				now >= restraintCooldownUntilTick)
+			{
+				woundEpisodeDone = true;
+				Faction faction = npc.GetGlobalNPC<RaidNPC>().IsRaid
+					? npc.GetGlobalNPC<RaidNPC>().Faction
+					: ModCallApi.FactionFor(npc);
+				bool berserk = Behaviour.FactionPanic(faction) ==
+						PanicMode.Frenzy ||
+					(tier == Intelligence.Instinct &&
+					 Main.rand.NextFloat() < 0.5f);
+				restraintAnchor = berserk ? target.Center : Vector2.Zero;
+				restraintPhase = 1;
+				restraintUntilTick = now + 45;
+				restraintCooldownUntilTick = now + 420;
+				float dist = Vector2.Distance(npc.Center, target.Center);
+				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+					target.Center, SteerGlobalNPC.MaxWeight, 45,
+					Math.Max(dist, 90f), SteerPriority.High,
+					SteerOwner.Behaviour);
+				npc.netUpdate = true;
+				lastHpFrac = hpFrac;
+				return;
+			}
+			lastHpFrac = hpFrac;
+
+			// Missed charge (#184): fast committed pass at the
+			// target, no contact, then past or stalled. Brake
+			// and step back; native momentum already finished.
+			if (target == null || now < restraintCooldownUntilTick ||
+				traits.Attack != AttackStyle.Contact)
+				return;
+			float dx = target.Center.X - npc.Center.X;
+			float distTo = Math.Abs(dx);
+			if (chargeArmedTick == 0)
+			{
+				if (distTo < 340f && distTo > 40f &&
+					Math.Sign(npc.velocity.X) == Math.Sign(dx) &&
+					Math.Abs(npc.velocity.X) > 4.2f &&
+					Math.Abs(npc.Center.Y - target.Center.Y) < 90f)
+				{
+					chargeArmedTick = now;
+					chargeDir = Math.Sign(dx);
+				}
+				return;
+			}
+			bool passed = Math.Sign(dx) != chargeDir && distTo > 30f;
+			bool stalled = Math.Abs(npc.velocity.X) < 1.2f;
+			bool contacted = now - contactTick < 45;
+			if (now - chargeArmedTick > 90 || contacted)
+			{
+				chargeArmedTick = 0;
+				return;
+			}
+			if ((passed || stalled) && distTo < 380f)
+			{
+				chargeArmedTick = 0;
+				restraintPhase = 3;
+				restraintUntilTick = now + 50;
+				restraintCooldownUntilTick = now + 300;
+				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
+					target.Center, SteerGlobalNPC.MaxWeight, 50, 0f,
+					SteerPriority.High, SteerOwner.Behaviour);
+				npc.netUpdate = true;
+			}
+		}
+
 		public override void PostAI(NPC npc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			int now = (int)Main.GameUpdateCount;
+			UpdateRestraint(npc, now);
 			if ((now + npc.whoAmI) % ThinkInterval != 0)
 				return;
 			if (!BehaviourSystem.Usable(npc))
@@ -1340,8 +1553,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			}
 
-			if (now < repositionUntilTick)
-				return; // mid-reposition, let it finish
+			if (now < repositionUntilTick || restraintPhase != 0)
+				return; // mid-reposition/restraint, let it finish
 
 			float dist = Vector2.Distance(npc.Center, target.Center);
 			if (dist > 1500f)

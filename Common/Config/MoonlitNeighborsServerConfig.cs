@@ -329,6 +329,11 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CowerEnabled;
 
+		// Visible combat restraint: missed-charge recovery,
+		// skirmisher breakaway, wound brace/lunge/exhaustion.
+		[DefaultValue(true)]
+		public bool CombatRestraintEnabled;
+
 		[DefaultValue(true)]
 		public bool TerritoryEnabled;
 
