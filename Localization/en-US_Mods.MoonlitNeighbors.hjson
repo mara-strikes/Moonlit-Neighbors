@@ -116,6 +116,18 @@ Mods: {
 					Label: Friendly AI
 					Tooltip: Town NPCs shelter, flee nearby danger, and cluster during alerts instead of wandering into the raid. Off leaves them exactly as vanilla. On by default.
 				}
+				AmbientPacingEnabled: {
+					Label: Quiet gaps between ambient moments
+					Tooltip: Optional experiment, OFF by default. When on, one locality gets at most one new cosmetic ambient moment per quiet gap, and the kind that has waited longest shows first. Real danger, feeding, escape and normal behaviour are never delayed. Off preserves the current behaviour exactly.
+				}
+				CritterPacing: {
+					Label: Critter quiet gaps
+					Tooltip: Inherit follows Quiet gaps between ambient moments. Off never paces critters, so their freeze and drift home behave exactly as before in that family. On paces critters even when the master switch is off. Panic scatter is real safety and is never paced.
+				}
+				DawnPacing: {
+					Label: Dawn quiet gaps
+					Tooltip: Inherit follows Quiet gaps between ambient moments. Off never paces the dawn, so clustering, returning critters and the dawn line all happen together as before. On paces the dawn even when the master switch is off.
+				}
 				SummonSenseEnabled: {
 					Label: Summon sense
 					Tooltip: Minions prioritise what is actually closing on you, lean toward where it is going, and drift back to guard you after a fight. No damage or speed changes. Off leaves them exactly as vanilla. Optional experimental, on by default; off leaves the core enemy AI game intact.
