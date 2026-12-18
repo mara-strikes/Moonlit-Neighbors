@@ -490,6 +490,8 @@ namespace MoonlitNeighbors.Common.UI
 
 		private static HostileSetting WinningHostile(int type)
 		{
+			// Check all type rules first, before global rules.
+			// Order: Session type > World type > Server type > Session.All > World.All > Server.All
 			HostileSetting s = AiPolicy.Session.ForType(type);
 			if (s != HostileSetting.Inherit)
 				return s;
@@ -499,6 +501,7 @@ namespace MoonlitNeighbors.Common.UI
 			s = AiPolicy.Server.ForType(type);
 			if (s != HostileSetting.Inherit)
 				return s;
+			// Then global/all rules
 			if (AiPolicy.Session.All != HostileSetting.Inherit)
 				return AiPolicy.Session.All;
 			if (AiPolicy.World.All != HostileSetting.Inherit)
