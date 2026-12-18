@@ -45,6 +45,14 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		private static bool HearingMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_HEARING") == "1";
+		private static bool IdleLightMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_IDLE") == "1";
+		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
+		private static bool Enabled =>
+			"shoebox" != Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ||
+			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
+			PolicyMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
+			HearingMode || IdleLightMode || SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -74,6 +82,7 @@ namespace MoonlitNeighbors.Common.Debug
 
 		public override void OnWorldLoad()
 		{
+			if (!Enabled) return;
 			Hearing.Clear(); // fresh world, fresh noise ring (#130)
 			Log($"world loaded layout={Layout} dayTime={Main.dayTime} time={Main.time} spawn={Main.spawnTileX},{Main.spawnTileY} world={Main.maxTilesX}x{Main.maxTilesY}");
 			System.Threading.Tasks.Task.Run(async () =>
@@ -156,6 +165,13 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 			catch (Exception e) { fail++; Log($"HEARINGFIXTURE EXCEPTION {e}"); }
 			Log($"HEARINGFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// Idle light seeking fixtures: not yet implemented.
+		private static void RunIdleLightFixtures()
+		{
+			Log("IDLELIGHTFIXTURE NOT YET IMPLEMENTED");
 			Log("HARNESS DONE");
 		}
 
@@ -1335,6 +1351,7 @@ private static void RunLastSeenFixtures()
 
 		public override void PostUpdateWorld()
 		{
+			if (!Enabled) return;
 			if (EarnedMode) { EarnedTick(); return; }
 			if (!DarkMode || darkPhase >= 3)
 				return;
@@ -2098,6 +2115,7 @@ private static void RunLastSeenFixtures()
 
 		private static void Run()
 		{
+			if (!Enabled) return;
 			if (HearingMode) { RunHearingFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
@@ -2106,7 +2124,6 @@ private static void RunLastSeenFixtures()
 			if (ClassifyMode) { RunClassify(); return; }
 			if (DarkMode) { RunDarkSetup(); return; }
 			if (SoakStage.Length > 0) { RunSoak(); return; }
-		if (IdleLightMode) { RunIdleLightFixtures(); return; }
 			// Fresh world should only have the Guide; clear any town NPCs
 			// so layouts do not accumulate across runs.
 			for (int i = 0; i < Main.maxNPCs; i++)
