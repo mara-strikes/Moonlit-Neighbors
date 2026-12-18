@@ -210,5 +210,14 @@ namespace MoonlitNeighbors.Common.NPCs
 			noise.CoarsePos, weight, 40, 0f,
 			SteerPriority.Normal, SteerOwner.Hearing);
 	}
-}
+	}
+
+	// Noise is world state: without this the ring leaked into
+	// the next world and enemies investigated a loud action
+	// from a different save (tick ages are session-relative).
+	public class HearingSystem : ModSystem
+	{
+		public override void ClearWorld() => Hearing.Clear();
+		public override void OnWorldUnload() => Hearing.Clear();
+	}
 }

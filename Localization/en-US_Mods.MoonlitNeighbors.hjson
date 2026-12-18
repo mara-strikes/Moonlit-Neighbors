@@ -67,6 +67,13 @@ Mods: {
 			PresetHoldTheTown: Hold the town
 			PresetCustom: Custom
 			PresetCozyBuilderDesc: Ambient life, critters quietly face trouble, no raids or panic. Build in peace.
+			DamageScopeWorld: "{0}% (World)"
+			DamageScopeNeutral: "{0}% (Neutral)"
+			DamageScopeNeutralCalm: "100% (Neutral, Calm)"
+			DamageScopePersonal: "{0}% (Personal)"
+			DamageScopePersonalClamped: "{0}% (Personal, clamped to host {1}-{2}%)"
+			DamageScopeWorldDenied: "{0}% (World, host disallows personal)"
+			DamageStatusNotice: "PvE damage: Outgoing {0}, Incoming {1}."
 			PresetVanillaDesc: The intended experience. Probes, raids, adaptation, rest nights.
 			PresetHyperModdedDesc: For stacks that made you OP by Tuesday. Bigger budgets, faster learning.
 			PresetSpiceDesc: Your playthrough got boring. This fixes that, a bit rudely.
@@ -165,6 +172,18 @@ Mods: {
 					Label: Hearing strength
 					Tooltip: How strongly nearby noise draws unperceiving enemies to investigate. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while hearing is on.
 				}
+				IdleLightSeekingEnabled: {
+					Label: Idle light seeking
+					Tooltip: Calm residents drift toward their preferred light band when idle. Optional experimental, off by default; off leaves the core game intact.
+				}
+				IdleLightBias: {
+					Label: Idle light bias
+					Tooltip: How strongly idle creatures follow their light taste. 0 is vanilla, 1 is the full profile. Only matters while idle light seeking is on.
+				}
+				IdleLightInterval: {
+					Label: Idle light interval
+					Tooltip: Ticks between idle light checks. Lower is more frequent, higher is less overhead. Only matters while idle light seeking is on.
+				}
 				EcologyEnabled: {
 					Label: Hunger and satiation
 					Tooltip: Spawned creatures get hungry. Hunger rises slowly while a creature is alive and unfed, feeding on a nearby kill lowers it, and a hungry creature follows food scent more strongly while a fed one mostly ignores it. Tracking only: no damage, health, drops or spawn changes. Off means no hunger at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
@@ -210,10 +229,27 @@ Mods: {
 				DisplayName: Personal Settings
 				Headers: {
 					PersonalPressure: Just you
+					PersonalBalance: Personal balance
 				}
 				PersonalPressure: {
 					Label: Personal pressure
 					Tooltip: 100 is normal. Lower it toward 0 and raids mostly leave you alone. Raise it toward 200 and scouts and leaders focus on you, with better payout. Other players do not see this setting.
+				}
+				OverrideOutgoingPvEDamage: {
+					Label: Override outgoing PvE damage
+					Tooltip: Use your personal outgoing damage percentage instead of the world setting, within host limits.
+				}
+				PersonalOutgoingPvEDamage: {
+					Label: Personal outgoing PvE damage
+					Tooltip: Damage you deal to enemies, as a percentage. 100 is normal. Only matters while the override is on.
+				}
+				OverrideIncomingPvEDamage: {
+					Label: Override incoming PvE damage
+					Tooltip: Use your personal incoming damage percentage instead of the world setting, within host limits.
+				}
+				PersonalIncomingPvEDamage: {
+					Label: Personal incoming PvE damage
+					Tooltip: Damage enemies deal to you, as a percentage. 100 is normal. Only matters while the override is on.
 				}
 				ChattinessLevel: {
 					Label: Chattiness

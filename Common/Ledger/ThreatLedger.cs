@@ -56,7 +56,8 @@ namespace MoonlitNeighbors.Common.Ledger
 			["alive"] = Alive
 		};
 
-		public static LeaderRecord Load(TagCompound tag) => new LeaderRecord {
+		public static LeaderRecord Load(TagCompound tag) =>
+			tag == null ? new LeaderRecord() : new LeaderRecord {
 			Name = tag.GetString("name"),
 			GrudgePlayerKey = tag.GetString("grudge"),
 			Scars = tag.GetInt("scars"),
@@ -174,7 +175,8 @@ namespace MoonlitNeighbors.Common.Ledger
 			var tk = tag.GetList<string>("truceKeys");
 			var tv = tag.GetList<float>("truceVals");
 			for (int i = 0; i < Math.Min(tk.Count, tv.Count); i++)
-				mem.TruceProgress[tk[i]] = tv[i];
+				if (!string.IsNullOrEmpty(tk[i]))
+					mem.TruceProgress[tk[i]] = tv[i];
 			return mem;
 		}
 	}

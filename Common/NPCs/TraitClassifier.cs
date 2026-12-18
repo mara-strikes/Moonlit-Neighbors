@@ -230,7 +230,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			else if (traits.IsBoss || traits.IsFriendly || traits.IsTown
 				|| traits.IsCritter)
 				traits.Handling = Handling.Exempt;
-			else if (traits.IsSegment || traits.IsEventEnemy)
+			else if (traits.IsSegment || traits.IsEventEnemy
+				|| npc.dontTakeDamage)
+				// dontTakeDamage hostiles are boss parts, shields,
+				// or scripted props (RC1): steering/fleeing them
+				// fights the encounter script. Ambient at most.
 				traits.Handling = Handling.AmbientOnly;
 			// else: base Handling from the cached type traits,
 			// restored even if a previous instance was downgraded.

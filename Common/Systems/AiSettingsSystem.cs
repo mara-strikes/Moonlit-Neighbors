@@ -211,6 +211,28 @@ namespace MoonlitNeighbors.Common.Systems
 			tag["aiRules"] = list;
 			tag["aiTownRules"] = StoreList(WorldTownRules);
 			tag["aiCritterRules"] = StoreList(WorldCritterRules);
+			// World numeric rules are world-scoped like the
+			// setting rules above; without this they silently
+			// vanished on unload (OnWorldUnload clears them).
+			var numeric = new List<TagCompound>();
+			for (int i = 0; i < WorldNumericRules.Count; i++)
+			{
+				StoredNumericAiRule r = WorldNumericRules[i];
+				var entry = new TagCompound
+				{
+					["mod"] = r.Mod ?? "",
+					["name"] = r.Name ?? ""
+				};
+				foreach (NumericAiField field in
+					Enum.GetValues(typeof(NumericAiField)))
+				{
+					NumericAiValue v = r.Values.For(field);
+					if (v.IsSet)
+						entry[field.ToString()] = v.Value;
+				}
+				numeric.Add(entry);
+			}
+			tag["aiNumericRules"] = numeric;
 		}
 
 		private static List<TagCompound> StoreList(List<StoredAiRule> rules)
@@ -259,6 +281,8 @@ namespace MoonlitNeighbors.Common.Systems
 			WorldHostileRules.Clear();
 			WorldTownRules.Clear();
 			WorldCritterRules.Clear();
+			WorldNumericRules.Clear();
+			WorldNumeric.Clear();
 			worldHostileAll = HostileSetting.Inherit;
 			FriendlyPolicy.ClearWorld();
 			if (tag.ContainsKey("aiVersion") &&
@@ -293,8 +317,44 @@ namespace MoonlitNeighbors.Common.Systems
 				}
 				LoadList(tag, "aiTownRules", WorldTownRules, typeof(TownSetting));
 				LoadList(tag, "aiCritterRules", WorldCritterRules, typeof(CritterSetting));
+				if (tag.ContainsKey("aiNumericRules"))
+				{
+					foreach (TagCompound entry in
+						tag.GetList<TagCompound>("aiNumericRules"))
+					{
+						if (WorldNumericRules.Count >= MaxTypeRules)
+							break;
+						string name = entry.GetString("name");
+						if (string.IsNullOrEmpty(name))
+							continue;
+						NumericAiValues values = default;
+						foreach (NumericAiField field in
+							Enum.GetValues(typeof(NumericAiField)))
+						{
+							string key = field.ToString();
+							if (!entry.ContainsKey(key))
+								continue;
+							float v = entry.GetFloat(key);
+							if (NumericAiSettings.IsValidValue(field, v))
+								values.Set(field, new NumericAiValue
+								{
+									IsSet = true,
+									Value = v
+								});
+						}
+						if (values.IsEmpty)
+							continue;
+						WorldNumericRules.Add(new StoredNumericAiRule
+						{
+							Mod = entry.GetString("mod") ?? "",
+							Name = name,
+							Values = values
+						});
+					}
+				}
 			}
 			CompileWorld();
+			CompileNumericRules(WorldNumericRules, WorldNumeric);
 		}
 
 		private static HostileSetting ValidOr(int value, HostileSetting fallback) =>

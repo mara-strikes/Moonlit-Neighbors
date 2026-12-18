@@ -43,6 +43,14 @@ namespace MoonlitNeighbors.Common.Ambient
 		private const float BiasCap = 1.1f;            // px/tick, under cruise
 		private const float ReturnCap = 0.7f;
 
+		// Per-owner target cache (RC1 perf): PickTarget scanned all
+		// Main.maxNPCs every 6 ticks PER MINION, so a 10-minion build
+		// paid ~10 full scans per think round for the same owner.
+		// Cache the chosen NPC index per owner for one think round;
+		// whip-mark bypasses it, dead/invalid entries rescan.
+		private static readonly int[] CachedTarget = new int[Main.maxPlayers];
+		private static readonly uint[] CachedTick = new uint[Main.maxPlayers];
+
 		private static MoonlitNeighborsServerConfig _cachedConfig;
 		private static MoonlitNeighborsServerConfig Config =>
 			_cachedConfig ??= ModContent.GetInstance<MoonlitNeighborsServerConfig>();
@@ -125,6 +133,18 @@ namespace MoonlitNeighbors.Common.Ambient
 					return m;
 			}
 
+			uint now = Main.GameUpdateCount;
+			int cached = CachedTarget[owner.whoAmI];
+			if (now - CachedTick[owner.whoAmI] < 6
+				&& cached >= 0 && cached < Main.maxNPCs)
+			{
+				NPC c = Main.npc[cached];
+				if (c.active && !c.friendly && c.life > 0
+					&& Vector2.DistanceSquared(c.Center, owner.Center)
+						<= LeashRange * LeashRange)
+					return c;
+			}
+
 			NPC best = null;
 			float bestScore = float.MaxValue;
 			float leashSq = LeashRange * LeashRange;
@@ -166,6 +186,8 @@ namespace MoonlitNeighbors.Common.Ambient
 					best = npc;
 				}
 			}
+			CachedTarget[owner.whoAmI] = best?.whoAmI ?? -1;
+			CachedTick[owner.whoAmI] = now;
 			return best;
 		}
 
