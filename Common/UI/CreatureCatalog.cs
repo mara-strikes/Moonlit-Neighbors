@@ -214,6 +214,9 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			for (int i = 0; i < entries.Length; i++)
 			{
+				// Synthetic unknown encounters belong only in the recent view.
+				if (i == unknownRecentIndex)
+					continue;
 				CatalogEntry e = entries[i];
 				if (category != CreatureCategory.None &&
 					(e.Category & category) == 0)
