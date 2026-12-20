@@ -53,7 +53,9 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool PressureMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_PRESSURE") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
-		private static bool Enabled =>
+		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
+		private static bool raidGateRan;
+		private static bool Enabled => RaidGateMode ||
 			(Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") is
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
@@ -1393,6 +1395,7 @@ namespace MoonlitNeighbors.Common.Debug
 		public override void PostUpdateWorld()
 		{
 			if (!Enabled) return;
+			if (RaidGateMode) { if (!raidGateRan && Array.Exists(Main.player, p => p != null && p.active && !p.dead)) { raidGateRan = true; if (Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") == "night") RunRaidNight(); else RunRaidGate(); } RunRaidWaveCheck(); return; }
 			if (EarnedMode) { EarnedTick(); return; }
 			if (!DarkMode || !darkReady || darkPhase >= 3)
 				return;
@@ -2326,9 +2329,173 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+		// Controlled native decision/nightfall/settlement fixture; not human gameplay.
+		private static bool raidWaveStarted, raidWaveEnded, raidWaveDone;
+		private static int raidWaveStartTick, raidWaveEndTick, raidWaveId, raidWaveSpawned;
+		private static long raidWaveCoins;
+		private static string raidWaveOpenDoors;
+		private static int raidNightPass, raidNightFail;
+		private static void RaidNightCheck(string name, bool ok)
+		{
+			if(ok) raidNightPass++; else raidNightFail++;
+			Log($"RAIDNIGHT {(ok ? "PASS" : "FAIL")} {name}");
+		}
+		private static void RunRaidNight()
+		{
+			const System.Reflection.BindingFlags inst = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+			const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+			var raid = ModContent.GetInstance<RaidSystem>();
+			var cfg = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			var ledger = ThreatLedger.Instance;
+			var rt = typeof(RaidSystem);
+			var pools = (System.Collections.Generic.Dictionary<Faction,(short[] melee,short[] ranged,short[] flyer)>)rt.GetField("Pools",stat).GetValue(null);
+			void Release(Faction f) { var p = pools[f]; foreach (var group in new[]{p.melee,p.ranged,p.flyer}) foreach(short id in group) AiSettingsSystem.SetSessionTypeRule(id, HostileSetting.Vanilla); }
+			void SetBudget(float n) { cfg.RaidBudgetMultiplier=n; Presets.SyncCurrentFromConfig(Presets.CurrentPreset); }
+			void Poll() { for(int i=0;i<30;i++) { raid.PostUpdateWorld(); ModContent.GetInstance<DefenceSystem>().PostUpdateWorld(); } }
+			Faction? Scheduled() => (Faction?)rt.GetField("scheduledFaction",inst).GetValue(raid);
+			(int,int,int,float,bool,int,int,long,string,bool,int,int) Read(Faction f) => (RaidSystem.RaidId,(int)rt.GetField("lastRaidDay",inst).GetValue(raid),ledger.Of(f).LastRaidDay,ledger.Attention,RaidSystem.IsRaidActive,(int)rt.GetField("squadSpawned",inst).GetValue(raid),RaidSystem.LastRaidNight,CoinTotal(),DoorStates(),ledger.Of(f).Leader.Alive,ledger.Of(f).Leader.Scars,ledger.Of(f).Leader.RaidsSurvived);
+			void Prepare()
+			{
+				rt.GetMethod("ResetTransient",inst).Invoke(raid,null);
+				AiSettingsSystem.ClearSession();
+				SetBudget(1f);
+				Main.dayTime=true; Main.time=48000;
+				Poll();
+			}
+			try
+			{
+				cfg.Level=MoonlitNeighborsLevel.Stirring;
+				cfg.RaidsEnabled=true;
+				cfg.ProbesEnabled=false; cfg.TowerDefenceEnabled=true;
+				foreach(var type in new[]{NPCID.Guide,NPCID.Merchant,NPCID.Nurse})
+				{
+					int i=NPC.NewNPC(new EntitySource_Misc("hystest-raid-night"),Main.spawnTileX*16,Main.spawnTileY*16,type);
+					if(i>=0 && i<Main.maxNPCs) { Main.npc[i].homeless=false; Main.npc[i].homeTileX=Main.spawnTileX; Main.npc[i].homeTileY=Main.spawnTileY; }
+				}
+				TownAnchor.Refresh();
+				DirectorSystem.AddAttention(200f);
+				RaidNightCheck("positive-town-and-attention",TownAnchor.HasTown && ledger.Attention>=16f);
+				TdDoors.Clear(); BuildDefences(Main.spawnTileX,Main.spawnTileY); raidWaveOpenDoors=DoorStates(); RaidNightCheck("open-door-fixture-present",raidWaveOpenDoors.Contains("open"));
+				Prepare();
+				var chosen=Scheduled();
+				RaidNightCheck("dusk-schedules-positive",chosen.HasValue && RaidSystem.ScheduledTonight);
+				if(!chosen.HasValue) throw new Exception("no positive dusk schedule");
+				var before=Read(chosen.Value);
+				SetBudget(0f);
+				Main.dayTime=false; Main.time=1;
+				Poll();
+				RaidNightCheck("zero-at-nightfall-cancels-without-spend",!Scheduled().HasValue && !RaidSystem.ScheduledTonight && before.Equals(Read(chosen.Value)));
+
+				Prepare();
+				chosen=Scheduled();
+				RaidNightCheck("dusk-reschedules-for-released-pool",chosen.HasValue && RaidSystem.ScheduledTonight);
+				if(!chosen.HasValue) throw new Exception("no second positive dusk schedule");
+				before=Read(chosen.Value);
+				Release(chosen.Value);
+				RaidNightCheck("scheduled-faction-now-empty",!RaidSystem.PoolHasEligible(chosen.Value));
+				Main.dayTime=false; Main.time=1; Poll();
+				RaidNightCheck("empty-at-nightfall-cancels-without-spend",!Scheduled().HasValue && !RaidSystem.ScheduledTonight && before.Equals(Read(chosen.Value)));
+
+				Prepare();
+				chosen=Scheduled();
+				if(!chosen.HasValue) throw new Exception("no third positive dusk schedule");
+				int priorId=RaidSystem.RaidId;
+				Main.dayTime=false; Main.time=1; Poll();
+				raidWaveSpawned=(int)rt.GetField("squadSpawned",inst).GetValue(raid); for(int i=0;i<30;i++) ModContent.GetInstance<DefenceSystem>().PostUpdateWorld(); Log($"RAIDNIGHT door control enabled={DefenceSystem.TowerDefenceActive} before={raidWaveOpenDoors} now={DoorStates()}"); RaidNightCheck("positive-wave-barricades-existing-doors",DefenceSystem.TowerDefenceActive && DoorStates() != raidWaveOpenDoors && DoorStates().Contains("closed"));
+				RaidNightCheck("actual-positive-wave1",RaidSystem.IsRaidActive && RaidSystem.RaidId==priorId+1 && raidWaveSpawned>0);
+				if(!RaidSystem.IsRaidActive || raidWaveSpawned<=0) throw new Exception("no actual positive wave1");
+				raidWaveId=RaidSystem.RaidId;
+				raidWaveCoins=CoinTotal();
+				raidWaveStartTick=(int)Main.GameUpdateCount;
+				Release(chosen.Value);
+				raidWaveStarted=true;
+				Log($"RAIDNIGHT WAVE recruited={raidWaveSpawned} id={raidWaveId} faction={chosen.Value}");
+			}
+			catch(Exception e) { raidNightFail++; Log("RAIDNIGHT EXCEPTION "+e); raidWaveDone=true; Log($"RAIDNIGHT DONE pass={raidNightPass} fail={raidNightFail}"); }
+		}
+		private static void RunRaidWaveCheck()
+		{
+			if(raidWaveDone || !raidWaveStarted) return;
+			int now=(int)Main.GameUpdateCount;
+			foreach(Player p in Main.player) if(p!=null && p.active && !p.dead) { p.immune=true; p.immuneTime=600; p.statLife=p.statLifeMax; }
+			if(!raidWaveEnded && !RaidSystem.IsRaidActive)
+			{
+				raidWaveEnded=true; raidWaveEndTick=now;
+				RaidNightCheck("released-wave-ends-without-reinforcements-or-kill-reward",RaidSystem.RaidId==raidWaveId && RaidSystem.LastSpawned==raidWaveSpawned && RaidSystem.LastKilled==0 && CoinTotal()==raidWaveCoins);
+				Log($"RAIDNIGHT WAVE ended ticks={now-raidWaveStartTick} spawned={RaidSystem.LastSpawned} killed={RaidSystem.LastKilled} coins={CoinTotal()-raidWaveCoins}");
+			}
+			if(raidWaveEnded && now-raidWaveEndTick>=60)
+			{
+				RaidNightCheck("no-second-settlement-or-new-raid",!RaidSystem.IsRaidActive && RaidSystem.RaidId==raidWaveId && RaidSystem.LastKilled==0 && CoinTotal()==raidWaveCoins); RaidNightCheck("original-doors-restored", DoorStates()==raidWaveOpenDoors);
+				raidWaveDone=true; Log($"RAIDNIGHT DONE pass={raidNightPass} fail={raidNightFail}");
+			}
+			else if(now-raidWaveStartTick>2400){raidWaveDone=true; raidNightFail++; Log("RAIDNIGHT FAIL released-wave-did-not-settle"); Log($"RAIDNIGHT DONE pass={raidNightPass} fail={raidNightFail}");}
+		}
+
+		private static void RunRaidGate()
+		{
+			const System.Reflection.BindingFlags instance = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+			const System.Reflection.BindingFlags stat = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok) { if (ok) pass++; else fail++; Log($"RAIDGATE {(ok ? "PASS" : "FAIL")} {name}"); }
+			var raid = ModContent.GetInstance<RaidSystem>();
+			var ledger = ThreatLedger.Instance;
+			var cfg = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			var rt = typeof(RaidSystem);
+			var budget = rt.GetMethod("RaidBudget", instance);
+			var launch = rt.GetMethod("StartRaid", instance);
+			var decide = rt.GetMethod("FactionCanRaid", instance);
+			var pools = (System.Collections.Generic.Dictionary<Faction,(short[] melee,short[] ranged,short[] flyer)>)rt.GetField("Pools", stat).GetValue(null);
+			var arc = Enum.Parse(launch.GetParameters()[3].ParameterType, "West");
+			float prior = cfg.RaidBudgetMultiplier;
+			int Budget(Faction f) => (int)budget.Invoke(raid, new object[] {cfg,ledger,f});
+			bool Decide(Faction f, out float score) { object[] args = {cfg,ledger,f,0f}; bool ret = (bool)decide.Invoke(raid,args); score = (float)args[3]; return ret; }
+			bool Untouched(Faction f)
+			{
+				(int,int,int,float,bool,object,int,int) Read() => (RaidSystem.RaidId, (int)rt.GetField("lastRaidDay",instance).GetValue(raid), ledger.Of(f).LastRaidDay, ledger.Attention, RaidSystem.IsRaidActive, rt.GetField("leaderNpc",instance).GetValue(raid), (int)rt.GetField("squadSpawned",instance).GetValue(raid), RaidSystem.LastRaidNight);
+				var before = Read();
+				launch.Invoke(raid,new object[] {cfg,ledger,f,arc});
+				return before.Equals(Read());
+			}
+			void SetBudget(float n) { cfg.RaidBudgetMultiplier = n; Presets.SyncCurrentFromConfig(Presets.CurrentPreset); }
+			void Release(Faction f)
+			{
+				var p = pools[f];
+				foreach (var group in new[] {p.melee,p.ranged,p.flyer})
+					foreach (short id in group) AiSettingsSystem.SetSessionTypeRule(id, HostileSetting.Vanilla);
+			}
+			try
+			{
+				var a = Faction.Snow;
+				var b = Faction.Wilds;
+				SetBudget(1f);
+				Check("positive-budget-eligible-control", Budget(b) >= 4 && RaidSystem.PoolHasEligible(a) && RaidSystem.PoolHasEligible(b));
+				bool priorDecision = Decide(b, out float positiveScore);
+				Check("positive-decision-control", priorDecision && positiveScore > 0f);
+				SetBudget(0f);
+				Check("zero-budget-with-recruits", Budget(b) == 0 && RaidSystem.PoolHasEligible(b));
+				Check("zero-decision-veto", !Decide(b,out float zeroScore) && zeroScore == 0f);
+				Check("zero-launch-untouched", Untouched(b));
+				SetBudget(1f);
+				Release(a);
+				Check("mixed-empty-A-eligible-B", !RaidSystem.PoolHasEligible(a) && RaidSystem.PoolHasEligible(b) && Budget(b) >= 4 && Decide(b,out _));
+				Check("empty-A-decision-veto", !Decide(a,out float emptyScore) && emptyScore == 0f);
+				Check("empty-A-launch-untouched", Untouched(a));
+				foreach (var f in pools.Keys) Release(f);
+				bool allEmpty = true;
+				foreach (var f in pools.Keys) allEmpty &= !RaidSystem.PoolHasEligible(f);
+				Check("all-released-no-recruit-pools", allEmpty && Budget(b) >= 4);
+				Check("all-released-launch-untouched", Untouched(b));
+			}
+			catch (Exception e) { fail++; Log("RAIDGATE EXCEPTION " + e); }
+			finally { AiSettingsSystem.ClearSession(); SetBudget(prior); }
+			Log($"RAIDGATE DONE pass={pass} fail={fail}");
+		}
+
 		private static void Run()
 		{
 			if (!Enabled) return;
+			if (RaidGateMode) return;
 			if (HearingMode) { RunHearingFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
