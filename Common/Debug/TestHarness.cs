@@ -36,7 +36,10 @@ namespace MoonlitNeighbors.Common.Debug
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
-			Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1";
+			Environment.GetEnvironmentVariable("HYSTEST_DARK") is "1" or
+				"modded:zombie" or "released:zombie" or
+				"modded:demon-eye" or "released:demon-eye" or
+				"modded:eater-of-souls" or "released:eater-of-souls";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
 		private static bool FarMode =>
@@ -78,7 +81,13 @@ namespace MoonlitNeighbors.Common.Debug
 		private static int darkTick;
 		private static int darkEnemy = -1;
 		private static float darkMinDist;
+		private static float darkStartDist;
 		private static int darkCaveY;
+		private static int darkNpcType;
+		private static int darkInvalid;
+		private static volatile bool darkReady;
+		private static bool darkMovementOnly;
+		private static bool darkPolicyReleased;
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
 
 		private static void Log(string msg) =>
@@ -87,6 +96,7 @@ namespace MoonlitNeighbors.Common.Debug
 		public override void OnWorldLoad()
 		{
 			if (!Enabled) return;
+			darkReady = false;
 			Hearing.Clear(); // fresh world, fresh noise ring (#130)
 			Log($"world loaded layout={Layout} dayTime={Main.dayTime} time={Main.time} spawn={Main.spawnTileX},{Main.spawnTileY} world={Main.maxTilesX}x{Main.maxTilesY}");
 			System.Threading.Tasks.Task.Run(async () =>
@@ -1322,14 +1332,29 @@ namespace MoonlitNeighbors.Common.Debug
 		// Dark cave for mutual-darkness SeatBot check. Tunnel
 		// 160 tiles below spawn, floor, no lights. SeatBot
 		// teleports in via packet 13 (SEATBOT_DY_TILES=160,
-		// patrol 0); phases then spawn a cunning ground fighter
-		// 700px east and log verdict/range/distance:
+		// patrol 0); phases spawn the selected NPC 700px east.
+		// Modes other than 1 compare movement only, with Moonlit
+		// still installed in both arms. Flyers are forced into the
+		// same cave, not sampled in their natural spawn routes.
 		//  phase 0 dark player, dark enemy: Unperceived, no close
 		//  phase 1 torch at player: Perceived, closes
 		//  phase 2 torch at enemy only, player dark: still
 		//          Unperceived (max(light) regression check)
 		private static void RunDarkSetup()
 		{
+			string mode = Environment.GetEnvironmentVariable("HYSTEST_DARK");
+			darkMovementOnly = mode != "1";
+			darkPolicyReleased = mode.StartsWith("released:", StringComparison.Ordinal);
+			darkNpcType = mode switch
+			{
+				"modded:demon-eye" or "released:demon-eye" => NPCID.DemonEye,
+				"modded:eater-of-souls" or "released:eater-of-souls" => NPCID.EaterofSouls,
+				_ => NPCID.Zombie
+			};
+			darkPhase = 0;
+			darkTick = 0;
+			darkInvalid = 0;
+			darkEnemy = -1;
 			int sx = Main.spawnTileX;
 			darkCaveY = Math.Min(Main.spawnTileY + 160, Main.maxTilesY - 80);
 			for (int x = sx - 60; x <= sx + 60; x++)
@@ -1344,14 +1369,20 @@ namespace MoonlitNeighbors.Common.Debug
 			config.AffinitiesEnabled = true;
 			Main.dayTime = false;
 			Main.time = 1000;
-			Log($"dark setup caveTile={sx},{darkCaveY} level={config.Level} mutualDarkness={config.MutualDarknessEnabled}");
+			if (darkMovementOnly)
+				AiSettingsSystem.SetSessionTypeRule(darkNpcType, darkPolicyReleased
+					? HostileSetting.Vanilla : HostileSetting.Inherit);
+			Log($"dark setup mode={mode} npcType={darkNpcType} caveTile={sx},{darkCaveY} level={config.Level} mutualDarkness={config.MutualDarknessEnabled}");
+			if (darkMovementOnly)
+				Log("dark paired fixture: Moonlit installed in both arms; forced cave geometry; immortal movement-only NPC, not a combat or stock baseline");
+			darkReady = true;
 		}
 
 		public override void PostUpdateWorld()
 		{
 			if (!Enabled) return;
 			if (EarnedMode) { EarnedTick(); return; }
-			if (!DarkMode || darkPhase >= 3)
+			if (!DarkMode || !darkReady || darkPhase >= 3)
 				return;
 			Player player = null;
 			for (int i = 0; i < Main.maxPlayers; i++)
@@ -1412,23 +1443,43 @@ namespace MoonlitNeighbors.Common.Debug
 				Log($"dark phase={darkPhase} torchTiles player={Main.tile[sx - 3, darkCaveY].TileType} enemy={Main.tile[sx + 41, darkCaveY].TileType} torchId={TileID.Torches}");
 				Affinities.ClearLightCache();
 				darkEnemy = NPC.NewNPC(new EntitySource_Misc("hystest-dark"),
-					sx * 16 + 700, darkCaveY * 16, NPCID.Zombie);
-				if (darkEnemy >= 0 && darkEnemy < Main.maxNPCs)
-				{
-					Main.npc[darkEnemy].despawnEncouraged = false;
-					Main.npc[darkEnemy].timeLeft = 60 * 60 * 10;
-				}
+					sx * 16 + 700, darkCaveY * 16, darkNpcType);
 				darkTick = 0;
-				darkMinDist = float.MaxValue;
+				if (darkEnemy < 0 || darkEnemy >= Main.maxNPCs)
+				{
+					Log($"dark INVALID phase={darkPhase} reason=spawn-failed ticks=0");
+					EndDarkPhase(false);
+					return;
+				}
+				NPC spawned = Main.npc[darkEnemy];
+				spawned.despawnEncouraged = false;
+				spawned.timeLeft = 60 * 60 * 10;
+				// dontTakeDamage changes the classifier's handling. Keep
+				// the specimen alive without opting out of modded steering.
+				if (darkMovementOnly)
+				{
+					spawned.immortal = true;
+					EffectivePolicy policy = AiPolicy.Resolve(spawned,
+						TraitClassifier.Classify(spawned));
+					if (policy.Released != darkPolicyReleased)
+					{
+						Log($"dark INVALID phase={darkPhase} reason=unexpected-policy-release requested={policy.Requested} released={policy.Released} expected={darkPolicyReleased}");
+						spawned.active = false;
+						EndDarkPhase(false);
+						return;
+					}
+				}
+				darkStartDist = Vector2.Distance(spawned.Center, player.Center);
+				darkMinDist = darkStartDist;
 				Log($"dark phase={darkPhase} spawned enemy idx={darkEnemy} playerTile={(int)(player.Center.X / 16)},{(int)(player.Center.Y / 16)}");
 				return;
 			}
 			NPC npc = darkEnemy < Main.maxNPCs ? Main.npc[darkEnemy] : null;
-			if (npc == null || !npc.active)
+			if (npc == null || !npc.active || npc.life <= 0 || npc.type != darkNpcType)
 			{
-				Log($"dark phase={darkPhase} enemy gone minDist={darkMinDist:F0} tick={darkTick} life={npc?.life} timeLeft={npc?.timeLeft} pos={npc?.Center} day={Main.dayTime} time={Main.time:F0}");
-				darkEnemy = -1;
-				darkPhase++;
+				string reason = npc != null && npc.life <= 0 ? "npc-dead" : "npc-gone-or-replaced";
+				Log($"dark INVALID phase={darkPhase} reason={reason} ticks={darkTick} startDist={darkStartDist:F0} minDist={darkMinDist:F0} life={npc?.life} pos={npc?.Center}");
+				EndDarkPhase(false);
 				return;
 			}
 			darkTick++;
@@ -1436,19 +1487,30 @@ namespace MoonlitNeighbors.Common.Debug
 			darkMinDist = Math.Min(darkMinDist, dist);
 			if (darkTick % 60 == 0)
 			{
-				PerceptionVerdict v = Perception.Evaluate(npc, player);
+				// Observe the gameplay-produced verdict in comparison runs.
+				// Evaluate() writes last-seen state and could move the result.
+				PerceptionVerdict v = darkMovementOnly ? Perception.Cached(npc) :
+					Perception.Evaluate(npc, player);
 				Log($"dark phase={darkPhase} t={darkTick} state={v.State} range={v.Range:F0} dist={dist:F0} minDist={darkMinDist:F0} lightNpc={v.LightNpc:F2} lightPlayer={v.LightPlayer:F2} npcTarget={npc.target} velX={npc.velocity.X:F2}");
 			}
 			if (darkTick >= 900)
 			{
-				PerceptionVerdict v = Perception.Evaluate(npc, player);
-				Log($"dark RESULT phase={darkPhase} state={v.State} range={v.Range:F0} startDist=700 minDist={darkMinDist:F0} endDist={dist:F0} lightNpc={v.LightNpc:F2} lightPlayer={v.LightPlayer:F2}");
+				PerceptionVerdict v = darkMovementOnly ? Perception.Cached(npc) :
+					Perception.Evaluate(npc, player);
+				Log($"dark RESULT phase={darkPhase} npcType={darkNpcType} ticks={darkTick} state={v.State} range={v.Range:F0} startDist={darkStartDist:F0} minDist={darkMinDist:F0} endDist={dist:F0} lightNpc={v.LightNpc:F2} lightPlayer={v.LightPlayer:F2}");
 				npc.active = false;
-				darkEnemy = -1;
-				darkPhase++;
-				if (darkPhase >= 3)
-					Log("HARNESS DONE");
+				EndDarkPhase(true);
 			}
+		}
+
+		private static void EndDarkPhase(bool valid)
+		{
+			if (!valid)
+				darkInvalid++;
+			darkEnemy = -1;
+			darkPhase++;
+			if (darkPhase >= 3)
+				Log(darkInvalid == 0 ? "HARNESS DONE" : $"HARNESS INVALID: dark phases={darkInvalid}");
 		}
 
 		private static long CoinTotal()
