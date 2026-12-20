@@ -247,7 +247,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			// line is never announced twice. DecideTonight's score
 			// is deterministic per day+faction, so retrying cannot
 			// re-roll its way past the fear veto.
-			if (Main.dayTime && Main.time > 47000
+			if (config.RaidsEnabled && Main.dayTime && Main.time > 47000
 				&& !scheduledFaction.HasValue
 				&& telegraphedDay != ledger.DayCount)
 			{
@@ -271,7 +271,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			// runs to mid-night so a time jump into the evening
 			// does not silently eat a telegraphed raid; dawn/wrap
 			// clearing above is what stops a night-late launch.
-			if (scheduledFaction.HasValue && !Main.dayTime)
+			if (config.RaidsEnabled && scheduledFaction.HasValue && !Main.dayTime)
 			{
 				if (Main.time >= 16200 || raidActive
 					|| !ValidateScheduled(config, ledger, scheduledFaction.Value))
