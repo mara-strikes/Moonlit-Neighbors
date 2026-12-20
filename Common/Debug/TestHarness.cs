@@ -20,6 +20,22 @@ namespace MoonlitNeighbors.Common.Debug
 	// HYSTEST_LAYOUT = shoebox | sky | underground | platform
 	public class TestHarness : ModSystem
 	{
+		// Gate: no HYSTEST_* env -> harness does nothing.
+		private static bool Enabled =>
+			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") != null
+			|| Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_SCENT") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_TD") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_ECON") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_SOAK") != null
+			|| Environment.GetEnvironmentVariable("HYSTEST_DARK") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1"
+			|| Environment.GetEnvironmentVariable("HYSTEST_HEARING") == "1";
+
 		private static string Layout =>
 			Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ?? "shoebox";
 		private static bool PerfMode => Environment.GetEnvironmentVariable("HYSTEST_PERF") == "1";
