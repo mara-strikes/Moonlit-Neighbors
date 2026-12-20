@@ -93,7 +93,9 @@ while time.time()<end:
         s.sendall(pkt(12,payload)); log('sent SpawnPlayer'); spawned=True
 log('spawned',spawned,'counts',dict(counts))
 def controls(x,y,vx,vy,bits):
-    payload=bytes([who,bits,0,0])+struct.pack('<ffff',x,y,vx,vy)
+    # PlayerControls: four flag bytes, selected slot, then position and flagged velocity.
+    pulley_flags = 0x14  # explicit velocity (bit 2), normal gravity (bit 4)
+    payload=bytes([who,bits,pulley_flags,0,0,0])+struct.pack('<ffff',x,y,vx,vy)
     s.sendall(pkt(13,payload))
 def chat(text):
     # NetModule 82, module 1 = chat; string + command byte (best-effort)
