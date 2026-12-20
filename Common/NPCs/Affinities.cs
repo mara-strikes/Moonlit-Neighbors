@@ -744,7 +744,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		public override void OnHitByProjectile(NPC npc, Projectile projectile,
 			NPC.HitInfo hit, int damageDone)
 		{
-			if (projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
+			if (!projectile.IsMinionOrSentryRelated && projectile.owner >= 0 && projectile.owner < Main.maxPlayers)
 				NoteContact(projectile.owner);
 			LearnAversion(projectile?.DamageType, damageDone, npc.lifeMax);
 		}
