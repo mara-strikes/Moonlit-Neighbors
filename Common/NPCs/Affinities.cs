@@ -614,6 +614,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		// PickTarget/tactics instead.
 		internal static void DampVanillaHoming(NPC npc)
 		{
+			// A live config toggle takes precedence over any cached verdict.
+			if (!Enabled)
+				return;
 			PerceptionVerdict v = Cached(npc);
 			if (!v.Eligible || !CachedFresh(v))
 				return;
