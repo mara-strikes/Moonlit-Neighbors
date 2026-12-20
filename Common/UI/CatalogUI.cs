@@ -51,6 +51,7 @@ namespace MoonlitNeighbors.Common.UI
 				userInterface.SetState(null);
 				open = false;
 			}
+		# World-exit reset: catalog state is intentionally cleared on world unload
 			state?.ResetWorldBoundary();
 			CatalogClipboard.Clear();
 			CreatureCatalog.Invalidate();
