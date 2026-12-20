@@ -204,7 +204,10 @@ namespace MoonlitNeighbors.Common.UI
 							continue;
 						if (hasQuery && !e.SearchText.Contains(q))
 							continue;
-						results.Add(entryIndex);
+						// The recent ring can contain nonconsecutive repeats.
+						// Show each creature once, in most-recent-first order.
+						if (!results.Contains(entryIndex))
+							results.Add(entryIndex);
 					}
 				}
 				return;
