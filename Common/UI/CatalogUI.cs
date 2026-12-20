@@ -258,7 +258,8 @@ namespace MoonlitNeighbors.Common.UI
 			status?.SetText("");
 			detail?.SetText("Select a creature to see and change its behaviour.");
 			scopeButton?.SetText("Session");
-			SetSettingButtons(CreatureCategory.None, null);
+			if (applyButton != null)
+				SetSettingButtons(CreatureCategory.None, null);
 		}
 
 		private void ClearPendingPaste()
@@ -378,6 +379,7 @@ namespace MoonlitNeighbors.Common.UI
 			status.Left.Set(12f, 0f);
 			status.Top.Set(512f, 0f);
 			panel.Append(status);
+			SetSettingButtons(CreatureCategory.None, null);
 		}
 
 		private UITextPanel<string> MakeButton(float left, string text,
