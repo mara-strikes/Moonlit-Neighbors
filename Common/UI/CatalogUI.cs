@@ -452,7 +452,10 @@ namespace MoonlitNeighbors.Common.UI
 						rows[i].Selected = hasSelection && e.Type == selectedType;
 					}
 					else
+					{
 						rows[i].SetEntry(-1, "");
+						rows[i].Selected = false;
+					}
 				}
 				lastRowScroll = scroll;
 				lastRowSelected = renderedSelected;
@@ -555,6 +558,7 @@ namespace MoonlitNeighbors.Common.UI
 				!HasEditableSettings(entry.Category, ControlRestriction(entry)) ||
 				setting < 0 || setting >= SettingLabels(entry.Category).Length)
 				return;
+			ClearPendingPaste();
 			pendingSetting = setting;
 			editRevision = AiPolicy.Revision;
 			RefreshDetail();
@@ -734,6 +738,15 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				AiChangeRequest[] batch = pendingPaste;
 				ClearPendingPaste();
+				foreach (AiChangeRequest change in batch)
+				{
+					if (change.ExpectedRevision != AiPolicy.Revision)
+					{
+						SetStatus("Rules changed. Preview the paste again.");
+						RefreshDetail();
+						return;
+					}
+				}
 				ApplyPasteBatch(batch);
 				RefreshDetail();
 				return;
