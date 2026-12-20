@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.Systems;
 using Terraria;
@@ -240,29 +241,26 @@ namespace MoonlitNeighbors.Common.UI
 		public static bool HasExplicitRule(int type, CreatureCategory category)
 		{
 			if ((category & CreatureCategory.Town) != 0)
-				return FriendlyRuleSet(type, true);
+			{
+				FriendlyPolicy.EffectiveTownFor(type, out PolicyLayer layer, out _);
+				return layer != PolicyLayer.None;
+			}
 			if ((category & CreatureCategory.Critter) != 0)
-				return FriendlyRuleSet(type, false);
-			return AiPolicy.Server.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.World.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.Session.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.Server.All != HostileSetting.Inherit ||
-				AiPolicy.World.All != HostileSetting.Inherit ||
-				AiPolicy.Session.All != HostileSetting.Inherit;
+			{
+				FriendlyPolicy.EffectiveCritterFor(type, out PolicyLayer layer, out _);
+				return layer != PolicyLayer.None;
+			}
+			AiGroup? group = TypeIndex.TryGetValue(type, out int index)
+				? AiPolicy.GroupFor(entries[index].PreviewTraits) : null;
+			return HostileRuleSet(AiPolicy.Server, type, group) ||
+				HostileRuleSet(AiPolicy.World, type, group) ||
+				HostileRuleSet(AiPolicy.Session, type, group);
 		}
 
-		private static bool FriendlyRuleSet(int type, bool town)
-		{
-			for (int layer = 0; layer < 3; layer++)
-			{
-				int value = town
-					? (int)global::MoonlitNeighbors.Common.Ambient.FriendlyPolicy.TownTypeRule(layer, type)
-					: (int)global::MoonlitNeighbors.Common.Ambient.FriendlyPolicy.CritterTypeRule(layer, type);
-				if (value != 0)
-					return true;
-			}
-			return false;
-		}
+		private static bool HostileRuleSet(PolicyLayerRules rules, int type, AiGroup? group) =>
+			rules.ForType(type) != HostileSetting.Inherit ||
+			rules.All != HostileSetting.Inherit ||
+			(group.HasValue && rules.Groups[(int)group.Value] != HostileSetting.Inherit);
 	}
 
 	// Bounded local ring of recently encountered creature types
