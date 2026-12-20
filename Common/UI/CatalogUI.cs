@@ -686,11 +686,11 @@ namespace MoonlitNeighbors.Common.UI
 				editRevision != AiPolicy.Revision)
 				return;
 			AiRuleKind kind = RuleKind(entry.Category);
-			if (pendingSetting == AiMutation.CurrentSetting(entry.Type, kind, scope))
+			if (pendingSetting == AiMutation.CurrentSetting(entry.PolicyType, kind, scope))
 				return;
 			var request = new AiChangeRequest
 			{
-				Type = selectedType,
+				Type = entry.PolicyType,
 				Kind = kind,
 				Scope = scope,
 				Setting = pendingSetting,
@@ -738,7 +738,7 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			var skipped = new List<int>();
 			AiChangeRequest[] pasteBatch = CatalogClipboard.BuildPaste(
-				new[] { entry.Type },
+				new[] { entry.PolicyType },
 				new[] { entry.Category },
 				scope, AiPolicy.Revision, skipped);
 			if (pasteBatch == null)
