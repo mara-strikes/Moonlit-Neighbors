@@ -104,8 +104,10 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			else if (!hasUnknown && unknownRecentIndex >= 0)
 			{
+				// The synthetic unknown row is always appended last. Removing it
+				// does not invalidate real row indices or require probing NPC defaults.
+				Array.Resize(ref entries, unknownRecentIndex);
 				unknownRecentIndex = -1;
-				Build(builtForCount, builtForLanguage);
 			}
 		}
 
