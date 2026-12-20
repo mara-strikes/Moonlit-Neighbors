@@ -360,6 +360,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (dist < 8f && mode == SteerMode.BiasToward)
 			{
 				mode = SteerMode.None;
+				// Arriving at an investigation anchor must not restore vanilla homing.
+				Perception.DampVanillaHoming(npc);
 				return;
 			}
 			Vector2 dir = dist > 0.01f ? toAnchor / dist : Vector2.Zero;
