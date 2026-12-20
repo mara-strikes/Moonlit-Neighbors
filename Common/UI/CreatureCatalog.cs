@@ -32,10 +32,15 @@ namespace MoonlitNeighbors.Common.UI
 		public CreatureCategory Category;
 		public EnemyTraits PreviewTraits;
 		public int PreviewAiStyle;
+		public int PreviewRuntimeType;
+		// Terraria gives variants like Green Slime a negative netID,
+		// but AiPolicy resolves their shared, positive npc.type.
+		public bool IsPolicyAlias => Type < 0 && PreviewRuntimeType > 0;
+		public int PolicyType => IsPolicyAlias ? PreviewRuntimeType : Type;
 		public Intelligence PreviewNativeTier;
 
 		// This describes the default NPC type, not a live instance.
-		public EffectivePolicy ResolvePreview() => AiPolicy.Resolve(Type,
+		public EffectivePolicy ResolvePreview() => AiPolicy.Resolve(PolicyType,
 			PreviewAiStyle, PreviewTraits, PreviewNativeTier, false,
 			HostileSetting.Inherit);
 	}
@@ -138,6 +143,7 @@ namespace MoonlitNeighbors.Common.UI
 					Category = category,
 					PreviewTraits = traits,
 					PreviewAiStyle = probe.aiStyle,
+					PreviewRuntimeType = probe.type,
 					PreviewNativeTier = Behaviour.NativeTierFor(probe, traits)
 				};
 				int entryIndex = list.Count;
@@ -240,21 +246,22 @@ namespace MoonlitNeighbors.Common.UI
 
 		public static bool HasExplicitRule(int type, CreatureCategory category)
 		{
+			bool hasEntry = TypeIndex.TryGetValue(type, out int index);
+			int policyType = hasEntry ? entries[index].PolicyType : type;
 			if ((category & CreatureCategory.Town) != 0)
 			{
-				FriendlyPolicy.EffectiveTownFor(type, out PolicyLayer layer, out _);
+				FriendlyPolicy.EffectiveTownFor(policyType, out PolicyLayer layer, out _);
 				return layer != PolicyLayer.None;
 			}
 			if ((category & CreatureCategory.Critter) != 0)
 			{
-				FriendlyPolicy.EffectiveCritterFor(type, out PolicyLayer layer, out _);
+				FriendlyPolicy.EffectiveCritterFor(policyType, out PolicyLayer layer, out _);
 				return layer != PolicyLayer.None;
 			}
-			AiGroup? group = TypeIndex.TryGetValue(type, out int index)
-				? AiPolicy.GroupFor(entries[index].PreviewTraits) : null;
-			return HostileRuleSet(AiPolicy.Server, type, group) ||
-				HostileRuleSet(AiPolicy.World, type, group) ||
-				HostileRuleSet(AiPolicy.Session, type, group);
+			AiGroup? group = hasEntry ? AiPolicy.GroupFor(entries[index].PreviewTraits) : null;
+			return HostileRuleSet(AiPolicy.Server, policyType, group) ||
+				HostileRuleSet(AiPolicy.World, policyType, group) ||
+				HostileRuleSet(AiPolicy.Session, policyType, group);
 		}
 
 		private static bool HostileRuleSet(PolicyLayerRules rules, int type, AiGroup? group) =>

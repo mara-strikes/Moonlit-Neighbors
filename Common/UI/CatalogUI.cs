@@ -361,9 +361,9 @@ namespace MoonlitNeighbors.Common.UI
 			});
 			copyButton = MakeButton(144f, "Copy", (evt, el) =>
 			{
-				if (!hasSelection)
+				if (!TrySelectedEntry(out CatalogEntry entry))
 					return;
-				CatalogClipboard.CopyFrom(selectedType, CategoryOf(selectedType));
+				CatalogClipboard.CopyFrom(entry.PolicyType, entry.Category);
 				ClearPendingPaste();
 				SetStatus("Copied this creature's behaviour settings.");
 			});
@@ -485,9 +485,9 @@ namespace MoonlitNeighbors.Common.UI
 		private string EffectiveSummary(CatalogEntry e)
 		{
 			if ((e.Category & CreatureCategory.Town) != 0)
-				return "Town: " + FriendlyPolicy.EffectiveTownFor(e.Type);
+				return "Town: " + FriendlyPolicy.EffectiveTownFor(e.PolicyType);
 			if ((e.Category & CreatureCategory.Critter) != 0)
-				return "Critter: " + FriendlyPolicy.EffectiveCritterFor(e.Type);
+				return "Critter: " + FriendlyPolicy.EffectiveCritterFor(e.PolicyType);
 			return e.Category == CreatureCategory.Hostile
 				? EffectiveHostile(e.ResolvePreview()) : "No AI controls";
 		}
@@ -511,17 +511,6 @@ namespace MoonlitNeighbors.Common.UI
 				return false;
 			entry = CreatureCatalog.EntryAt(selectedEntryIndex);
 			return entry.Type == selectedType;
-		}
-
-		private CreatureCategory CategoryOf(int type)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry e = CreatureCatalog.EntryAt(i);
-				if (e.Type == type)
-					return e.Category;
-			}
-			return CreatureCategory.None;
 		}
 
 		public void SelectType(int type)
@@ -585,7 +574,7 @@ namespace MoonlitNeighbors.Common.UI
 				return;
 			}
 			AiRuleKind kind = RuleKind(e.Category);
-			int explicitSetting = AiMutation.CurrentSetting(e.Type, kind, scope);
+			int explicitSetting = AiMutation.CurrentSetting(e.PolicyType, kind, scope);
 			if (editRevision != AiPolicy.Revision)
 			{
 				editRevision = -1;
@@ -598,13 +587,13 @@ namespace MoonlitNeighbors.Common.UI
 				policyText = "No AI controls";
 			else if (kind == AiRuleKind.Town)
 			{
-				TownSetting setting = FriendlyPolicy.EffectiveTownFor(e.Type,
+				TownSetting setting = FriendlyPolicy.EffectiveTownFor(e.PolicyType,
 					out PolicyLayer layer, out PolicySourceKind sourceKind);
 				policyText = setting + "   Source: " + PolicySource(layer, sourceKind);
 			}
 			else if (kind == AiRuleKind.Critter)
 			{
-				CritterSetting setting = FriendlyPolicy.EffectiveCritterFor(e.Type,
+				CritterSetting setting = FriendlyPolicy.EffectiveCritterFor(e.PolicyType,
 					out PolicyLayer layer, out PolicySourceKind sourceKind);
 				policyText = setting + "   Source: " + PolicySource(layer, sourceKind);
 			}
@@ -622,7 +611,8 @@ namespace MoonlitNeighbors.Common.UI
 				? "  ->  " + CatalogClipboard.SettingName(kind, pendingSetting) : "";
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\n" + scope + " type rule: " + explicitLabel + pending +
+				"\n" + scope + (e.IsPolicyAlias ? " shared base type rule: " : " type rule: ") +
+				explicitLabel + pending +
 				"\nType preview: " + policyText + pendingPreview +
 				(restriction == null ? "" : "\n" + restriction));
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
@@ -631,6 +621,12 @@ namespace MoonlitNeighbors.Common.UI
 
 		private string ControlRestriction(CatalogEntry entry)
 		{
+			if (entry.IsPolicyAlias)
+			{
+				string baseName = NameOf(entry.PolicyType);
+				return "Protected: shared AI rule. Edit " +
+					(baseName.Length > 0 ? baseName : "NPC " + entry.PolicyType) + " instead.";
+			}
 			EnemyTraits traits = entry.PreviewTraits;
 			if (traits.IsBoss)
 				return "Protected: boss AI and stats are not controlled.";
@@ -718,7 +714,20 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void PasteToSelection()
 		{
-			// Second press applies the previewed batch (#103).
+			if (!TrySelectedEntry(out CatalogEntry entry) || !CatalogClipboard.Copied.Has)
+			{
+				ClearPendingPaste();
+				SetStatus("Nothing copied yet.");
+				return;
+			}
+			string restriction = ControlRestriction(entry);
+			if (!HasEditableSettings(entry.Category, restriction))
+			{
+				ClearPendingPaste();
+				SetStatus(restriction ?? "No AI controls for this creature.");
+				return;
+			}
+			// Check the selected row's controls even on confirmation.
 			if (pendingPaste != null)
 			{
 				AiChangeRequest[] batch = pendingPaste;
@@ -727,38 +736,10 @@ namespace MoonlitNeighbors.Common.UI
 				RefreshDetail();
 				return;
 			}
-			if (!hasSelection || !CatalogClipboard.Copied.Has)
-			{
-				SetStatus("Nothing copied yet.");
-				return;
-			}
-			CatalogEntry entry = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
-				if (candidate.Type == selectedType)
-				{
-					entry = candidate;
-					found = true;
-					break;
-				}
-			}
-			if (found)
-			{
-				string restriction = ControlRestriction(entry);
-				if (restriction != null &&
-					(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
-					 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
-				{
-					SetStatus(restriction);
-					return;
-				}
-			}
 			var skipped = new List<int>();
 			AiChangeRequest[] pasteBatch = CatalogClipboard.BuildPaste(
-				new[] { selectedType },
-				new[] { CategoryOf(selectedType) },
+				new[] { entry.Type },
+				new[] { entry.Category },
 				scope, AiPolicy.Revision, skipped);
 			if (pasteBatch == null)
 			{
