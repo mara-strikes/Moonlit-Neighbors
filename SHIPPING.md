@@ -10,6 +10,33 @@ on the release candidate.
 Rule agreed up front: no Workshop publish until a human has playtested.
 Everything below respects that order.
 
+## 0.1.0 stabilization order (2026-12-20)
+
+Freeze optional feature expansion until RC2 is validated. Open issue count
+is not a release gate; use the following dependency order.
+
+1. Native build from a clean checkout; use an existing compatible host
+   and keep the checkout outside synchronized folders where possible.
+2. Validate catalog correctness (#100 / PR #256) and multiplayer rule
+   synchronization (#97, #98 / PR #257). Coordinate existing claims.
+3. Measure vanilla versus modded early-game encounters (#262), including
+   zombies, Demon Eyes, Eaters of Souls and summon-assisted stealth.
+   Record detection distance, pursuit, disengagement and damage under
+   comparable conditions. Fix reproduced defects, not hypothetical ones.
+4. Package RC2 with exact source SHA, tModLoader version and artifact
+   hash. Repeat relevant regression and compatibility checks.
+5. Complete human readability and feel gates (#246, #258–260), then
+   Workshop presentation. No public release before the human gate.
+
+The merged rig activation and protocol fixes (#265–267) and hidden
+summon-owner fix (#268) are source progress, not proof of gameplay
+effectiveness. Static CI is not native compilation. Historical rig
+results are not evidence for a newer SHA.
+
+Defer new ecology, persistent off-screen creatures, NPC personality and
+additional learning systems until the existing behaviors are perceptible,
+fair and counterable. Reuse existing issues and execution infrastructure.
+
 ## Done, with evidence
 
 - [x] Full planned scope built. ~21,700 lines: director, probes, raids,
