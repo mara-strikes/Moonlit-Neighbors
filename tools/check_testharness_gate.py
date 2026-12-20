@@ -45,8 +45,13 @@ else:
         mode_props["HYSTEST_SOAK"] = "SoakStage"
     for v in vars_used:
         if v == "HYSTEST_LAYOUT":
-            if '"HYSTEST_LAYOUT"' not in body:
-                fail("Enabled does not cover HYSTEST_LAYOUT directly")
+            layout = re.match(
+                r'\(Environment\.GetEnvironmentVariable\("HYSTEST_LAYOUT"\)\s+is\s+'
+                r'("shoebox"\s+or\s+"sky"\s+or\s+"underground"\s+or\s+"platform")\)\s*\|\|',
+                body,
+            )
+            if not layout or body.count('"HYSTEST_LAYOUT"') != 1:
+                fail("Enabled must opt in only to the four named HYSTEST_LAYOUT values")
         elif v in mode_props:
             if mode_props[v] not in body:
                 fail(f"Enabled does not cover {v} via {mode_props[v]}")
