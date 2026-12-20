@@ -145,8 +145,15 @@ namespace MoonlitNeighbors.Common.Ledger
 		public bool IsIdleFarming => IdleTicks > 60 * 20; // 20 seconds still
 
 		// How much this player's loud actions feed shared Attention.
+		// The floor is zero, not a minimum contribution: Personal
+		// pressure 0 (the client slider's bottom) means this
+		// player's weighted actions add no Attention at all.
+		// Default 100 keeps the historical weight of 1.
+		public static float AttentionWeightFor(int personalPressure) =>
+			MathHelper.Clamp(personalPressure / 100f, 0f, 2f);
+
 		public float AttentionWeight =>
-			MathHelper.Clamp(PersonalPressure / 100f, 0.2f, 2f);
+			AttentionWeightFor(PersonalPressure);
 
 		public override void OnEnterWorld()
 		{
