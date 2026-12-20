@@ -286,8 +286,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			// liquid glow. The fallback never overrides a strong
 			// engine reading, it only rescues a dead one.
 			float engine = 0f;
-			try { engine = Lighting.Brightness(tx, ty); }
-			catch { engine = 0f; }
+			if (!Main.dedServ)
+			{
+				try { engine = Lighting.Brightness(tx, ty); }
+				catch { engine = 0f; }
+			}
 			engine = MathHelper.Clamp(engine, 0f, 1.2f);
 
 			float fallback;
