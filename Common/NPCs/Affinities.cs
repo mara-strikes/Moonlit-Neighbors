@@ -578,7 +578,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			// configured window only refreshes on sight or the hit itself.
 			bool seen = dist <= range && Collision.CanHitLine(
 				npc.position, npc.width, npc.height, player.position, player.width, player.height);
-			if (seen || (inherited && aff.HasFreshContact(player.whoAmI, now) && aff.SamePlayer(player)))
+			if (seen)
 			{
 				aff.NoteSeen(player, now);
 				return aff.StoreVerdict(PerceptionState.Perceived,
