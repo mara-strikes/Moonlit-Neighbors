@@ -29,6 +29,14 @@ namespace MoonlitNeighbors.Common.UI
 		public string ModName; // "" for vanilla
 		public string SearchText; // normalized display + internal + mod
 		public CreatureCategory Category;
+		public EnemyTraits PreviewTraits;
+		public int PreviewAiStyle;
+		public Intelligence PreviewNativeTier;
+
+		// This describes the default NPC type, not a live instance.
+		public EffectivePolicy ResolvePreview() => AiPolicy.Resolve(Type,
+			PreviewAiStyle, PreviewTraits, PreviewNativeTier, false,
+			HostileSetting.Inherit);
 	}
 
 	// Lazy creature index for the browser (#78). Nothing here
@@ -118,6 +126,7 @@ namespace MoonlitNeighbors.Common.UI
 				string display = Lang.GetNPCNameValue(type);
 				if (string.IsNullOrEmpty(display))
 					display = name;
+				EnemyTraits traits = TraitClassifier.Classify(probe);
 				CatalogEntry entry = new CatalogEntry
 				{
 					Type = type,
@@ -125,7 +134,10 @@ namespace MoonlitNeighbors.Common.UI
 					InternalName = name,
 					ModName = mod,
 					SearchText = Normalize(display + " " + name + " " + mod),
-					Category = category
+					Category = category,
+					PreviewTraits = traits,
+					PreviewAiStyle = probe.aiStyle,
+					PreviewNativeTier = Behaviour.NativeTierFor(probe, traits)
 				};
 				int entryIndex = list.Count;
 				list.Add(entry);

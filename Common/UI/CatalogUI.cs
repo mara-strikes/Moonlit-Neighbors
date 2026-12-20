@@ -51,6 +51,7 @@ namespace MoonlitNeighbors.Common.UI
 				userInterface.SetState(null);
 				open = false;
 			}
+			// World-exit reset: catalog state is intentionally cleared on world unload
 			state?.ResetWorldBoundary();
 			CatalogClipboard.Clear();
 			CreatureCatalog.Invalidate();
@@ -202,6 +203,7 @@ namespace MoonlitNeighbors.Common.UI
 		private bool hasSelection;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
+		private int editRevision = -1;
 		// Built paste awaiting confirm (#103): the first Paste
 		// press only previews it, the second press applies it.
 		// Any selection, scope or copy change drops it.
@@ -226,9 +228,9 @@ namespace MoonlitNeighbors.Common.UI
 		private static readonly string[] FilterNames =
 			{ "All", "Recent", "Changed", "Hostile", "Town", "Critter" };
 		private static readonly string[] TownSettingLabels =
-			{ "Inherit", "Vanilla", "Shelter", "Full", "" };
+			{ "Inherit", "Vanilla", "Shelter", "Full" };
 		private static readonly string[] CritterSettingLabels =
-			{ "Inherit", "Vanilla", "Warn", "Full", "" };
+			{ "Inherit", "Vanilla", "Warn", "Full" };
 		private static readonly string[] HostileSettingLabels =
 			{ "Inherit", "Vanilla", "Instinct", "Cunning", "Tact." };
 
@@ -245,6 +247,7 @@ namespace MoonlitNeighbors.Common.UI
 			hasSelection = false;
 			scope = AiScope.Session;
 			pendingSetting = 0;
+			editRevision = -1;
 			ClearPendingPaste();
 			lastRevision = -1;
 			lastQuery = null;
@@ -270,7 +273,7 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			panel = new UIPanel();
 			panel.Width.Set(560f, 0f);
-			panel.Height.Set(500f, 0f);
+			panel.Height.Set(534f, 0f);
 			panel.HAlign = 0.5f;
 			panel.VAlign = 0.5f;
 			Append(panel);
@@ -321,7 +324,7 @@ namespace MoonlitNeighbors.Common.UI
 			detail.Left.Set(12f, 0f);
 			detail.Top.Set(374f, 0f);
 			detail.Width.Set(530f, 0f);
-			detail.Height.Set(44f, 0f);
+			detail.Height.Set(78f, 0f);
 			panel.Append(detail);
 
 			for (int i = 0; i < settingButtons.Length; i++)
@@ -329,10 +332,10 @@ namespace MoonlitNeighbors.Common.UI
 				int captured = i;
 				var button = new UITextPanel<string>("", 0.8f);
 				button.Left.Set(12f + i * 66f, 0f);
-				button.Top.Set(420f, 0f);
+				button.Top.Set(454f, 0f);
 				button.Width.Set(62f, 0f);
 				button.Height.Set(26f, 0f);
-				button.OnLeftClick += (evt, el) => pendingSetting = captured;
+				button.OnLeftClick += (evt, el) => EditSetting(captured);
 				panel.Append(button);
 				settingButtons[i] = button;
 			}
@@ -340,10 +343,12 @@ namespace MoonlitNeighbors.Common.UI
 			scopeButton = MakeButton(346f, "Scope: Session", (evt, el) =>
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
+				editRevision = -1;
 				ClearPendingPaste();
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
+			SetSettingButtons(CreatureCategory.None, null);
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
 				AiMutationSystem.SendUndo();
@@ -352,7 +357,7 @@ namespace MoonlitNeighbors.Common.UI
 			});
 			resetButton = MakeButton(78f, "Reset", (evt, el) =>
 			{
-				pendingSetting = 0;
+				EditSetting(0);
 				ApplyPending();
 			});
 			copyButton = MakeButton(144f, "Copy", (evt, el) =>
@@ -366,13 +371,13 @@ namespace MoonlitNeighbors.Common.UI
 			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
 			// Action row sits under the setting row.
 			foreach (var b in new[] { undoButton, resetButton, copyButton, pasteButton })
-				b.Top.Set(452f, 0f);
-			scopeButton.Top.Set(452f, 0f);
-			applyButton.Top.Set(452f, 0f);
+				b.Top.Set(486f, 0f);
+			scopeButton.Top.Set(486f, 0f);
+			applyButton.Top.Set(486f, 0f);
 
 			status = new UIText("", 0.8f);
 			status.Left.Set(12f, 0f);
-			status.Top.Set(478f, 0f);
+			status.Top.Set(512f, 0f);
 			panel.Append(status);
 		}
 
@@ -381,7 +386,7 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			var button = new UITextPanel<string>(text, 0.8f);
 			button.Left.Set(left, 0f);
-			button.Top.Set(420f, 0f);
+			button.Top.Set(454f, 0f);
 			button.Width.Set(62f, 0f);
 			button.Height.Set(26f, 0f);
 			button.OnLeftClick += handler;
@@ -484,29 +489,29 @@ namespace MoonlitNeighbors.Common.UI
 				return "Town: " + FriendlyPolicy.EffectiveTownFor(e.Type);
 			if ((e.Category & CreatureCategory.Critter) != 0)
 				return "Critter: " + FriendlyPolicy.EffectiveCritterFor(e.Type);
-			HostileSetting s = WinningHostile(e.Type);
-			return s == HostileSetting.Inherit ? "As designed" : s.ToString();
+			return e.Category == CreatureCategory.Hostile
+				? EffectiveHostile(e.ResolvePreview()) : "No AI controls";
 		}
 
-		private static HostileSetting WinningHostile(int type)
+		private static string EffectiveHostile(EffectivePolicy policy) =>
+			policy.Released ? "Vanilla" : policy.Tier.ToString();
+
+		private static string PolicySource(PolicyLayer layer, PolicySourceKind kind) =>
+			layer == PolicyLayer.None ? "designed default" : layer + " " + kind;
+
+		private static AiRuleKind RuleKind(CreatureCategory category) =>
+			(category & CreatureCategory.Town) != 0 ? AiRuleKind.Town :
+			(category & CreatureCategory.Critter) != 0 ? AiRuleKind.Critter :
+			AiRuleKind.Hostile;
+
+		private bool TrySelectedEntry(out CatalogEntry entry)
 		{
-			// Check all type rules first, before global rules.
-			// Order: Session type > World type > Server type > Session.All > World.All > Server.All
-			HostileSetting s = AiPolicy.Session.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.World.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.Server.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			// Then global/all rules
-			if (AiPolicy.Session.All != HostileSetting.Inherit)
-				return AiPolicy.Session.All;
-			if (AiPolicy.World.All != HostileSetting.Inherit)
-				return AiPolicy.World.All;
-			return AiPolicy.Server.All;
+			entry = default;
+			if (!hasSelection || selectedEntryIndex < 0 ||
+				selectedEntryIndex >= CreatureCatalog.Count)
+				return false;
+			entry = CreatureCatalog.EntryAt(selectedEntryIndex);
+			return entry.Type == selectedType;
 		}
 
 		private CreatureCategory CategoryOf(int type)
@@ -550,17 +555,19 @@ namespace MoonlitNeighbors.Common.UI
 			selectedType = e.Type;
 			selectedEntryIndex = entryIndex;
 			hasSelection = true;
-			pendingSetting = (int)WinningForCategory(e);
+			editRevision = -1;
 			RefreshDetail();
 		}
 
-		private int WinningForCategory(CatalogEntry e)
+		private void EditSetting(int setting)
 		{
-			if ((e.Category & CreatureCategory.Town) != 0)
-				return (int)FriendlyPolicy.EffectiveTownFor(e.Type);
-			if ((e.Category & CreatureCategory.Critter) != 0)
-				return (int)FriendlyPolicy.EffectiveCritterFor(e.Type);
-			return (int)WinningHostile(e.Type);
+			if (!TrySelectedEntry(out CatalogEntry entry) ||
+				!HasEditableSettings(entry.Category, ControlRestriction(entry)) ||
+				setting >= SettingLabels(entry.Category).Length)
+				return;
+			pendingSetting = setting;
+			editRevision = AiPolicy.Revision;
+			RefreshDetail();
 		}
 
 		private void RefreshDetail()
@@ -573,34 +580,64 @@ namespace MoonlitNeighbors.Common.UI
 				SetSettingButtons(CreatureCategory.None, null);
 				return;
 			}
-			if (selectedEntryIndex < 0 ||
-				selectedEntryIndex >= CreatureCatalog.Count ||
-				CreatureCatalog.EntryAt(selectedEntryIndex).Type != selectedType)
+			if (!TrySelectedEntry(out CatalogEntry e))
+			{
+				SetSettingButtons(CreatureCategory.None, null);
 				return;
-			CatalogEntry e = CreatureCatalog.EntryAt(selectedEntryIndex);
-			string source = AiPolicy.TypeSetToVanilla(e.Type)
-				? " Set to Vanilla: it will not be recruited for raids or probes."
-				: "";
+			}
+			AiRuleKind kind = RuleKind(e.Category);
+			int explicitSetting = AiMutation.CurrentSetting(e.Type, kind, scope);
+			if (editRevision != AiPolicy.Revision)
+			{
+				editRevision = -1;
+				pendingSetting = explicitSetting;
+			}
+
 			string restriction = ControlRestriction(e);
+			string policyText;
+			if (e.Category == CreatureCategory.None)
+				policyText = "No AI controls";
+			else if (kind == AiRuleKind.Town)
+			{
+				TownSetting setting = FriendlyPolicy.EffectiveTownFor(e.Type,
+					out PolicyLayer layer, out PolicySourceKind sourceKind);
+				policyText = setting + "   Source: " + PolicySource(layer, sourceKind);
+			}
+			else if (kind == AiRuleKind.Critter)
+			{
+				CritterSetting setting = FriendlyPolicy.EffectiveCritterFor(e.Type,
+					out PolicyLayer layer, out PolicySourceKind sourceKind);
+				policyText = setting + "   Source: " + PolicySource(layer, sourceKind);
+			}
+			else
+			{
+				EffectivePolicy policy = e.ResolvePreview();
+				policyText = EffectiveHostile(policy) + "   Source: " +
+					(policy.Released && policy.Clamp != PolicyClamp.None
+						? "safety exclusion" : PolicySource(policy.Layer, policy.SourceKind)) +
+					"   Safety: " + policy.Clamp;
+			}
+
+			string explicitLabel = CatalogClipboard.SettingName(kind, explicitSetting);
+			string pending = pendingSetting != explicitSetting
+				? "  ->  " + CatalogClipboard.SettingName(kind, pendingSetting) : "";
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope + source +
-				pendingPreview +
+				"\n" + scope + " type rule: " + explicitLabel + pending +
+				"\nType preview: " + policyText + pendingPreview +
 				(restriction == null ? "" : "\n" + restriction));
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
-			SetSettingButtons(e.Category, restriction);
+			SetSettingButtons(e.Category, restriction, explicitSetting);
 		}
 
 		private string ControlRestriction(CatalogEntry entry)
 		{
-			var probe = new NPC();
-			probe.SetDefaults(entry.Type);
-			EnemyTraits traits = TraitClassifier.Classify(probe);
+			EnemyTraits traits = entry.PreviewTraits;
 			if (traits.IsBoss)
 				return "Protected: boss AI and stats are not controlled.";
-			if (traits.IsTown)
+			if ((entry.Category & CreatureCategory.Town) != 0)
 				return "Supported: town shelter reactions only.";
-			if (traits.IsCritter)
+			if ((entry.Category & CreatureCategory.Critter) != 0)
 				return "Supported: critter warning reactions only.";
 			if (traits.Handling == Handling.Exempt)
 				return "Protected: exempt enemy; no steering or recruitment controls apply.";
@@ -611,68 +648,61 @@ namespace MoonlitNeighbors.Common.UI
 			return "Supported: faction AI controls may apply.";
 		}
 
-		private void SetSettingButtons(CreatureCategory category, string restriction)
-		{
-			if (restriction != null &&
+		private static string[] SettingLabels(CreatureCategory category) =>
+			(category & CreatureCategory.Town) != 0 ? TownSettingLabels :
+			(category & CreatureCategory.Critter) != 0 ? CritterSettingLabels :
+			HostileSettingLabels;
+
+		private static bool HasEditableSettings(CreatureCategory category, string restriction) =>
+			category != CreatureCategory.None && !(restriction != null &&
 				(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
-				 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
-			{
-				for (int i = 0; i < settingButtons.Length; i++)
-					settingButtons[i].SetText("");
-				return;
-			}
-			string[] labels;
-			if ((category & CreatureCategory.Town) != 0)
-				labels = TownSettingLabels;
-			else if ((category & CreatureCategory.Critter) != 0)
-				labels = CritterSettingLabels;
-			else
-				labels = HostileSettingLabels;
+				 restriction.StartsWith("Limited:", StringComparison.Ordinal)));
+
+		private void SetSettingButtons(CreatureCategory category, string restriction,
+			int explicitSetting = 0)
+		{
+			bool editable = HasEditableSettings(category, restriction);
+			string[] labels = SettingLabels(category);
 			for (int i = 0; i < settingButtons.Length; i++)
-				settingButtons[i].SetText(labels[i]);
+			{
+				var button = settingButtons[i];
+				if (!editable || i >= labels.Length)
+				{
+					button.Remove();
+					continue;
+				}
+				if (button.Parent == null)
+					panel.Append(button);
+				button.SetText(labels[i]);
+				button.BackgroundColor = i == pendingSetting
+					? new Color(70, 90, 140, 220) : new Color(30, 34, 48, 180);
+			}
+			bool canApply = editable && editRevision == AiPolicy.Revision &&
+				pendingSetting != explicitSetting;
+			applyButton.IgnoresMouseInteraction = !canApply;
+			applyButton.BackgroundColor = canApply
+				? new Color(70, 90, 140, 220) : new Color(30, 34, 48, 180);
 		}
 
 		private void ApplyPending()
 		{
-			if (!hasSelection)
+			if (!TrySelectedEntry(out CatalogEntry entry) ||
+				!HasEditableSettings(entry.Category, ControlRestriction(entry)) ||
+				editRevision != AiPolicy.Revision)
 				return;
-			CreatureCategory category = CategoryOf(selectedType);
-			CatalogEntry entry = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
-				if (candidate.Type == selectedType)
-				{
-					entry = candidate;
-					found = true;
-					break;
-				}
-			}
-			if (found)
-			{
-				string restriction = ControlRestriction(entry);
-				if (restriction != null &&
-					(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
-					 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
-				{
-					SetStatus(restriction);
-					return;
-				}
-			}
-			AiRuleKind kind = (category & CreatureCategory.Town) != 0
-				? AiRuleKind.Town
-				: (category & CreatureCategory.Critter) != 0
-					? AiRuleKind.Critter
-					: AiRuleKind.Hostile;
+			AiRuleKind kind = RuleKind(entry.Category);
+			if (pendingSetting == AiMutation.CurrentSetting(entry.Type, kind, scope))
+				return;
 			var request = new AiChangeRequest
 			{
 				Type = selectedType,
 				Kind = kind,
 				Scope = scope,
 				Setting = pendingSetting,
-				ExpectedRevision = AiPolicy.Revision
+				ExpectedRevision = editRevision
 			};
+			editRevision = -1;
+			ClearPendingPaste();
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
@@ -684,6 +714,7 @@ namespace MoonlitNeighbors.Common.UI
 				SetStatus("Apply sent to the host.");
 			}
 			lastRevision = -1;
+			RefreshDetail();
 		}
 
 		private void PasteToSelection()

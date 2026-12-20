@@ -400,7 +400,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			float detectionStrength)
 		{
 			float vis = MathHelper.Clamp(lightPlayer, 0f, 1f);
-			float range = MathHelper.Lerp(130f, 1500f, MathF.Sqrt(vis));
+			float range = MathHelper.Lerp(130f, 1500f, vis);
 			// Observer adaptation: dark-adapted eyes pick a lit
 			// target out further; glare-adapted eyes lose a dark
 			// one sooner. This is seeing, not taste, so the
@@ -576,9 +576,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			bool inherited = rule.Source == NumericAiSource.BuiltIn;
 			// Preserve vanilla Moonlit contact grace for inherited rules. A
 			// configured window only refreshes on sight or the hit itself.
-			bool seen = dist <= range && (inherited || Collision.CanHitLine(
-				npc.position, npc.width, npc.height, player.position, player.width, player.height));
-			if (seen || (inherited && aff.HasFreshContact(player.whoAmI, now) && aff.SamePlayer(player)))
+			bool seen = dist <= range && Collision.CanHitLine(
+				npc.position, npc.width, npc.height, player.position, player.width, player.height);
+			if (seen)
 			{
 				aff.NoteSeen(player, now);
 				return aff.StoreVerdict(PerceptionState.Perceived,
