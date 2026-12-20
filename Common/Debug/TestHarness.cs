@@ -39,7 +39,7 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") is "1" or
 				"modded:zombie" or "released:zombie" or
 				"modded:demon-eye" or "released:demon-eye" or
-				"modded:eater-of-souls" or "released:eater-of-souls";
+				"modded:eater-of-souls" or "released:eater-of-souls" or "summon-contact";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
 		private static bool FarMode =>
@@ -88,6 +88,9 @@ namespace MoonlitNeighbors.Common.Debug
 		private static volatile bool darkReady;
 		private static bool darkMovementOnly;
 		private static bool darkPolicyReleased;
+		private static bool summonContactMode;
+		private static PerceptionVerdict summonDirect;
+		private static int summonFailed;
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
 
 		private static void Log(string msg) =>
@@ -1343,7 +1346,9 @@ namespace MoonlitNeighbors.Common.Debug
 		private static void RunDarkSetup()
 		{
 			string mode = Environment.GetEnvironmentVariable("HYSTEST_DARK");
-			darkMovementOnly = mode != "1";
+			summonContactMode = mode == "summon-contact";
+			summonFailed = 0;
+			darkMovementOnly = mode != "1" && !summonContactMode;
 			darkPolicyReleased = mode.StartsWith("released:", StringComparison.Ordinal);
 			darkNpcType = mode switch
 			{
@@ -1422,6 +1427,7 @@ namespace MoonlitNeighbors.Common.Debug
 			player.immune = true;
 			player.immuneTime = 600;
 			player.statLife = player.statLifeMax;
+			if (summonContactMode) { RunSummonContact(player); return; }
 			int sx = Main.spawnTileX;
 			if (darkEnemy < 0)
 			{
@@ -1501,6 +1507,68 @@ namespace MoonlitNeighbors.Common.Debug
 				npc.active = false;
 				EndDarkPhase(true);
 			}
+		}
+
+		private static void RunSummonContact(Player player)
+		{
+			void Check(string name, bool ok)
+			{
+				if (!ok) summonFailed++;
+				Log($"SUMMONCONTACT {(ok ? "PASS" : "FAIL")} {name}");
+			}
+			int now = (int)Main.GameUpdateCount;
+			if (darkPhase == 0)
+			{
+				darkEnemy = NPC.NewNPC(new EntitySource_Misc("hystest-summon-contact"),
+					Main.spawnTileX * 16 + 700, darkCaveY * 16, NPCID.Zombie);
+				if (darkEnemy < 0 || darkEnemy >= Main.maxNPCs)
+				{
+					darkPhase = 3;
+					Log("HARNESS INVALID: summon-contact spawn failed");
+					return;
+				}
+				NPC fresh = Main.npc[darkEnemy];
+				fresh.immortal = true;
+				var aff = fresh.GetGlobalNPC<AffinitiesGlobalNPC>();
+				var hidden = Perception.Evaluate(fresh, player);
+				Check("hidden-fresh-control", hidden.State == PerceptionState.Unperceived && aff.LastSeenPlayerIndex == -1);
+				var minion = new Projectile { type = ProjectileID.WoodenArrowFriendly, owner = player.whoAmI, minion = true };
+				var sentry = new Projectile { type = ProjectileID.WoodenArrowFriendly, owner = player.whoAmI, sentry = true };
+				var direct = new Projectile { type = ProjectileID.WoodenArrowFriendly, owner = player.whoAmI };
+				Check("projectile-kind-controls", minion.IsMinionOrSentryRelated && sentry.IsMinionOrSentryRelated && !direct.IsMinionOrSentryRelated);
+				aff.OnHitByProjectile(fresh, minion, default, 1);
+				Check("fresh-minion-does-not-reveal-owner", aff.LastSeenPlayerIndex == -1 && !aff.HasFreshContact(player.whoAmI, now));
+				aff.OnHitByProjectile(fresh, sentry, default, 1);
+				Check("fresh-sentry-does-not-reveal-owner", aff.LastSeenPlayerIndex == -1 && !aff.HasFreshContact(player.whoAmI, now));
+				aff.OnHitByProjectile(fresh, direct, default, 1);
+				summonDirect = aff.StoreVerdict(PerceptionState.Disabled, player.whoAmI, 0f, 0f, 0f, 0f, false);
+				Check("direct-hit-seeds-contact", aff.LastSeenPlayerIndex == player.whoAmI && aff.HasFreshContact(player.whoAmI, now) && summonDirect.LastSeenTick == now && summonDirect.LastSeenCenter == player.Center);
+				darkPhase = 1;
+				return;
+			}
+			if (now <= summonDirect.LastSeenTick) return;
+			NPC npc = Main.npc[darkEnemy];
+			if (!npc.active || npc.type != NPCID.Zombie)
+			{
+				darkPhase = 3;
+				Log("HARNESS INVALID: summon-contact specimen gone");
+				return;
+			}
+			var target = npc.GetGlobalNPC<AffinitiesGlobalNPC>();
+			Vector2 original = player.Center;
+			try
+			{
+				player.Center = summonDirect.LastSeenCenter - new Vector2(96f, 0f);
+				var hidden = Perception.Evaluate(npc, player);
+				Check("moved-owner-still-hidden", (hidden.State == PerceptionState.LostTrack || hidden.State == PerceptionState.Unperceived) && hidden.LastSeenCenter == summonDirect.LastSeenCenter && hidden.LastSeenTick == summonDirect.LastSeenTick);
+				var minion = new Projectile { type = ProjectileID.WoodenArrowFriendly, owner = player.whoAmI, minion = true };
+				target.OnHitByProjectile(npc, minion, default, 1);
+				var after = target.StoreVerdict(PerceptionState.Disabled, player.whoAmI, 0f, 0f, 0f, 0f, false);
+				Check("later-minion-preserves-anchor-and-tick", after.LastSeenCenter == summonDirect.LastSeenCenter && after.LastSeenTick == summonDirect.LastSeenTick);
+			}
+			finally { player.Center = original; npc.active = false; }
+			darkPhase = 3;
+			Log(summonFailed == 0 ? "HARNESS DONE" : $"HARNESS INVALID: summon-contact failures={summonFailed}");
 		}
 
 		private static void EndDarkPhase(bool valid)
