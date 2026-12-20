@@ -51,7 +51,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_PRESSURE") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool Enabled =>
-			"shoebox" != Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ||
+			(Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") is
+				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || IdleLightMode || PressureMode ||
