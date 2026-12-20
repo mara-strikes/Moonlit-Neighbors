@@ -39,7 +39,7 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_DARK") is "1" or
 				"modded:zombie" or "released:zombie" or
 				"modded:demon-eye" or "released:demon-eye" or
-				"modded:eater-of-souls" or "released:eater-of-souls" or "summon-contact";
+				"modded:eater-of-souls" or "released:eater-of-souls" or "summon-contact" or "reacquire:zombie";
 		private static bool EarnedMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
 		private static bool FarMode =>
@@ -89,6 +89,9 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool darkMovementOnly;
 		private static bool darkPolicyReleased;
 		private static bool summonContactMode;
+		private static bool reacquireMode, reacquireLost;
+		private static int reacquirePlayer, reacquireLastVerdict, reacquirePreviousRemaining;
+		private static PerceptionVerdict reacquireSeen;
 		private static PerceptionVerdict summonDirect;
 		private static int summonFailed;
 		private static readonly System.Collections.Generic.List<(int x,int y)> TdDoors = new();
@@ -1348,7 +1351,11 @@ namespace MoonlitNeighbors.Common.Debug
 			string mode = Environment.GetEnvironmentVariable("HYSTEST_DARK");
 			summonContactMode = mode == "summon-contact";
 			summonFailed = 0;
-			darkMovementOnly = mode != "1" && !summonContactMode;
+			reacquireMode = mode == "reacquire:zombie";
+			reacquireLost = false;
+			reacquireLastVerdict = -1;
+			reacquirePreviousRemaining = int.MaxValue;
+			darkMovementOnly = mode != "1" && !summonContactMode && !reacquireMode;
 			darkPolicyReleased = mode.StartsWith("released:", StringComparison.Ordinal);
 			darkNpcType = mode switch
 			{
@@ -1428,6 +1435,7 @@ namespace MoonlitNeighbors.Common.Debug
 			player.immuneTime = 600;
 			player.statLife = player.statLifeMax;
 			if (summonContactMode) { RunSummonContact(player); return; }
+			if (reacquireMode) { RunReacquire(player); return; }
 			int sx = Main.spawnTileX;
 			if (darkEnemy < 0)
 			{
@@ -1507,6 +1515,83 @@ namespace MoonlitNeighbors.Common.Debug
 				npc.active = false;
 				EndDarkPhase(true);
 			}
+		}
+
+		// Position-controlled live perception, not steering or damage proof.
+		private static void RunReacquire(Player player)
+		{
+			int sx = Main.spawnTileX, y = darkCaveY, wall = sx + 13;
+			void End(string failure)
+			{
+				if (darkEnemy >= 0 && darkEnemy < Main.maxNPCs) Main.npc[darkEnemy].active = false;
+				darkPhase = 3;
+				Log(failure == null ? "HARNESS DONE" : "HARNESS INVALID: reacquire " + failure);
+			}
+			if (++darkTick > 900) { End("timeout phase=" + darkPhase); return; }
+			if (darkEnemy < 0)
+			{
+				reacquirePlayer = player.whoAmI;
+				player.Center = new Vector2(sx * 16f, y * 16f);
+				player.velocity = Vector2.Zero;
+				Main.tile[sx - 3, y].ResetToType(TileID.Torches);
+				Affinities.ClearLightCache();
+				darkEnemy = NPC.NewNPC(new EntitySource_Misc("hystest-reacquire"), sx * 16 + 480, y * 16, NPCID.Zombie);
+				if (darkEnemy < 0 || darkEnemy >= Main.maxNPCs) { End("spawn failed"); return; }
+				Main.npc[darkEnemy].immortal = true;
+				return;
+			}
+			NPC npc = Main.npc[darkEnemy];
+			if (!npc.active || npc.type != NPCID.Zombie || player.whoAmI != reacquirePlayer)
+			{ End("subject changed"); return; }
+			var v = Perception.Cached(npc);
+			if (v.VerdictTick != 0 && v.VerdictTick != reacquireLastVerdict && v.Eligible && v.PlayerIndex == reacquirePlayer)
+			{
+				reacquireLastVerdict = v.VerdictTick;
+				var aff = npc.GetGlobalNPC<AffinitiesGlobalNPC>();
+				bool los = Collision.CanHitLine(npc.position, npc.width, npc.height, player.position, player.width, player.height);
+				if (v.Distance < 400f || aff.HasFreshContact(reacquirePlayer, v.VerdictTick)) { End("distance/contact control"); return; }
+				if (darkPhase == 0 && v.State == PerceptionState.Perceived && los && v.Distance <= v.Range)
+				{
+					reacquireSeen = v;
+					Log($"REACQUIRE PASS acquired d={v.Distance:F0} range={v.Range:F0} tick={v.LastSeenTick}");
+					for (int yy = y - 6; yy <= y + 1; yy++) Place(wall, yy, TileID.StoneSlab);
+					Clear(sx - 3, y);
+					Main.tile[sx - 17, y].ResetToType(TileID.Torches);
+					Affinities.ClearLightCache();
+					darkPhase = 1;
+				}
+				else if (darkPhase == 1 && v.VerdictTick > reacquireSeen.VerdictTick)
+				{
+					if (los || v.LastSeenTick != reacquireSeen.LastSeenTick || v.LastSeenCenter != reacquireSeen.LastSeenCenter)
+					{ End("blocked sight or anchor control"); return; }
+					if (v.State == PerceptionState.LostTrack && v.PursuitRemaining > 0 && v.PursuitRemaining <= v.PursuitDuration)
+					{
+						if (reacquirePreviousRemaining <= v.PursuitRemaining) { End("memory did not decrease"); return; }
+						reacquirePreviousRemaining = v.PursuitRemaining;
+						if (!reacquireLost) Log($"REACQUIRE PASS lost d={v.Distance:F0} left={v.PursuitRemaining}/{v.PursuitDuration}");
+						reacquireLost = true;
+					}
+					else if (v.State == PerceptionState.Unperceived && reacquireLost && v.VerdictTick - reacquireSeen.LastSeenTick >= Perception.LostTrackTicks)
+					{
+						Log($"REACQUIRE PASS expired elapsed={v.VerdictTick - reacquireSeen.LastSeenTick}");
+						for (int yy = y - 6; yy <= y + 1; yy++) Clear(wall, yy);
+						Affinities.ClearLightCache();
+						darkPhase = 2;
+					}
+					else { End("unexpected blocked state " + v.State); return; }
+				}
+				else if (darkPhase == 2 && v.State == PerceptionState.Perceived && los && v.Distance <= v.Range)
+				{
+					if (v.LastSeenTick <= reacquireSeen.LastSeenTick || Vector2.Distance(v.LastSeenCenter, reacquireSeen.LastSeenCenter) <= 200f)
+					{ End("stale reacquired anchor"); return; }
+					Log($"REACQUIRE PASS reacquired d={v.Distance:F0} range={v.Range:F0} tick={v.LastSeenTick}");
+					End(null); return;
+				}
+			}
+			player.Center = new Vector2((sx - (darkPhase == 0 ? 0 : 14)) * 16f, y * 16f);
+			player.velocity = Vector2.Zero;
+			npc.Center = new Vector2(sx * 16f + 480f, y * 16f);
+			npc.velocity = Vector2.Zero;
 		}
 
 		private static void RunSummonContact(Player player)
