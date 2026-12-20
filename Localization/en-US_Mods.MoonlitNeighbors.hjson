@@ -3,13 +3,13 @@ Mods: {
 		Messages: {
 			Join2: "{0} {1}"
 			ForecastScout: A scout was seen near town today, so keep an eye out tonight.
-			ForecastFullMoonBusy: The moon is full tonight and the town has drawn a lot of attention, so expect company.
+			ForecastFullMoonBusy: The moon is full tonight and the town has attracted interest, so expect company.
 			ForecastFullMoonQuiet: The moon is full tonight, but nothing unusual is expected.
 			ForecastRain: Rain is coming tonight, and enemies are harder to hear in the rain.
-			ForecastFirstNight: Night falls and the town settles in. Watch the treeline; not everything out there walks straight at you.
-			ForecastAttention: The Guide thinks the wilds are paying attention to this place, and he may be right.
+			ForecastFirstNight: Night falls and the town settles in. Watch the treeline; not everything approaches directly.
+			ForecastAttention: The wilds may be paying attention to this place.
 			RaidDawnRetreat: Dawn is coming, and the raid is pulling back.
-			RaidBreakingOff: The raid is breaking off, and the survivors will remember this.
+			RaidBreakingOff: The raid is breaking off.
 			RaidTownHeld: The town held, and the raiders left some coin behind.
 			LeaderBackRemembers: "{0} is back, and still remembers {1}."
 			LeaderBack: "{0} is back, and has not forgotten."
@@ -63,7 +63,7 @@ Mods: {
 			PresetCozyBuilder: Cozy builder
 			PresetVanilla: Vanilla
 			PresetHyperModded: Hyper-modded
-			PresetSpice: Spice my run
+			PresetSpice: Spice
 			PresetHardcore: Hardcore
 			PresetHoldTheTown: Hold the town
 			PresetCustom: Custom
@@ -76,9 +76,9 @@ Mods: {
 			DamageScopeWorldDenied: "{0}% (World, host disallows personal)"
 			DamageStatusNotice: "PvE damage: Outgoing {0}, Incoming {1}."
 			PresetVanillaDesc: The intended experience. Probes, raids, adaptation, rest nights.
-			PresetHyperModdedDesc: For stacks that made you OP by Tuesday. Bigger budgets, faster learning.
-			PresetSpiceDesc: Your playthrough got boring. This fixes that, a bit rudely.
-			PresetHardcoreDesc: Everything on, minimal mercy. You knew what you clicked.
+			PresetHyperModdedDesc: For stacks that made you overpowered. Bigger budgets, faster learning.
+			PresetSpiceDesc: Your playthrough feels stagnant. This adds variety, with some challenging twists.
+			PresetHardcoreDesc: All settings enabled, unforgiving challenges. You chose this path.
 			PresetHoldTheTownDesc: Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.
 			PresetCustomDesc: Your own mix.
 		}
@@ -290,7 +290,7 @@ Mods: {
 				}
 				Preset: {
 					Label: Preset
-					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom. Director, Town reactions and Fine tuning are the core game; Optional experimental can be switched off without losing the cues.
+					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a stagnant run, Hardcore for unforgiving challenges, Hold the town for active defence. Tweaking any setting makes it Custom. Director, Town reactions, Fine tuning are the core game. Optional experimental systems (affinities, scent, darkness, etc.) have individual kill switches — turn them all off and the core game stays intact.
 				}
 				HostileAll: {
 					Label: Enemy tactics (all)

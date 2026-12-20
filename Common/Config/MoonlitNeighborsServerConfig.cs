@@ -198,6 +198,17 @@ namespace MoonlitNeighbors.Common.Config
 		public bool FriendlyAIEnabled;
 
 		[Header("OptionalExperimental")]
+		// ============================================================
+		// OPTIONAL EXPERIMENTAL SYSTEMS — NOT CORE ENEMY AI
+		// ============================================================
+		// These systems (affinities, scent, mutual darkness, summon
+		// sense, hollow hours, tribute, tower defence, hearing, idle
+		// light seeking, ecology, presence watchers) are fully
+		// reversible. EVERY SYSTEM HERE HAS ITS OWN KILL SWITCH.
+		// Turning ALL of them off leaves the core game (director,
+		// probes, raids, adaptation, faction memory) completely
+		// intact. You lose nothing essential by disabling them.
+		// ============================================================
 		// Combat/world experiments, individually reversible.
 		// Kill switch for summon/minion sense (threat priority,
 		// intercept lean, guard return). Steer-only, no stats.
