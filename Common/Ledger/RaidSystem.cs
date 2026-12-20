@@ -379,7 +379,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			// per-faction cooldowns on an empty squad. Veto here so
 			// neither the telegraph nor the cooldown is consumed, and
 			// nightfall revalidation cancels the same way.
-			if (!PoolHasEligible(faction))
+			if (!PoolHasEligible(faction) || RaidBudget(config, ledger, faction) <= 0)
 				return false;
 			FactionMemory mem = ledger.Of(faction);
 			if (ledger.DayCount - mem.LastRaidDay < MinGap(config))
@@ -476,6 +476,9 @@ namespace MoonlitNeighbors.Common.Ledger
 		// per-player weights shift it inside the band; fear shrinks it.
 		private int RaidBudget(MoonlitNeighborsServerConfig config, ThreatLedger ledger, Faction faction)
 		{
+			// Zero explicitly disables new raids; positive budgets retain the minimum.
+			if (Features.Presets.Current.RaidBudgetMultiplier <= 0f)
+				return 0;
 			int eraBase = ThreatLedger.CurrentEra() switch {
 				Era.PreBoss => 8,
 				Era.Probing => 14,
