@@ -133,15 +133,17 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("dumb-ears-are-zero",
 					Hearing.TierEar(Intelligence.Dumb) == 0f &&
 					Hearing.TierEar(Intelligence.Cunning) > Hearing.TierEar(Intelligence.Instinct));
+				Vector2 noisePosition = new Vector2(5000f, 5000f);
+				Vector2 noiseCenter = Hearing.Coarsen(noisePosition);
+				Hearing.Raise(noisePosition, 1.15f, 0);
 				int now = (int)Main.GameUpdateCount;
-				Hearing.Raise(new Vector2(5000f, 5000f), 1.15f, 0);
 				Check("ring-has-event", Hearing.Count == 1);
-				// A zombie 300px from the coarse cell hears it; one at
+				// A zombie 240px from the coarse cell hears it; one at
 				// 4000px does not. Query is read-only for perception.
 				int idx = NPC.NewNPC(new EntitySource_Misc("hystest-hearing"),
-					(int)coarse.X + 300, (int)coarse.Y, NPCID.Zombie);
+					(int)noiseCenter.X + 240, (int)noiseCenter.Y, NPCID.Zombie);
 				int farIdx = NPC.NewNPC(new EntitySource_Misc("hystest-hearing"),
-					(int)coarse.X + 4000, (int)coarse.Y, NPCID.Zombie);
+					(int)noiseCenter.X + 4000, (int)noiseCenter.Y, NPCID.Zombie);
 				Check("spawned", idx >= 0 && idx < Main.maxNPCs && farIdx >= 0 && farIdx < Main.maxNPCs);
 				if (idx >= 0 && idx < Main.maxNPCs && farIdx >= 0 && farIdx < Main.maxNPCs)
 				{
@@ -160,7 +162,7 @@ namespace MoonlitNeighbors.Common.Debug
 					// Anchor handed to the steer is the coarse cell,
 					// within one cell of the true noise position.
 					bool coarseOnly = heardNear &&
-						Vector2.Distance(got.CoarsePos, new Vector2(5000f, 5000f)) <= 128f;
+						got.CoarsePos == noiseCenter && got.CoarsePos != noisePosition;
 					Check("near-hears-coarse-only", coarseOnly);
 					Check("far-does-not-hear", !heardFar);
 					// If the zombie is tier-gated dumb, ear is 0 and
@@ -374,6 +376,11 @@ namespace MoonlitNeighbors.Common.Debug
 					!AiSettingsSystem.TryIdentity(-2000, out _, out _) &&
 					AiSettingsSystem.TryIdentity(-1, out _, out _));
 
+				Check("identity-rejects-unsupported-and-unloaded",
+					!AiSettingsSystem.TryIdentity(-1024, out _, out _) &&
+					!AiSettingsSystem.TryIdentity(NPCID.NegativeIDCount, out _, out _) &&
+					!AiSettingsSystem.TryResolveType("", "id:-1024", out _) &&
+					!AiSettingsSystem.TryResolveType("", "id:" + NPCID.NegativeIDCount, out _));
 				Check("world-rule-set",
 					AiSettingsSystem.SetWorldTypeRule(slime, HostileSetting.Vanilla) &&
 					AiSettingsSystem.WorldTypeRule(slime) == HostileSetting.Vanilla);
@@ -553,6 +560,57 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 			try
 			{
+				CreatureCatalog.Invalidate();
+				CreatureCatalog.EnsureIndex();
+				int greenId = NPCID.GreenSlime, blueId = NPCID.BlueSlime;
+				CatalogEntry greenRow = default, blueRow = default;
+				for (int i = 0; i < CreatureCatalog.Count; i++)
+				{
+					CatalogEntry row = CreatureCatalog.EntryAt(i);
+					if (row.Type == greenId) greenRow = row;
+					if (row.Type == blueId) blueRow = row;
+				}
+				var greenNpc = new NPC();
+				greenNpc.SetDefaults(greenId);
+				Check("catalog-live-build-variant-key", CreatureCatalog.IsBuilt &&
+					greenRow.Type == greenId && blueRow.Type == blueId &&
+					greenNpc.type == blueId && greenNpc.netID == greenId &&
+					greenRow.IsPolicyAlias && greenRow.PolicyType == greenNpc.type &&
+					!blueRow.IsPolicyAlias && blueRow.PolicyType == blueId);
+				HostileSetting oldBlue = AiSettingsSystem.WorldTypeRule(blueId);
+				HostileSetting oldGreen = AiSettingsSystem.WorldTypeRule(greenId);
+				HostileSetting oldSession = AiPolicy.Session.ForType(blueId);
+				try
+				{
+					bool wrote = AiSettingsSystem.SetWorldTypeRule(greenId, HostileSetting.Cunning) &&
+						AiSettingsSystem.SetWorldTypeRule(blueId, HostileSetting.Vanilla);
+					AiSettingsSystem.SetSessionTypeRule(blueId, HostileSetting.Inherit);
+					EffectivePolicy live = AiPolicy.Resolve(greenNpc, TraitClassifier.Classify(greenNpc));
+					EffectivePolicy preview = greenRow.ResolvePreview();
+					Check("catalog-alias-agrees-with-runtime", wrote && preview.Requested == HostileSetting.Vanilla &&
+						preview.Layer == PolicyLayer.World && preview.SourceKind == PolicySourceKind.Type &&
+						preview.Requested == live.Requested && preview.Layer == live.Layer &&
+						preview.SourceKind == live.SourceKind && preview.Released && preview.Released == live.Released &&
+						preview.Tier == live.Tier && preview.Clamp == live.Clamp &&
+						AiSettingsSystem.WorldTypeRule(greenId) == HostileSetting.Cunning);
+					int before = AiPolicy.Revision;
+					int world = AiMutation.CurrentSetting(greenRow.PolicyType, AiRuleKind.Hostile, AiScope.World);
+					int session = AiMutation.CurrentSetting(greenRow.PolicyType, AiRuleKind.Hostile, AiScope.Session);
+					var changed = new System.Collections.Generic.List<int>();
+					CreatureCatalog.Filter("", CreatureCategory.Hostile, true, false, null, changed);
+					bool foundAlias = changed.Exists(i => CreatureCatalog.EntryAt(i).Type == greenId);
+					Check("catalog-alias-changed-and-scope-reads-do-not-write", foundAlias &&
+						world == (int)HostileSetting.Vanilla && session == (int)HostileSetting.Inherit &&
+						AiMutation.CurrentSetting(greenRow.PolicyType, AiRuleKind.Hostile, AiScope.World) == world &&
+						AiPolicy.Revision == before);
+				}
+				finally
+				{
+					AiSettingsSystem.SetWorldTypeRule(blueId, oldBlue);
+					AiSettingsSystem.SetWorldTypeRule(greenId, oldGreen);
+					AiSettingsSystem.SetSessionTypeRule(blueId, oldSession);
+					CreatureCatalog.Invalidate();
+				}
 				foreach (int size in new[] { 1000, 10000 })
 				{
 					var rows = new CatalogEntry[size];
