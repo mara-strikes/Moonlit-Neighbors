@@ -562,7 +562,7 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (!TrySelectedEntry(out CatalogEntry entry) ||
 				!HasEditableSettings(entry.Category, ControlRestriction(entry)) ||
-				setting >= SettingLabels(entry.Category).Length)
+				setting < 0 || setting >= SettingLabels(entry.Category).Length)
 				return;
 			pendingSetting = setting;
 			editRevision = AiPolicy.Revision;
