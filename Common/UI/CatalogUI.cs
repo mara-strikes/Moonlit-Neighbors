@@ -348,7 +348,6 @@ namespace MoonlitNeighbors.Common.UI
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
-			SetSettingButtons(CreatureCategory.None, null);
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
 				AiMutationSystem.SendUndo();
