@@ -153,6 +153,9 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool ProbesEnabled;
 
+		[DefaultValue(true)]
+		public bool RaidsEnabled;
+
 		[Header("PresetKnobs")]
 		[Range(0f, 2f)]
 		[Increment(0.05f)]

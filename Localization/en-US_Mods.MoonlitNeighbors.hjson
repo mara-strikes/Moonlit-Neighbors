@@ -100,6 +100,10 @@ Mods: {
 					Label: Pressure level
 					Tooltip: Calm is ambient life only, no probes or raids. Stirring is the intended game. Frenzy and Full Moon push harder and more often. This changes enemy behaviour, not their health or damage.
 				}
+				RaidsEnabled: {
+					Label: Raids
+					Tooltip: The raid system. Turn off to stop raids and rewards completely; does not affect probes or other systems. On by default.
+				}
 				ProbesEnabled: {
 					Label: Probes
 					Tooltip: A scout watches the town before a raid. Kill it and the raid comes in blind. Let it escape and the raid knows the way in. Off means raids arrive unannounced by scouts.
