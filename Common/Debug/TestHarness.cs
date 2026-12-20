@@ -47,12 +47,15 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_HEARING") == "1";
 		private static bool IdleLightMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_IDLE") == "1";
+		private static bool PressureMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_PRESSURE") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool Enabled =>
 			"shoebox" != Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || IdleLightMode || SoakStage.Length > 0;
+			HearingMode || IdleLightMode || PressureMode ||
+			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
 		// speed only). Progression flags are NOT set by the harness:
@@ -172,6 +175,40 @@ namespace MoonlitNeighbors.Common.Debug
 		private static void RunIdleLightFixtures()
 		{
 			Log("IDLELIGHTFIXTURE NOT YET IMPLEMENTED");
+			Log("HARNESS DONE");
+		}
+
+		// Personal-pressure attention fixtures (2532): pure weight
+		// math, no live player. Default pressure keeps the old
+		// contribution; the slider bottom contributes exactly
+		// nothing, so the weighted mining feed is absent, not
+		// merely quieter.
+		private static void RunPressureFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"PRESSUREFIXTURE PASS {name}"); }
+				else { fail++; Log($"PRESSUREFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				Check("zero-pressure-zero-weight",
+					MoonlitNeighborsPlayer.AttentionWeightFor(0) == 0f);
+				Check("zero-pressure-zero-feed",
+					0.1f * MoonlitNeighborsPlayer.AttentionWeightFor(0) == 0f);
+				Check("default-pressure-unchanged",
+					MoonlitNeighborsPlayer.AttentionWeightFor(100) == 1f);
+				Check("low-pressure-below-old-floor",
+					MoonlitNeighborsPlayer.AttentionWeightFor(10) == 0.1f);
+				Check("max-pressure-unchanged",
+					MoonlitNeighborsPlayer.AttentionWeightFor(200) == 2f);
+				Check("out-of-range-clamped",
+					MoonlitNeighborsPlayer.AttentionWeightFor(-50) == 0f
+					&& MoonlitNeighborsPlayer.AttentionWeightFor(300) == 2f);
+			}
+			catch (Exception e) { fail++; Log($"PRESSUREFIXTURE EXCEPTION {e}"); }
+			Log($"PRESSUREFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -2118,6 +2155,7 @@ private static void RunLastSeenFixtures()
 			if (!Enabled) return;
 			if (HearingMode) { RunHearingFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
+			if (PressureMode) { RunPressureFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

@@ -321,7 +321,7 @@ Mods: {
 				}
 				PersonalPressure: {
 					Label: Personal pressure
-					Tooltip: 100 is normal. Lower it toward 0 and raids mostly leave you alone. Raise it toward 200 and scouts and leaders focus on you, with better payout. Other players do not see this setting.
+					Tooltip: 100 is normal. Lower it toward 0 and raids mostly leave you alone; at 0 your loud actions add no attention at all. Raise it toward 200 and scouts and leaders focus on you, with better payout. Other players do not see this setting.
 				}
 				OverrideOutgoingPvEDamage: {
 					Label: Override outgoing PvE damage
