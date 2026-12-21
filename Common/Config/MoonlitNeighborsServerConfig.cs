@@ -120,8 +120,13 @@ namespace MoonlitNeighbors.Common.Config
 		[Range(0f, 3600f)]
 		[Increment(10f)]
 		[Slider]
-		[DefaultValue(240f)]
-		public float PursuitTicks = 240f;
+		// Must match the built-in default (Perception.LostTrackTicks,
+		// surfaced by NumericAiSettings.BuiltInDefault): with the
+		// override off, Affinities uses LostTrackTicks (360), so a
+		// 240 default here silently cut pursuit by a third the
+		// moment a player enabled the override.
+		[DefaultValue(360f)]
+		public float PursuitTicks = 360f;
 	}
 
 	// World rules. The host sets these; clients inherit them.
