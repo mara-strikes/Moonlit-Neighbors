@@ -11,6 +11,7 @@ using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
+using Terraria.ModLoader.IO;
 
 namespace MoonlitNeighbors.Common.Ledger
 {
@@ -135,14 +136,27 @@ namespace MoonlitNeighbors.Common.Ledger
 		{
 			ResetTransient();
 			lastRaidDay = -100;
-			LastRaidNight = 0;
+			ResetLastRaidRecord();
 		}
 
 		public override void OnWorldUnload()
 		{
 			ResetTransient();
 			lastRaidDay = -100;
+			ResetLastRaidRecord();
+		}
+
+		// The per-world "last raid" record restored by LoadWorldData.
+		// Cleared with the world so world A's record can never leak
+		// into world B (ClearWorld runs before LoadWorldData).
+		private static void ResetLastRaidRecord()
+		{
+			RaidId = 0;
 			LastRaidNight = 0;
+			LastSpawned = 0;
+			LastKilled = 0;
+			LastBoughtOff = false;
+			RaidChallengeMarked = false;
 		}
 
 		private void ResetTransient()
@@ -184,9 +198,44 @@ namespace MoonlitNeighbors.Common.Ledger
 				foreach (FactionMemory mem in ledger.Factions.Values)
 					lastRaidDay = Math.Max(lastRaidDay, mem.LastRaidDay);
 			}
-			LastRaidNight = lastRaidDay >= 0 ? lastRaidDay + 1 : 0;
+			// The saved record (LoadWorldData, which runs first) wins
+			// when it is newer; the ledger derivation above is the
+			// fallback for saves written before it existed.
+			LastRaidNight = Math.Max(LastRaidNight,
+				lastRaidDay >= 0 ? lastRaidDay + 1 : 0);
 			wasDayTime = Main.dayTime;
 			lastTime = Main.time;
+		}
+
+		// Per-world persistence of the last-raid record, following
+		// DirectorSystem's SaveWorldData/LoadWorldData pattern.
+		// IsRaidActive and ScheduledTonight are deliberately NOT
+		// saved: the squad and the dusk schedule do not survive a
+		// reload, so restoring either flag would resurrect a raid
+		// with no squad or a stale schedule for a night that has
+		// already passed. Both start false via ResetTransient.
+		// No NetSend/NetReceive either: every non-test reader of
+		// these statics (DefenceSystem, Fun, DirectorSystem, Sauce)
+		// returns early on MultiplayerClient, and no UI reads them,
+		// so there is no client-side consumer to sync to.
+		public override void SaveWorldData(TagCompound tag)
+		{
+			tag["raidId"] = RaidId;
+			tag["lastRaidNight"] = LastRaidNight;
+			tag["raidLastSpawned"] = LastSpawned;
+			tag["raidLastKilled"] = LastKilled;
+			tag["raidLastBoughtOff"] = LastBoughtOff;
+			tag["raidChallengeMarked"] = RaidChallengeMarked;
+		}
+
+		public override void LoadWorldData(TagCompound tag)
+		{
+			RaidId = Math.Max(0, tag.GetInt("raidId"));
+			LastRaidNight = Math.Max(0, tag.GetInt("lastRaidNight"));
+			LastSpawned = Math.Max(0, tag.GetInt("raidLastSpawned"));
+			LastKilled = Math.Max(0, tag.GetInt("raidLastKilled"));
+			LastBoughtOff = tag.GetBool("raidLastBoughtOff");
+			RaidChallengeMarked = tag.GetBool("raidChallengeMarked");
 		}
 
 		public override void PostUpdateWorld()
