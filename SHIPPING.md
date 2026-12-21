@@ -191,6 +191,14 @@ whether the player had seen the mod before.
   grudge/truce entries decay rather than migrate.
 - Tribute coin ownership relies on fresh-drop reservation semantics;
   failure mode is coins untouched, never grief. Not live-MP tested.
+- World preset bundles win over the global server config, by
+  design (#41): loading a world writes that world's saved bundle
+  into the live ModConfig, and ClearWorld writes Vanilla first.
+  Side effect to know: the global config keeps the last loaded
+  world's bundle after you leave it, until another world loads.
+  The config menu therefore shows the last world's truth, not a
+  hand-set global default. AI rule layers are separate and do
+  not mutate config: Session > World > Server > BuiltIn.
 - Seat gateway review is intermittent; audit lanes here carry it.
 - tModLoader tracks Terraria 1.4.4.9; vanilla ahead on 1.4.6.2,
   port will need a pass when tModLoader moves.

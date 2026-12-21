@@ -292,6 +292,16 @@ namespace MoonlitNeighbors.Common.Features
 	// Per-world preset persistence + join/transition sync. The
 	// FULL bundle (level, toggles, knobs) is saved and synced,
 	// not just the preset name (issue #41).
+	//
+	// Precedence, stated once: a world's saved bundle WINS over
+	// the global server config. ClearWorld writes Vanilla into
+	// the live global config and LoadWorldData overwrites it
+	// with the world's bundle, so the config menu always shows
+	// the loaded world's truth (#41 doctrine). Known side
+	// effect: the global config retains the last loaded world's
+	// bundle after unload, until another world loads. This is
+	// documented behaviour (SHIPPING.md known limits), not a
+	// per-player setting: nothing here is player-personal.
 	public class PresetSystem : ModSystem
 	{
 		public const byte SyncPacketId = 0xD3; // D0 player, D1 director, D2 hollow hours
