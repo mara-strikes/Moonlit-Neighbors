@@ -226,7 +226,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public static void ClearAllUndo() => UndoBySender.Clear();
 
-		private static bool SettingInRange(AiRuleKind kind, int setting) =>
+		internal static bool SettingInRange(AiRuleKind kind, int setting) =>
 			kind switch
 			{
 				AiRuleKind.Hostile =>
@@ -266,35 +266,36 @@ namespace MoonlitNeighbors.Common.Systems
 					if (scope == AiScope.World)
 						return AiSettingsSystem.SetWorldTypeRule(type,
 							(HostileSetting)setting);
-					AiSettingsSystem.SetSessionTypeRule(type,
+					return AiSettingsSystem.SetSessionTypeRule(type,
 						(HostileSetting)setting);
-					return true;
 				case AiRuleKind.Town:
 					if (scope == AiScope.World)
 						return AiSettingsSystem.SetWorldTownTypeRule(type,
 							(TownSetting)setting);
-					AiSettingsSystem.SetSessionTownTypeRule(type,
+					return AiSettingsSystem.SetSessionTownTypeRule(type,
 						(TownSetting)setting);
-					return true;
 				case AiRuleKind.Critter:
 					if (scope == AiScope.World)
 						return AiSettingsSystem.SetWorldCritterTypeRule(type,
 							(CritterSetting)setting);
-					AiSettingsSystem.SetSessionCritterTypeRule(type,
+					return AiSettingsSystem.SetSessionCritterTypeRule(type,
 						(CritterSetting)setting);
-					return true;
 				default:
 					return false;
 			}
 		}
 	}
 
-	// Packet surface for #77. One packet id (0xD4), sub-ops:
+	// Packet surface for #77/#98. One packet id (0xD4), sub-ops:
 	//   1 Apply, 2 Undo, 3 Reset (client -> server)
 	//   4 SnapshotRequest (client -> server, on world entry)
 	//  10 Ack (server -> editor): result + current revision
 	//  11 Delta (server -> all): one accepted change
-	//  12 Snapshot (server -> requester): all world+session rules
+	//  12 Snapshot (server -> requester): complete world+
+	//     session replacement: six global defaults, rule
+	//     count, (type,kind,scope,setting) quads, revision.
+	//     The reader validates the whole packet into temp
+	//     storage and swaps once, or applies nothing.
 	// Packets are sent only on an explicit Apply/Undo/Reset
 	// action or on join: never on hover, search, preview or tick.
 	public class AiMutationSystem : ModSystem
@@ -309,7 +310,20 @@ namespace MoonlitNeighbors.Common.Systems
 		private const byte OpDelta = 11;
 		private const byte OpSnapshot = 12;
 
-		private const int MaxSnapshotRules = AiSettingsSystem.MaxTypeRules * 3;
+		private const int MaxSnapshotRules = AiSettingsSystem.MaxSnapshotRules;
+
+		// Revision of the last snapshot applied locally (#98).
+		// The packet's revision is authoritative: a reader
+		// never moves local state to an older revision, and
+		// never bumps its own revision to a value it was not
+		// sent. Observed by the rig fixtures directly.
+		public static int SnapshotRevision { get; private set; }
+
+		public static bool TryApplySnapshotForTest(AiSnapshotData snapshot,
+			int revision)
+		{
+			return ApplySnapshot(snapshot, revision);
+		}
 
 		public override void OnWorldLoad()
 		{
@@ -317,8 +331,15 @@ namespace MoonlitNeighbors.Common.Systems
 				RequestSnapshot();
 		}
 
+		public override void ClearWorld() => SnapshotRevision = 0;
+
 		public override void OnWorldUnload()
 		{
+			// The authoritative revision belongs to one server's
+			// lifetime: the next world visit may legitimately start
+			// below it. Reset unconditionally (and in ClearWorld
+			// above) rather than trusting netMode at unload time.
+			SnapshotRevision = 0;
 			if (Main.netMode != NetmodeID.MultiplayerClient)
 				AiMutation.ClearAllUndo();
 		}
@@ -521,62 +542,82 @@ namespace MoonlitNeighbors.Common.Systems
 
 		private static void SendSnapshot(int toWho)
 		{
+			// Complete or nothing (#98): an over-cap stored
+			// state sends no packet at all rather than a
+			// silently truncated one. Zero rules is a valid
+			// complete snapshot (empty replacement).
+			if (!AiSettingsSystem.TryCollectSnapshot(out AiSnapshotData snapshot))
+				return;
 			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
 				.GetPacket();
 			packet.Write(SyncPacketId);
 			packet.Write(OpSnapshot);
-			// Rules travel as (type, kind, scope, setting) quads.
-			// The count is written first from a bounded scan of
-			// the compiled tables, so a corrupt local state can
-			// never produce an unbounded packet.
-			var quads = new List<(int, byte, byte, byte)>();
-			CollectLayer(quads, AiScope.World);
-			CollectLayer(quads, AiScope.Session);
-			packet.Write((short)Math.Min(quads.Count, MaxSnapshotRules));
-			for (int i = 0; i < quads.Count && i < MaxSnapshotRules; i++)
+			packet.Write((byte)snapshot.WorldHostileAll);
+			packet.Write((byte)snapshot.WorldTownAll);
+			packet.Write((byte)snapshot.WorldCritterAll);
+			packet.Write((byte)snapshot.SessionHostileAll);
+			packet.Write((byte)snapshot.SessionTownAll);
+			packet.Write((byte)snapshot.SessionCritterAll);
+			packet.Write((short)snapshot.Rules.Count);
+			for (int i = 0; i < snapshot.Rules.Count; i++)
 			{
-				packet.Write(quads[i].Item1);
-				packet.Write(quads[i].Item2);
-				packet.Write(quads[i].Item3);
-				packet.Write(quads[i].Item4);
+				AiChangeRequest r = snapshot.Rules[i];
+				packet.Write(r.Type);
+				packet.Write((byte)r.Kind);
+				packet.Write((byte)r.Scope);
+				packet.Write((byte)r.Setting);
 			}
 			packet.Write(AiPolicy.Revision);
 			packet.Send(toWho);
 		}
 
-		private static void CollectLayer(List<(int, byte, byte, byte)> quads,
-			AiScope scope)
+		// Consume the authoritative revision (#98): reject a
+		// snapshot older than the last one applied, validate
+		// the whole packet into temp storage, then swap once.
+		// Truncated or malformed input applies nothing.
+		private static bool ApplySnapshot(AiSnapshotData snapshot, int revision)
 		{
-			for (int t = PolicyLayerRules.MinType;
-				t < NPCLoader.NPCCount && quads.Count < MaxSnapshotRules;
-				t++)
-			{
-				int hostile = AiMutation.CurrentSetting(t, AiRuleKind.Hostile, scope);
-				if (hostile != 0)
-					quads.Add((t, (byte)AiRuleKind.Hostile, (byte)scope, (byte)hostile));
-				int town = AiMutation.CurrentSetting(t, AiRuleKind.Town, scope);
-				if (town != 0)
-					quads.Add((t, (byte)AiRuleKind.Town, (byte)scope, (byte)town));
-				int critter = AiMutation.CurrentSetting(t, AiRuleKind.Critter, scope);
-				if (critter != 0)
-					quads.Add((t, (byte)AiRuleKind.Critter, (byte)scope, (byte)critter));
-			}
+			if (revision < SnapshotRevision)
+				return false;
+			if (!AiSettingsSystem.TryReplaceSnapshot(snapshot))
+				return false;
+			SnapshotRevision = revision;
+			return true;
 		}
 
 		private static void ReadSnapshot(BinaryReader reader)
 		{
-			if (reader.BaseStream.Length - reader.BaseStream.Position < 2)
-				return;
+			long remaining = reader.BaseStream.Length -
+				reader.BaseStream.Position;
+			if (remaining < 12)
+				return; // six defaults + count + revision minimum
+			var snapshot = new AiSnapshotData
+			{
+				WorldHostileAll = (HostileSetting)reader.ReadByte(),
+				WorldTownAll = (TownSetting)reader.ReadByte(),
+				WorldCritterAll = (CritterSetting)reader.ReadByte(),
+				SessionHostileAll = (HostileSetting)reader.ReadByte(),
+				SessionTownAll = (TownSetting)reader.ReadByte(),
+				SessionCritterAll = (CritterSetting)reader.ReadByte()
+			};
 			int count = reader.ReadInt16();
 			if (count < 0 || count > MaxSnapshotRules)
 				return;
+			if (reader.BaseStream.Length - reader.BaseStream.Position <
+				(int)count * 7 + 4)
+				return;
 			for (int i = 0; i < count; i++)
 			{
-				if (reader.BaseStream.Length - reader.BaseStream.Position < 7)
-					return;
-				ApplyDelta(reader.ReadInt32(), (AiRuleKind)reader.ReadByte(),
-					(AiScope)reader.ReadByte(), reader.ReadByte());
+				snapshot.Rules.Add(new AiChangeRequest
+				{
+					Type = reader.ReadInt32(),
+					Kind = (AiRuleKind)reader.ReadByte(),
+					Scope = (AiScope)reader.ReadByte(),
+					Setting = reader.ReadByte()
+				});
 			}
+			int revision = reader.ReadInt32();
+			ApplySnapshot(snapshot, revision);
 		}
 	}
 }
