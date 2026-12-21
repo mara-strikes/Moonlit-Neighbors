@@ -76,8 +76,8 @@ The packaged build is produced without the game client, using the
    reports 0 errors and 0 warnings; anything else is not a release
    candidate.
 5. Record the commit SHA the package was cut from. The version in
-   `build.txt` is CalVer (YY.M.D) and is the version the package
-   carries.
+   `build.txt` is SemVer (0.1.0; see SHIPPING.md §8) and is the
+   version the package carries.
 
 ### Checks
 
