@@ -498,7 +498,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			for (int i = 0; i < Main.maxPlayers; i++)
 			{
 				Player player = Main.player[i];
-				if (player == null || !player.active)
+				if (player == null || !player.active || player.dead)
 					continue;
 				var hp = player.GetModPlayer<MoonlitNeighborsPlayer>();
 				playerShare += hp.TargetWeight;
