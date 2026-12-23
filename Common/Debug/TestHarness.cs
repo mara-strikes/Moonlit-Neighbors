@@ -5422,6 +5422,33 @@ namespace MoonlitNeighbors.Common.Debug
 				foreach (var f in pools.Keys) allEmpty &= !RaidSystem.PoolHasEligible(f);
 				Check("all-released-no-recruit-pools", allEmpty && Budget(b) >= 4);
 				Check("all-released-launch-untouched", Untouched(b));
+				// Empty first wave (#105): aborting an unstarted raid
+				// restores every launch stamp and spends no attention,
+				// where EndRaid would keep cooldowns/ID and spend 65%.
+				{
+					var abort = rt.GetMethod("AbortUnstartedRaid", instance);
+					int stampDay = ledger.DayCount;
+					rt.GetField("lastRaidDay",instance).SetValue(raid,stampDay);
+					ledger.Of(b).LastRaidDay = stampDay;
+					int priorId = RaidSystem.RaidId;
+					rt.GetProperty("RaidId").GetSetMethod(true).Invoke(null,new object[] {priorId + 1});
+					rt.GetProperty("LastRaidNight").GetSetMethod(true).Invoke(null,new object[] {stampDay + 1});
+					rt.GetField("raidActive",instance).SetValue(raid,true);
+					rt.GetProperty("IsRaidActive").GetSetMethod(true).Invoke(null,new object[] {true});
+					float attentionBefore = ledger.Attention;
+					int leaderScars = ledger.Of(b).Leader.Scars;
+					abort.Invoke(raid,new object[] {ledger,b,stampDay - 9,stampDay - 8,priorId,stampDay - 7,false});
+					Check("empty-first-wave-abort-restores-stamps",
+						(int)rt.GetField("lastRaidDay",instance).GetValue(raid) == stampDay - 9
+						&& ledger.Of(b).LastRaidDay == stampDay - 8
+						&& RaidSystem.RaidId == priorId
+						&& RaidSystem.LastRaidNight == stampDay - 7
+						&& !RaidSystem.IsRaidActive
+						&& !(bool)rt.GetField("raidActive",instance).GetValue(raid));
+					Check("empty-first-wave-abort-spends-nothing",
+						ledger.Attention == attentionBefore
+						&& ledger.Of(b).Leader.Scars == leaderScars);
+				}
 			}
 			catch (Exception e) { fail++; Log("RAIDGATE EXCEPTION " + e); }
 			finally { AiSettingsSystem.ClearSession(); SetBudget(prior); }
