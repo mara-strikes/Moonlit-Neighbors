@@ -558,6 +558,180 @@ namespace MoonlitNeighbors.Common.Systems
 			return true;
 		}
 
+		private static List<StoredAiRule> RuleList(AiRuleKind kind,
+			AiScope scope)
+		{
+			if (scope == AiScope.World)
+			{
+				return kind switch
+				{
+					AiRuleKind.Hostile => WorldHostileRules,
+					AiRuleKind.Town => WorldTownRules,
+					_ => WorldCritterRules
+				};
+			}
+			return kind switch
+			{
+				AiRuleKind.Hostile => SessionHostileRules,
+				AiRuleKind.Town => SessionTownRules,
+				_ => SessionCritterRules
+			};
+		}
+
+		// Staged batch commit (#104): the one path batch edits,
+		// batch undo and delta mirroring land through. Changes
+		// are deduped by stored identity (last change to a key
+		// wins), no-ops against the stored value are skipped,
+		// and the survivors are applied to bounded sparse
+		// copies of only the lists they touch. Final capacity
+		// is validated on the copies - a mixed batch that
+		// removes one rule and adds another at the limit lands
+		// whole, in any member order - and only then are the
+		// copies swapped in, each changed table compiled once,
+		// and exactly one revision published. Any rejection
+		// (bad kind/scope/setting, no stable identity, final
+		// list over MaxTypeRules) touches nothing: no list, no
+		// compiled table, no revision, and the caller's undo
+		// entry is left exactly as it was. A list already over
+		// the cap (hand-edited save only; the setters and the
+		// snapshot swap both refuse to create one) may shrink
+		// but never grow. effective/previousSettings report
+		// the deduped, non-no-op changes and the stored values
+		// they replaced (last duplicate wins, as in Compile),
+		// which is what an undo entry must restore. An
+		// all-no-op batch succeeds with effective empty and
+		// publishes no revision.
+		public static bool TryApplyRuleBatch(AiChangeRequest[] changes,
+			out AiChangeRequest[] effective, out int[] previousSettings)
+		{
+			effective = Array.Empty<AiChangeRequest>();
+			previousSettings = Array.Empty<int>();
+			if (changes == null || changes.Length == 0)
+				return false;
+			var staged = new List<AiChangeRequest>();
+			var stagedMod = new List<string>();
+			var stagedName = new List<string>();
+			var indexByKey =
+				new Dictionary<(byte, byte, string, string), int>();
+			for (int i = 0; i < changes.Length; i++)
+			{
+				AiChangeRequest c = changes[i];
+				if (!Enum.IsDefined(typeof(AiRuleKind), c.Kind) ||
+					!Enum.IsDefined(typeof(AiScope), c.Scope) ||
+					!AiMutation.SettingInRange(c.Kind, c.Setting))
+					return false;
+				if (!TryIdentity(c.Type, out string mod, out string name))
+					return false;
+				var key = ((byte)c.Kind, (byte)c.Scope, mod, name);
+				if (indexByKey.TryGetValue(key, out int at))
+				{
+					staged[at] = c; // last change to a key wins
+				}
+				else
+				{
+					indexByKey[key] = staged.Count;
+					staged.Add(c);
+					stagedMod.Add(mod);
+					stagedName.Add(name);
+				}
+			}
+			var kept = new List<AiChangeRequest>();
+			var keptMod = new List<string>();
+			var keptName = new List<string>();
+			var previous = new List<int>();
+			for (int i = 0; i < staged.Count; i++)
+			{
+				List<StoredAiRule> rules =
+					RuleList(staged[i].Kind, staged[i].Scope);
+				int stored = 0; // Inherit in every rule enum
+				for (int j = 0; j < rules.Count; j++)
+				{
+					if (rules[j].Mod == stagedMod[i] &&
+						rules[j].Name == stagedName[i])
+						stored = rules[j].Setting;
+				}
+				if (staged[i].Setting == stored)
+					continue; // no-op: never staged, never compiled
+				kept.Add(staged[i]);
+				keptMod.Add(stagedMod[i]);
+				keptName.Add(stagedName[i]);
+				previous.Add(stored);
+			}
+			if (kept.Count == 0)
+				return true;
+			var copies =
+				new Dictionary<List<StoredAiRule>, List<StoredAiRule>>();
+			for (int i = 0; i < kept.Count; i++)
+			{
+				List<StoredAiRule> rules =
+					RuleList(kept[i].Kind, kept[i].Scope);
+				if (!copies.TryGetValue(rules,
+						out List<StoredAiRule> copy))
+				{
+					copy = new List<StoredAiRule>(rules);
+					copies[rules] = copy;
+				}
+				// Remove every stored entry for the key (a
+				// hand-edited duplicate collapses too), then
+				// add the final value unless it is Inherit.
+				for (int j = copy.Count - 1; j >= 0; j--)
+				{
+					if (copy[j].Mod == keptMod[i] &&
+						copy[j].Name == keptName[i])
+						copy.RemoveAt(j);
+				}
+				if (kept[i].Setting != 0)
+				{
+					copy.Add(new StoredAiRule
+					{
+						Mod = keptMod[i],
+						Name = keptName[i],
+						Setting = kept[i].Setting
+					});
+				}
+			}
+			foreach (KeyValuePair<List<StoredAiRule>,
+					List<StoredAiRule>> pair in copies)
+			{
+				if (pair.Value.Count > MaxTypeRules &&
+					pair.Value.Count > pair.Key.Count)
+					return false; // final capacity: nothing swapped
+			}
+			foreach (KeyValuePair<List<StoredAiRule>,
+					List<StoredAiRule>> pair in copies)
+			{
+				pair.Key.Clear();
+				pair.Key.AddRange(pair.Value);
+			}
+			// Compile each changed table once and publish one
+			// revision for the whole batch. CompileWorld also
+			// compiles the world friendly lists, so those are
+			// only compiled separately when it did not run.
+			AiPolicy.BeginRevisionBatch();
+			if (copies.ContainsKey(WorldHostileRules))
+			{
+				CompileWorld();
+			}
+			else
+			{
+				if (copies.ContainsKey(WorldTownRules))
+					CompileFriendlyList(WorldTownRules, 1, true);
+				if (copies.ContainsKey(WorldCritterRules))
+					CompileFriendlyList(WorldCritterRules, 1, false);
+			}
+			if (copies.ContainsKey(SessionHostileRules))
+				CompileSessionHostile();
+			if (copies.ContainsKey(SessionTownRules))
+				CompileFriendlyList(SessionTownRules, 2, true);
+			if (copies.ContainsKey(SessionCritterRules))
+				CompileFriendlyList(SessionCritterRules, 2, false);
+			AiPolicy.BumpRevision();
+			AiPolicy.EndRevisionBatch(true);
+			effective = kept.ToArray();
+			previousSettings = previous.ToArray();
+			return true;
+		}
+
 		// ---- stable identity <-> live type id ----
 
 		public static bool TryIdentity(int type, out string mod, out string name)
