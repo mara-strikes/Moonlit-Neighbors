@@ -1177,7 +1177,19 @@ namespace MoonlitNeighbors.Common.Ledger
 		public bool IsLeader;
 		public bool Retreating;
 		public Faction Faction = Faction.Wilds;
-		public DoorChoiceSetting DoorChoice = DoorChoiceSetting.Inherit;
+		// Held siege door objective (#134). Only ever set while
+		// the door-choice experiment is on and this type
+		// resolves to Prefer; Inherit and Avoid never hold one,
+		// so default behaviour is untouched. Cleared on raid
+		// end, retreat, disable and slot reuse.
+		private Features.DoorObjective doorObjective;
+		private Vector2 doorApproach;
+		private int doorTimer;
+		private bool doorPhased;
+		private int doorAttemptTicks;
+		private int doorDoneCellX;
+		private int doorDoneCellY;
+		private int doorDoneRaidId;
 
 		internal Vector2 Anchor;
 		private int retreatTicks;
@@ -1200,7 +1212,14 @@ namespace MoonlitNeighbors.Common.Ledger
 			IsLeader = false;
 			Retreating = false;
 			Faction = Faction.Wilds;
-			DoorChoice = DoorChoiceSetting.Inherit;
+			doorObjective = default;
+			doorApproach = Vector2.Zero;
+			doorTimer = 0;
+			doorPhased = false;
+			doorAttemptTicks = 0;
+			doorDoneCellX = 0;
+			doorDoneCellY = 0;
+			doorDoneRaidId = 0;
 			Anchor = Vector2.Zero;
 			retreatTicks = 0;
 			stuckTicks = 0;
@@ -1315,6 +1334,107 @@ namespace MoonlitNeighbors.Common.Ledger
 				toward.Normalize();
 				Vector2 desired = toward * Math.Max(2.5f, npc.velocity.Length());
 				npc.velocity = Vector2.Lerp(npc.velocity, desired, 0.05f);
+			}
+
+			// Siege door objective (#134): only under an explicit
+			// Prefer does a barricaded door bend the advance.
+			// Selection and revalidation run on a phased 30-tick
+			// timer; withdrawal is not timed -- raid end, retreat
+			// (above) and turning the experiment off all clear
+			// the objective on the tick they are seen. Steering
+			// is the same capped bias as the anchor advance and
+			// never touches a tile.
+			if (!doorPhased)
+			{
+				doorPhased = true;
+				doorTimer = npc.whoAmI % 30;
+			}
+			bool doorDue = ++doorTimer >= 30;
+			if (doorDue)
+				doorTimer = 0;
+			if (doorObjective.Active || doorDue)
+			{
+				var doorConfig =
+					ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				DoorChoiceSetting doorSetting = doorConfig == null
+					? DoorChoiceSetting.Inherit
+					: doorConfig.DoorChoiceFor(npc.type);
+				if (doorSetting != DoorChoiceSetting.Prefer
+					|| !RaidSystem.IsRaidActive)
+				{
+					Features.DoorChoice.Withdraw(ref doorObjective);
+				}
+				else if (doorDue)
+				{
+					var defence =
+						ModContent.GetInstance<Features.DefenceSystem>();
+					if (defence == null)
+					{
+						Features.DoorChoice.Withdraw(
+							ref doorObjective);
+					}
+					else if (doorObjective.Active
+						&& !defence.DoorObjectiveStillValid(
+							doorObjective, doorSetting))
+					{
+						// Removed, replaced, defence disabled
+						// or raid changed: drop it whole.
+						Features.DoorChoice.Withdraw(
+							ref doorObjective);
+					}
+					if (defence != null && !doorObjective.Active
+						&& defence.TryDoorApproach(npc,
+							out Vector2 approach,
+							out Features.DoorObjective picked)
+						&& !(picked.RaidId == doorDoneRaidId
+							&& picked.CellX == doorDoneCellX
+							&& picked.CellY == doorDoneCellY))
+					{
+						doorObjective = picked;
+						doorApproach = approach;
+						doorAttemptTicks = 0;
+					}
+				}
+			}
+			if (doorObjective.Active)
+			{
+				float doorDist = Vector2.Distance(npc.Center,
+					doorApproach);
+				if (doorDist <= 32f)
+				{
+					// Reached the approach: objective done,
+					// do not re-pin to the same door this raid.
+					doorDoneCellX = doorObjective.CellX;
+					doorDoneCellY = doorObjective.CellY;
+					doorDoneRaidId = doorObjective.RaidId;
+					Features.DoorChoice.Withdraw(ref doorObjective);
+				}
+				else
+				{
+					Vector2 towardDoor = doorApproach - npc.Center;
+					towardDoor.Normalize();
+					Vector2 desiredDoor = towardDoor
+						* Math.Max(2.5f, npc.velocity.Length());
+					npc.velocity = Vector2.Lerp(npc.velocity,
+						desiredDoor, 0.05f);
+					// Bounded retries: a door that stays
+					// unreached through MaxAttempts approach
+					// windows is dropped for this raid.
+					if (++doorAttemptTicks >= 600)
+					{
+						doorAttemptTicks = 0;
+						int cellX = doorObjective.CellX;
+						int cellY = doorObjective.CellY;
+						int raidId = doorObjective.RaidId;
+						if (!Features.DoorChoice.NoteFailedAttempt(
+								ref doorObjective))
+						{
+							doorDoneCellX = cellX;
+							doorDoneCellY = cellY;
+							doorDoneRaidId = raidId;
+						}
+					}
+				}
 			}
 
 			// Target preference bends toward high-pressure and marked
