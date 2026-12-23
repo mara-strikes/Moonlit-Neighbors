@@ -33,6 +33,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CLASSIFY") == "1";
 		private static bool PolicyMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_POLICY") == "1";
+		private static bool ModCallMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_MODCALL") == "1";
 		private static string SoakStage =>
 			Environment.GetEnvironmentVariable("HYSTEST_SOAK") ?? "";
 		private static bool DarkMode =>
@@ -59,7 +61,7 @@ namespace MoonlitNeighbors.Common.Debug
 			(Environment.GetEnvironmentVariable("HYSTEST_LAYOUT") is
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
-			PolicyMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
+			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || IdleLightMode || PressureMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
@@ -425,7 +427,168 @@ namespace MoonlitNeighbors.Common.Debug
 				AiPolicy.BumpRevision();
 			}
 			Log($"POLICYFIXTURE DONE pass={pass} fail={fail}");
+			RunModCallFixtures();
 			RunSettingsFixtures();
+		}
+
+		// #173 fixtures: the docs/mod-call.md example run against the
+		// real MoonlitNeighbors.Call entry point. Fake type ids far
+		// beyond any loaded NPC type, so no real registration is
+		// touched and no global ResetContent() is needed (that would
+		// wipe other mods' registrations for the session); the fake
+		// registrations left behind match no live NPC type. Absent /
+		// wrong-version are caller-side guards in the example, so
+		// they are exercised as the same predicates the snippet
+		// uses; reload is re-running the snippet's calls, which
+		// must be idempotent. A full unload/reload cycle and
+		// building the snippet in an isolated fixture mod still
+		// need a tModLoader rig.
+		private static void RunModCallFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"MODCALLFIXTURE PASS {name}"); }
+				else { fail++; Log($"MODCALLFIXTURE FAIL {name}"); }
+			}
+			const int Skirmisher = 910173;
+			const int Construct = 910174;
+			const int OptOutFirst = 910175;
+			const int Beast = 910176;
+			const int Rejected = 910177;
+			NPC Instance(int type) => new NPC
+			{
+				type = type, realLife = -1, aiStyle = 3,
+				width = 18, height = 40, lifeMax = 120, damage = 24
+			};
+			try
+			{
+				var moonlit = ModContent.GetInstance<
+					global::MoonlitNeighbors.MoonlitNeighbors>();
+
+				// Optional discovery: absent dependency is a clean
+				// no-op for the example, present one is found.
+				Check("absent-dependency-guard",
+					!ModLoader.TryGetMod("MoonlitNeighborsAbsentFixture",
+						out _));
+				Check("present-dependency-found",
+					ModLoader.TryGetMod("MoonlitNeighbors", out var found)
+					&& found == moonlit);
+
+				// Version check before registration verbs; a
+				// mismatched expectation must skip registration.
+				object version = moonlit.Call("Version");
+				Check("version-is-1", version is string v && v == "1");
+				bool wrongVersionSkips =
+					!(version is string wv && wv == "999");
+				Check("wrong-version-guard",
+					wrongVersionSkips
+					&& !TraitClassifier.Classify(Instance(Rejected))
+						.IsRegistered);
+
+				// The exact registration sequence from the docs
+				// example, with fake ids standing in for the
+				// example mod's NPC types.
+				object reg = moonlit.Call("RegisterEnemy", Skirmisher,
+					"Ground", "Ranged", "MayFlee", true);
+				object faction = moonlit.Call("RegisterFaction",
+					Skirmisher, "Jungle");
+				object regConstruct = moonlit.Call("RegisterEnemy",
+					Construct, "Ground", "Contact", "Steerable", false);
+				object optOut = moonlit.Call("OptOut", Construct);
+				Check("example-calls-return-true",
+					reg is true && faction is true
+					&& regConstruct is true && optOut is true);
+				var traits = TraitClassifier.Classify(Instance(Skirmisher));
+				Check("registered-humanoid-mayflee",
+					traits.IsRegistered && traits.Humanoid
+					&& traits.Movement == MovementFamily.Ground
+					&& traits.Attack == AttackStyle.Ranged
+					&& traits.Handling == Handling.MayFlee
+					&& !traits.NeverFlees);
+				Check("registered-faction",
+					moonlit.Call("GetFaction", Skirmisher) is string f
+					&& f == "Jungle");
+				Check("optout-after-register-exempt",
+					TraitClassifier.Classify(Instance(Construct))
+						.Handling == Handling.Exempt);
+
+				// OptOut also wins when it arrives first (#171).
+				Check("optout-before-register-wins",
+					moonlit.Call("OptOut", OptOutFirst) is true
+					&& moonlit.Call("RegisterEnemy", OptOutFirst,
+						"Ground", "Ranged", "MayFlee", true) is true
+					&& TraitClassifier.Classify(Instance(OptOutFirst))
+						.Handling == Handling.Exempt);
+
+				// Non-humanoid MayFlee is accepted but downgraded.
+				Check("nonhumanoid-mayflee-downgraded",
+					moonlit.Call("RegisterEnemy", Beast,
+						"Ground", "Contact", "MayFlee", false) is true
+					&& TraitClassifier.Classify(Instance(Beast))
+						.Handling == Handling.Steerable);
+
+				// Instance restrictions still win over registration,
+				// without poisoning the cached type traits.
+				var boss = Instance(Skirmisher); boss.boss = true;
+				Check("boss-instance-exempt",
+					TraitClassifier.Classify(boss).Handling
+						== Handling.Exempt
+					&& TraitClassifier.Classify(Instance(Skirmisher))
+						.Handling == Handling.MayFlee);
+				var segment = Instance(Skirmisher); segment.aiStyle = 6;
+				Check("segment-instance-ambient",
+					TraitClassifier.Classify(segment).Handling
+						== Handling.AmbientOnly
+					&& TraitClassifier.Classify(Instance(Skirmisher))
+						.Handling == Handling.MayFlee);
+
+				// Rejected registrations: bad enum, missing args,
+				// unknown verb, empty/non-string verb. None throw,
+				// none register.
+				Check("rejected-registrations",
+					moonlit.Call("RegisterEnemy", Rejected,
+						"Ground", "Ranged", "SometimesFlees", true)
+						is false
+					&& moonlit.Call("RegisterEnemy", Rejected,
+						"Ground") is false
+					&& moonlit.Call("RegisterFaction", Rejected,
+						"Atlantis") is false
+					&& moonlit.Call("NoSuchVerb", Rejected) == null
+					&& moonlit.Call() == null
+					&& moonlit.Call(173) == null
+					&& !TraitClassifier.Classify(Instance(Rejected))
+						.IsRegistered);
+				Check("unregistered-faction-wilds",
+					moonlit.Call("GetFaction", Rejected) is string uf
+					&& uf == "Wilds");
+
+				// Verbs and enum strings are case-insensitive.
+				Check("case-insensitive-verbs",
+					moonlit.Call("registerenemy", Beast,
+						"ground", "contact", "steerable", false) is true);
+
+				// Reload: re-running the example's calls (as
+				// PostSetupContent does after a reload) is
+				// idempotent and restores the same classification.
+				Check("reload-reregister-idempotent",
+					moonlit.Call("Version") is string rv && rv == "1"
+					&& moonlit.Call("RegisterEnemy", Skirmisher,
+						"Ground", "Ranged", "MayFlee", true) is true
+					&& moonlit.Call("RegisterFaction", Skirmisher,
+						"Jungle") is true
+					&& moonlit.Call("OptOut", Construct) is true
+					&& TraitClassifier.Classify(Instance(Skirmisher))
+						.Handling == Handling.MayFlee
+					&& TraitClassifier.Classify(Instance(Construct))
+						.Handling == Handling.Exempt);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("MODCALLFIXTURE EXCEPTION: " + e);
+			}
+			Log($"MODCALLFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// #74 fixtures: stable identity round-trip, world rule
@@ -3694,6 +3857,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (!Enabled) return;
 			if (RaidGateMode) return;
 			if (HearingMode) { RunHearingFixtures(); return; }
+			if (ModCallMode) { RunModCallFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
