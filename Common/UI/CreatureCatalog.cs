@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
+using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.Systems;
 using Terraria;
@@ -31,6 +32,31 @@ namespace MoonlitNeighbors.Common.UI
 		public string ModName; // "" for vanilla
 		public string SearchText; // normalized display + internal + mod
 		public CreatureCategory Category;
+		// Type-preview snapshot taken at index build (#100):
+		// traits from a SetDefaults probe classified without
+		// touching the live trait cache, so row/detail
+		// summaries can run the shared AiPolicy.Resolve
+		// instead of a second, divergent winning-rule walk.
+		public EnemyTraits PreviewTraits;
+		public int PreviewAiStyle;
+		public int PreviewRuntimeType;
+		public Intelligence PreviewNativeTier;
+
+		// Negative vanilla variants (Green Slime netID -3)
+		// share their base type's runtime policy: AiPolicy
+		// resolves npc.type, never the netID alias.
+		public bool IsPolicyAlias =>
+			Type < 0 && PreviewRuntimeType > 0;
+		public int PolicyType =>
+			IsPolicyAlias ? PreviewRuntimeType : Type;
+
+		// The displayed result is the runtime resolver's
+		// result for the type preview: same layer walk,
+		// same group rule, same safety clamps.
+		public EffectivePolicy ResolvePreview() =>
+			AiPolicy.Resolve(PolicyType, PreviewAiStyle,
+				PreviewTraits, PreviewNativeTier, false,
+				HostileSetting.Inherit);
 	}
 
 	// Lazy creature index for the browser (#78). Nothing here
@@ -162,6 +188,8 @@ namespace MoonlitNeighbors.Common.UI
 				string display = Lang.GetNPCNameValue(type);
 				if (string.IsNullOrEmpty(display))
 					display = name;
+				EnemyTraits previewTraits =
+					TraitClassifier.ClassifyPreview(probe);
 				CatalogEntry entry = new CatalogEntry
 				{
 					Type = type,
@@ -169,7 +197,12 @@ namespace MoonlitNeighbors.Common.UI
 					InternalName = name,
 					ModName = mod,
 					SearchText = Normalize(display + " " + name + " " + mod),
-					Category = category
+					Category = category,
+					PreviewTraits = previewTraits,
+					PreviewAiStyle = probe.aiStyle,
+					PreviewRuntimeType = probe.type,
+					PreviewNativeTier =
+						Behaviour.NativeTierFor(probe, previewTraits)
 				};
 				int entryIndex = list.Count;
 				list.Add(entry);
@@ -366,32 +399,43 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
-		public static bool HasExplicitRule(int type, CreatureCategory category)
+		// Changed filter (#100): a rule counts when the
+		// shared resolver would actually pick one up for
+		// this entry -- type, group and All rules at any
+		// layer, friendly All rules included. The old
+		// type/All-only walk hid group-ruled and
+		// friendly-All-ruled creatures from Changed.
+		public static bool HasExplicitRule(int type,
+			CreatureCategory category)
 		{
+			bool hasEntry = TryEntry(type, out CatalogEntry entry);
+			int policyType = hasEntry ? entry.PolicyType : type;
 			if ((category & CreatureCategory.Town) != 0)
-				return FriendlyRuleSet(type, true);
+			{
+				FriendlyPolicy.EffectiveTownFor(policyType,
+					out PolicyLayer layer, out _);
+				return layer != PolicyLayer.None;
+			}
 			if ((category & CreatureCategory.Critter) != 0)
-				return FriendlyRuleSet(type, false);
-			return AiPolicy.Server.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.World.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.Session.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.Server.All != HostileSetting.Inherit ||
-				AiPolicy.World.All != HostileSetting.Inherit ||
-				AiPolicy.Session.All != HostileSetting.Inherit;
+			{
+				FriendlyPolicy.EffectiveCritterFor(policyType,
+					out PolicyLayer layer, out _);
+				return layer != PolicyLayer.None;
+			}
+			AiGroup? group = hasEntry
+				? AiPolicy.GroupFor(entry.PreviewTraits) : null;
+			return HostileRuleSet(AiPolicy.Server, policyType, group)
+				|| HostileRuleSet(AiPolicy.World, policyType, group)
+				|| HostileRuleSet(AiPolicy.Session, policyType, group);
 		}
 
-		private static bool FriendlyRuleSet(int type, bool town)
-		{
-			for (int layer = 0; layer < 3; layer++)
-			{
-				int value = town
-					? (int)global::MoonlitNeighbors.Common.Ambient.FriendlyPolicy.TownTypeRule(layer, type)
-					: (int)global::MoonlitNeighbors.Common.Ambient.FriendlyPolicy.CritterTypeRule(layer, type);
-				if (value != 0)
-					return true;
-			}
-			return false;
-		}
+		private static bool HostileRuleSet(PolicyLayerRules rules,
+			int type, AiGroup? group) =>
+			rules.ForType(type) != HostileSetting.Inherit
+				|| rules.All != HostileSetting.Inherit
+				|| (group.HasValue
+					&& rules.Groups[(int)group.Value]
+						!= HostileSetting.Inherit);
 	}
 
 	// Bounded local ring of recently encountered creature types

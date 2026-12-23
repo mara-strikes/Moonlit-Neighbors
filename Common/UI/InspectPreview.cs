@@ -103,6 +103,55 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
+		// How many setting choices a kind really has (#100):
+		// town/critter have four, so no blank fifth button is
+		// ever rendered active or clickable for them.
+		public static int SettingCount(AiRuleKind kind) =>
+			kind == AiRuleKind.Hostile ? 5 : 4;
+
+		// Apply/Try arm only on a deliberate edit (#100): a
+		// setting click at the current policy revision that
+		// actually changes the selected scope's explicit
+		// rule. Selection, scope switches and external
+		// revision bumps all disarm it, so browsing can never
+		// pin an inherited value into the world layer.
+		public static bool CanApplyPending(bool hasSelection,
+			bool blocked, int explicitSetting, int pendingSetting,
+			int editRevision, int currentRevision) =>
+			hasSelection && !blocked
+				&& editRevision >= 0
+				&& editRevision == currentRevision
+				&& pendingSetting != explicitSetting;
+
+		// Which rule actually won (#100), in words: layer and
+		// kind, or the designed default when nothing won.
+		public static string SourceLabel(PolicyLayer layer,
+			PolicySourceKind kind) =>
+			layer == PolicyLayer.None
+				? "designed default"
+				: layer + " " + kind.ToString().ToLowerInvariant()
+					+ " rule";
+
+		// Effective hostile result from the shared resolver,
+		// with the safety clamp named separately from the
+		// winning rule so a clamped promotion never reads as
+		// the tier that will actually run.
+		public static string EffectiveHostileLine(
+			EffectivePolicy policy)
+		{
+			string effective = policy.Released
+				? "Vanilla (released)"
+				: policy.Tier.ToString();
+			string line = "Effective: " + effective
+				+ "   Source: " + (policy.Clamp == PolicyClamp.Exempt
+					|| policy.Clamp == PolicyClamp.Passive
+					? "safety exclusion"
+					: SourceLabel(policy.Layer, policy.SourceKind));
+			if (policy.Clamp != PolicyClamp.None)
+				line += "   Safety clamp: " + policy.Clamp;
+			return line;
+		}
+
 		// Inspect may only reveal what is already visible
 		// under the cursor: an inactive, hidden (worm
 		// segment, staged spawn) or fully invisible NPC is

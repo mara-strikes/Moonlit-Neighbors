@@ -564,7 +564,7 @@ namespace MoonlitNeighbors.Common.Systems
 		{
 			mod = "";
 			name = null;
-			if (type < PolicyLayerRules.MinType)
+			if (type <= NPCID.NegativeIDCount)
 				return false;
 			if (type < NPCID.Count)
 			{
@@ -573,8 +573,15 @@ namespace MoonlitNeighbors.Common.Systems
 				// friends) are not in that dictionary. Vanilla ids
 				// themselves are stable across versions, so those
 				// fall back to an explicit id form instead of
-				// losing the rule.
-				name = NPCID.Search.GetName(type) ?? ("id:" + type);
+				// losing the rule. Unsupported ids are rejected,
+				// never probed: GetName throws on them, which
+				// crashed catalog index builds that scan from
+				// MinType (#100).
+				if (NPCID.Search.TryGetName(type, out name))
+					return true;
+				if (type >= 0)
+					return false;
+				name = "id:" + type;
 				return true;
 			}
 			ModNPC modNpc = ModContent.GetModNPC(type);
@@ -600,8 +607,12 @@ namespace MoonlitNeighbors.Common.Systems
 			{
 				if (name.StartsWith("id:"))
 					return int.TryParse(name.Substring(3), out type) &&
-						type < NPCID.Count && type >= PolicyLayerRules.MinType;
-				return NPCID.Search.TryGetId(name, out type);
+						type < NPCID.Count
+						&& type > NPCID.NegativeIDCount
+						&& (type < 0 || NPCID.Search.ContainsId(type));
+				return NPCID.Search.TryGetId(name, out type)
+					&& type > NPCID.NegativeIDCount
+					&& type < NPCID.Count;
 			}
 			if (ModContent.TryFind<ModNPC>(mod, name, out ModNPC found))
 			{
