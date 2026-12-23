@@ -62,6 +62,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			capabilityTimer = 0;
 			miningTimer = 0;
 			lastNoiseTick = -100000;
+			miningWatch = default;
 			IdleTicks = 0;
 			ApplyPersonalPvEDamage(false, 100, false, 100);
 			if (clearIdentity)
@@ -98,6 +99,10 @@ namespace MoonlitNeighbors.Common.Ledger
 		// Hearing (#130): last noise tick per kind, so a held trigger
 		// or a fast swing does not flood the noise ring.
 		private int lastNoiseTick = -100000;
+		// Mining noise (#147): the one cell this player's tool is
+		// currently watched breaking. Per-player, so simultaneous
+		// miners never share or steal a watch.
+		private MiningWatch miningWatch;
 		// D0 relay rate limit (issue #42), server-side per player.
 		private static readonly int[] LastSyncTick = new int[Main.maxPlayers];
 
@@ -171,6 +176,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			capabilityTimer = 0;
 			miningTimer = 0;
 			lastNoiseTick = -100000;
+			miningWatch = default;
 			IdleTicks = 0;
 			lastPosition = Player.position;
 			if (Main.myPlayer == Player.whoAmI)
@@ -249,6 +255,94 @@ namespace MoonlitNeighbors.Common.Ledger
 				IdleTicks++;
 			}
 
+			// Mining noise (#147): completed breaks only, and only
+			// while the experiment is on. Server-observed: this
+			// runs on the host, watches the aimed cell present
+			// under the tool, and raises one coalesced coarse
+			// event when that same cell is gone. Off (default)
+			// clears the watch and changes nothing below.
+			var serverConfig =
+				ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool miningNoiseOn = serverConfig != null &&
+				serverConfig.MiningNoiseEnabled &&
+				serverConfig.HearingEnabled &&
+				serverConfig.Level != MoonlitNeighborsLevel.Calm;
+			if (Main.netMode != NetmodeID.MultiplayerClient)
+			{
+				int nowTick = (int)Main.GameUpdateCount;
+				Item heldItem = Player.HeldItem;
+				MiningTool tool = MiningTool.None;
+				int tx = Player.tileTargetX, ty = Player.tileTargetY;
+				bool inBounds = tx >= 0 && ty >= 0 &&
+					tx < Main.maxTilesX && ty < Main.maxTilesY;
+				Tile target = inBounds ? Main.tile[tx, ty] : null;
+				bool tilePresent = target != null && target.HasTile;
+				bool wallPresent = target != null && target.WallType > 0;
+				if (heldItem != null && !heldItem.IsAir &&
+					heldItem.createTile < 0 && heldItem.createWall < 0)
+				{
+					if (heldItem.pick > 0 && tilePresent)
+						tool = MiningTool.Pick;
+					else if (heldItem.axe > 0 && tilePresent)
+						tool = MiningTool.Axe;
+					else if (heldItem.hammer > 0 && wallPresent)
+						tool = MiningTool.Hammer;
+					else if (heldItem.pick > 0)
+						tool = MiningTool.Pick;
+					else if (heldItem.axe > 0)
+						tool = MiningTool.Axe;
+					else if (heldItem.hammer > 0)
+						tool = MiningTool.Hammer;
+				}
+				bool watchPresent = false;
+				int watchType = 0;
+				if (miningWatch.Active &&
+					miningWatch.X >= 0 && miningWatch.Y >= 0 &&
+					miningWatch.X < Main.maxTilesX &&
+					miningWatch.Y < Main.maxTilesY)
+				{
+					Tile watched = Main.tile[miningWatch.X, miningWatch.Y];
+					if (watched != null)
+					{
+						watchPresent = miningWatch.Kind ==
+							MiningTargetKind.Wall
+							? watched.WallType > 0
+							: watched.HasTile;
+						watchType = miningWatch.Kind ==
+							MiningTargetKind.Wall
+							? watched.WallType
+							: watched.TileType;
+					}
+				}
+				var obs = new MiningObservation {
+					Now = nowTick,
+					Server = true,
+					Enabled = miningNoiseOn,
+					Calm = serverConfig != null &&
+						serverConfig.Level == MoonlitNeighborsLevel.Calm,
+					PlayerActive = Player.active,
+					PlayerDead = Player.dead,
+					Tool = tool,
+					UsingTool = Player.controlUseItem,
+					PlayerCenter = Player.Center,
+					TargetX = tx,
+					TargetY = ty,
+					TargetTilePresent = tilePresent,
+					TargetTileType = tilePresent ? target.TileType : 0,
+					TargetWallPresent = wallPresent,
+					TargetWallType = wallPresent ? target.WallType : 0,
+					WatchPresent = watchPresent,
+					WatchType = watchType,
+				};
+				if (MiningNoise.Evaluate(ref miningWatch, obs,
+						out Vector2 breakPos))
+					Hearing.RaiseMining(breakPos, Player.whoAmI, nowTick);
+			}
+			else
+			{
+				miningWatch = default; // clients never own a watch
+			}
+
 			// Hearing (#130): loud actions leave a coarse noise event.
 			// Server-side only (the think runs on the host), exact
 			// position is coarsened at Raise, and perception state is
@@ -262,7 +356,14 @@ namespace MoonlitNeighbors.Common.Ledger
 				float loudness = 0f;
 				int cooldown = 0;
 				if (held.pick > 0 || held.axe > 0 || held.hammer > 0)
-				{ loudness = 0.85f; cooldown = 18; }
+				{
+					// With mining noise on (#147), tool noise comes
+					// only from completed breaks above: a failed
+					// swing or placement must not attract anyone.
+					// Off (default) keeps the #130 swing noise.
+					if (!miningNoiseOn)
+					{ loudness = 0.85f; cooldown = 18; }
+				}
 				else if (held.shoot > 0 && held.damage > 0)
 				{ loudness = 1.15f; cooldown = 16; }
 				else if (held.damage > 0 && Player.itemAnimation > 0)
@@ -517,6 +618,7 @@ namespace MoonlitNeighbors.Common.Ledger
 				hp.capabilityTimer = 0;
 				hp.miningTimer = 0;
 				hp.lastNoiseTick = -100000;
+				hp.miningWatch = default;
 				hp.lastPosition = player.position;
 			}
 			hp.PersonalPressure = clamped;
