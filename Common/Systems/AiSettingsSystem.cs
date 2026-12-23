@@ -36,6 +36,13 @@ namespace MoonlitNeighbors.Common.Systems
 	// content is not loaded here cannot be encoded and is
 	// counted as unresolved by the collector, never silently
 	// dropped from the stored lists.
+	public struct AiSnapshotNumericRule
+	{
+		public int Type;
+		public AiScope Scope;
+		public NumericAiValues Values;
+	}
+
 	public sealed class AiSnapshotData
 	{
 		public HostileSetting WorldHostileAll = HostileSetting.Inherit;
@@ -46,6 +53,14 @@ namespace MoonlitNeighbors.Common.Systems
 		public CritterSetting SessionCritterAll = CritterSetting.Inherit;
 		public readonly System.Collections.Generic.List<AiChangeRequest> Rules =
 			new System.Collections.Generic.List<AiChangeRequest>();
+		// World+session numeric rules (#98): a late joiner
+		// must not keep stale local numeric values, or miss
+		// the server's, just because the categorical rules
+		// replaced whole. The server numeric layer is local
+		// config and never travels.
+		public readonly System.Collections.Generic.List<AiSnapshotNumericRule>
+			NumericRules =
+				new System.Collections.Generic.List<AiSnapshotNumericRule>();
 		// Sender-side only: stored rules skipped because their
 		// mod/content is not loaded on the sender (inactive
 		// there exactly as here). Kept on the sender untouched.
@@ -70,6 +85,9 @@ namespace MoonlitNeighbors.Common.Systems
 		// edit time, so a complete snapshot is always at most
 		// this many rules and is never truncated to fit.
 		public const int MaxSnapshotRules = MaxTypeRules * 6;
+		// Two numeric lists (world + session), same per-list
+		// edit-time cap, same complete-or-not-sent rule.
+		public const int MaxSnapshotNumericRules = MaxTypeRules * 2;
 
 		private static readonly List<StoredAiRule> WorldHostileRules =
 			new List<StoredAiRule>();
@@ -866,7 +884,9 @@ namespace MoonlitNeighbors.Common.Systems
 				WorldCritterRules.Count > MaxTypeRules ||
 				SessionHostileRules.Count > MaxTypeRules ||
 				SessionTownRules.Count > MaxTypeRules ||
-				SessionCritterRules.Count > MaxTypeRules)
+				SessionCritterRules.Count > MaxTypeRules ||
+				WorldNumericRules.Count > MaxTypeRules ||
+				SessionNumericRules.Count > MaxTypeRules)
 			{
 				snapshot = null;
 				return false;
@@ -879,7 +899,38 @@ namespace MoonlitNeighbors.Common.Systems
 			Collect(SessionTownRules, AiRuleKind.Town, AiScope.Session, byKey, snapshot);
 			Collect(SessionCritterRules, AiRuleKind.Critter, AiScope.Session, byKey, snapshot);
 			snapshot.Rules.AddRange(byKey.Values);
+			var numericByKey =
+				new Dictionary<(int, byte), AiSnapshotNumericRule>();
+			CollectNumeric(WorldNumericRules, AiScope.World,
+				numericByKey, snapshot);
+			CollectNumeric(SessionNumericRules, AiScope.Session,
+				numericByKey, snapshot);
+			snapshot.NumericRules.AddRange(numericByKey.Values);
 			return true;
+		}
+
+		private static void CollectNumeric(
+			List<StoredNumericAiRule> rules, AiScope scope,
+			Dictionary<(int, byte), AiSnapshotNumericRule> byKey,
+			AiSnapshotData snapshot)
+		{
+			for (int i = 0; i < rules.Count; i++)
+			{
+				StoredNumericAiRule r = rules[i];
+				if (r.Values.IsEmpty)
+					continue; // no-op entry; setters remove these
+				if (!TryResolveType(r.Mod, r.Name, out int type))
+				{
+					snapshot.UnresolvedRules++;
+					continue;
+				}
+				byKey[(type, (byte)scope)] = new AiSnapshotNumericRule
+				{
+					Type = type,
+					Scope = scope,
+					Values = r.Values
+				};
+			}
 		}
 
 		private static void Collect(List<StoredAiRule> rules,
@@ -916,7 +967,9 @@ namespace MoonlitNeighbors.Common.Systems
 		public static bool TryReplaceSnapshot(AiSnapshotData snapshot)
 		{
 			if (snapshot == null || snapshot.Rules == null ||
-				snapshot.Rules.Count > MaxSnapshotRules)
+				snapshot.Rules.Count > MaxSnapshotRules ||
+				snapshot.NumericRules == null ||
+				snapshot.NumericRules.Count > MaxSnapshotNumericRules)
 				return false;
 			if (!Enum.IsDefined(typeof(HostileSetting), snapshot.WorldHostileAll) ||
 				!Enum.IsDefined(typeof(TownSetting), snapshot.WorldTownAll) ||
@@ -966,6 +1019,35 @@ namespace MoonlitNeighbors.Common.Systems
 					return false;
 				list.Add(new StoredAiRule { Mod = mod, Name = name, Setting = r.Setting });
 			}
+			var worldNumeric = new List<StoredNumericAiRule>();
+			var sessionNumeric = new List<StoredNumericAiRule>();
+			var seenNumeric = new HashSet<(int, byte)>();
+			for (int i = 0; i < snapshot.NumericRules.Count; i++)
+			{
+				AiSnapshotNumericRule r = snapshot.NumericRules[i];
+				if (!Enum.IsDefined(typeof(AiScope), r.Scope) ||
+					r.Values.IsEmpty)
+					return false;
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+				{
+					NumericAiValue v = r.Values.For((NumericAiField)f);
+					if (v.IsSet && !NumericAiSettings.IsValidValue(
+						(NumericAiField)f, v.Value))
+						return false;
+				}
+				if (!TryIdentity(r.Type, out string mod, out string name))
+					return false;
+				if (!seenNumeric.Add((r.Type, (byte)r.Scope)))
+					return false;
+				List<StoredNumericAiRule> list =
+					r.Scope == AiScope.World ? worldNumeric : sessionNumeric;
+				if (list.Count >= MaxTypeRules)
+					return false;
+				list.Add(new StoredNumericAiRule
+				{
+					Mod = mod, Name = name, Values = r.Values
+				});
+			}
 			WorldHostileRules.Clear();
 			WorldHostileRules.AddRange(worldHostile);
 			WorldTownRules.Clear();
@@ -984,7 +1066,13 @@ namespace MoonlitNeighbors.Common.Systems
 			AiPolicy.Session.All = snapshot.SessionHostileAll;
 			FriendlyPolicy.SessionTownAll = snapshot.SessionTownAll;
 			FriendlyPolicy.SessionCritterAll = snapshot.SessionCritterAll;
+			WorldNumericRules.Clear();
+			WorldNumericRules.AddRange(worldNumeric);
+			SessionNumericRules.Clear();
+			SessionNumericRules.AddRange(sessionNumeric);
 			CompileWorld(); // bumps the revision exactly once
+			CompileNumericRules(WorldNumericRules, WorldNumeric);
+			CompileNumericRules(SessionNumericRules, SessionNumeric);
 			CompileSessionHostile();
 			CompileFriendlyList(SessionTownRules, 2, true);
 			CompileFriendlyList(SessionCritterRules, 2, false);

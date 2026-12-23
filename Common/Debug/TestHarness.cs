@@ -3696,6 +3696,108 @@ namespace MoonlitNeighbors.Common.Debug
 					AiMutationSystem.TryApplySnapshotForTest(new AiSnapshotData(),
 						AiMutationSystem.SnapshotRevision + 1) &&
 					AiSettingsSystem.StoredRuleCount == 0);
+
+				// Numeric rules travel with the snapshot (#98):
+				// world+session values collect whole, an empty
+				// snapshot clears stale local numeric state, and
+				// re-applying restores value and source layer.
+				AiSettingsSystem.SetWorldNumericRule(slime,
+					NumericAiField.HungerRatePer60Ticks, 2.5f);
+				AiSettingsSystem.SetSessionNumericRule(slime,
+					NumericAiField.PursuitTicks, 600f);
+				bool numericCollected =
+					AiSettingsSystem.TryCollectSnapshot(
+						out AiSnapshotData numericSnapshot) &&
+					numericSnapshot.NumericRules.Count == 2;
+				bool numericCleared =
+					AiMutationSystem.TryApplySnapshotForTest(
+						new AiSnapshotData(),
+						AiMutationSystem.SnapshotRevision + 1) &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.HungerRatePer60Ticks,
+						out ResolvedNumericAiValue clearedHunger) &&
+					clearedHunger.Source != NumericAiSource.World &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.PursuitTicks,
+						out ResolvedNumericAiValue clearedPursuit) &&
+					clearedPursuit.Source != NumericAiSource.Session;
+				Check("numeric-roundtrip", numericCollected &&
+					numericCleared &&
+					AiMutationSystem.TryApplySnapshotForTest(numericSnapshot,
+						AiMutationSystem.SnapshotRevision + 1) &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.HungerRatePer60Ticks,
+						out ResolvedNumericAiValue hunger) &&
+					hunger.Value == 2.5f &&
+					hunger.Source == NumericAiSource.World &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.PursuitTicks,
+						out ResolvedNumericAiValue pursuit) &&
+					pursuit.Value == 600f &&
+					pursuit.Source == NumericAiSource.Session);
+
+				// An invalid numeric value rejects the whole
+				// snapshot: no categorical rule lands either.
+				var badNumeric = new AiSnapshotData();
+				badNumeric.Rules.Add(new AiChangeRequest
+				{
+					Type = guide, Kind = AiRuleKind.Town,
+					Scope = AiScope.World,
+					Setting = (int)TownSetting.Vanilla
+				});
+				var badValues = default(NumericAiValues);
+				badValues.Set(NumericAiField.HungerRatePer60Ticks,
+					new NumericAiValue { IsSet = true, Value = float.NaN });
+				badNumeric.NumericRules.Add(new AiSnapshotNumericRule
+				{
+					Type = slime, Scope = AiScope.World, Values = badValues
+				});
+				Check("numeric-invalid-rejects-whole",
+					!AiMutationSystem.TryApplySnapshotForTest(badNumeric,
+						AiMutationSystem.SnapshotRevision + 1) &&
+					FriendlyPolicy.TownTypeRule(1, guide) ==
+						TownSetting.Inherit &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.HungerRatePer60Ticks,
+						out ResolvedNumericAiValue keptHunger) &&
+					keptHunger.Value == 2.5f &&
+					keptHunger.Source == NumericAiSource.World);
+
+				// A packet truncated inside the numeric section
+				// (or carrying trailing bytes) applies nothing.
+				bool truncatedNumericKeptState;
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					for (int i = 0; i < 6; i++)
+						bw.Write((byte)0);
+					bw.Write((short)0); // no categorical rules
+					bw.Write((short)1); // promises one numeric rule...
+					bw.Write(slime);
+					bw.Write((byte)AiScope.World);
+					bw.Write((byte)1); // ...one field, then the stream ends
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					var readSnapshot = typeof(AiMutationSystem).GetMethod(
+						"ReadSnapshot",
+						System.Reflection.BindingFlags.NonPublic |
+						System.Reflection.BindingFlags.Static);
+					if (readSnapshot == null)
+						truncatedNumericKeptState = false;
+					else
+					{
+						readSnapshot.Invoke(null, new object[] { br });
+						truncatedNumericKeptState =
+							AiSettingsSystem.TryResolveNumericValue(slime,
+								NumericAiField.HungerRatePer60Ticks,
+								out ResolvedNumericAiValue afterTruncated) &&
+							afterTruncated.Value == 2.5f &&
+							afterTruncated.Source == NumericAiSource.World;
+					}
+				}
+				Check("numeric-truncated-keeps-state",
+					truncatedNumericKeptState);
 			}
 			catch (Exception e)
 			{
