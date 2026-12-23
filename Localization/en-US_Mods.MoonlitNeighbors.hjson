@@ -9,6 +9,7 @@ Mods: {
 			ForecastFirstNight: Night falls and the town settles in. Watch the treeline; not everything approaches directly.
 			ForecastAttention: The wilds may be paying attention to this place.
 			RaidDawnRetreat: Dawn is coming, and the raid is pulling back.
+			RaidCalmRetreat: The pressure lifts, and the raid is pulling back.
 			RaidBreakingOff: The raid is breaking off.
 			RaidTownHeld: The town held, and the raiders left some coin behind.
 			LeaderBackRemembers: "{0} is back, and still remembers {1}."
@@ -103,6 +104,10 @@ Mods: {
 				RaidsEnabled: {
 					Label: Raids
 					Tooltip: The raid system. Turn off to stop raids and rewards completely; does not affect probes or other systems. On by default.
+				}
+				CalmEndsActiveRaid: {
+					Label: Calm ends an active raid
+					Tooltip: What switching to Calm (or applying the Cozy builder preset) does to a raid already running. Off: the raid finishes on its own terms and Calm only stops new raids. On: the raid winds down at once, no further waves, survivors pull back and leave. Off by default.
 				}
 				ProbeRaidRewardsNarrationEnabled: {
 					Label: Probe/raid rewards and narration

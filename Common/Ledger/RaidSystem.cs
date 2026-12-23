@@ -268,7 +268,23 @@ namespace MoonlitNeighbors.Common.Ledger
 				wasDayTime = Main.dayTime;
 				lastTime = Main.time;
 				if (raidActive)
+				{
+					// CalmEndsActiveRaid: Calm is a real off path
+					// for a raid already running, not just for
+					// the next schedule. Wind down through the
+					// dawn forced-retreat path -- waves stop,
+					// survivors pull back, 20s later they
+					// despawn and EndRaid settles the ledger
+					// exactly as a dawn ending does. Toggle
+					// off keeps the old behaviour whole: the
+					// raid finishes on its own terms.
+					if (config != null && ShouldWindDownOnCalm(
+							calm: true,
+							calmEndsActiveRaid: config.CalmEndsActiveRaid,
+							raidActive, forcedRetreat))
+						BeginForcedRetreat("RaidCalmRetreat");
 					UpdateRaid(ledger);
+				}
 				return;
 			}
 
@@ -866,6 +882,34 @@ namespace MoonlitNeighbors.Common.Ledger
 				? null : playerKey;
 		}
 
+		// Pure gate for the Calm wind-down, fixture-provable
+		// without a live world: every condition is required,
+		// and an already-forced retreat never re-triggers
+		// (its despawn deadline already stands).
+		internal static bool ShouldWindDownOnCalm(bool calm,
+			bool calmEndsActiveRaid, bool raidActive,
+			bool forcedRetreat) =>
+			calm && calmEndsActiveRaid && raidActive
+			&& !forcedRetreat;
+
+		// The one forced-retreat path, shared by the dawn /
+		// hard-deadline ending and the Calm wind-down: waves
+		// die, the squad pulls back, and UpdateRaid despawns
+		// survivors and ends the raid 20s later.
+		private void BeginForcedRetreat(string announceKey)
+		{
+			forcedRetreat = true;
+			retreating = true;
+			wavesLeft = 0;
+			forceEndTick = (int)Main.GameUpdateCount + 60 * 20;
+			foreach (NPC npc in squad)
+			{
+				if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
+					npc.GetGlobalNPC<RaidNPC>().Retreating = true;
+			}
+			Announce(Loc.M(announceKey));
+		}
+
 		private void UpdateRaid(ThreatLedger ledger)
 		{
 			int now = (int)Main.GameUpdateCount;
@@ -875,18 +919,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			// block raids, barricade restore, or the night forever.
 			if (!forcedRetreat && (Main.dayTime
 				|| now - raidStartTick > 60 * 60 * 4))
-			{
-				forcedRetreat = true;
-				retreating = true;
-				wavesLeft = 0;
-				forceEndTick = now + 60 * 20;
-				foreach (NPC npc in squad)
-				{
-					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
-						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
-				}
-				Announce(Loc.M("RaidDawnRetreat"));
-			}
+				BeginForcedRetreat("RaidDawnRetreat");
 			if (forcedRetreat && now >= forceEndTick)
 			{
 				foreach (NPC npc in squad)
