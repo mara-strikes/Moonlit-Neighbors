@@ -60,6 +60,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHEXPIRY") == "1";
 		private static bool WatchFacingMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHFACING") == "1";
+		private static bool CatalogResetMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_CATALOGRESET") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -69,7 +71,7 @@ namespace MoonlitNeighbors.Common.Debug
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || IdleLightMode || PressureMode || WoundMode ||
-			WatchExpiryMode || WatchFacingMode ||
+			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -376,6 +378,133 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 			Log($"WOUNDRESPONSEFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
+		}
+
+		// #152 catalog world-boundary reset: dirty every piece
+		// of editor state the acceptance criteria name, run the
+		// reset on an uninitialized state (panel never opened /
+		// closed before exit), and assert nothing world-specific
+		// survives. Same-world close/reopen never calls this
+		// reset, so deliberate reopen behaviour is preserved by
+		// construction; the rig pass covers panel open vs closed
+		// and a different server role.
+		private static void RunCatalogResetFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGRESETFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGRESETFIXTURE FAIL {name}"); }
+			}
+			const System.Reflection.BindingFlags priv =
+				System.Reflection.BindingFlags.NonPublic |
+				System.Reflection.BindingFlags.Instance;
+			try
+			{
+				var state = new CatalogUIState();
+				void Set(string field, object value) =>
+					typeof(CatalogUIState).GetField(field, priv)
+						.SetValue(state, value);
+				object Get(string field) =>
+					typeof(CatalogUIState).GetField(field, priv)
+						.GetValue(state);
+
+				// World A: World scope, staged unapplied edit,
+				// focused search, selection, live snapshot,
+				// pending paste preview and marked targets.
+				Set("query", "zombie");
+				typeof(CatalogUIState).GetProperty("SearchFocused")
+					.SetValue(state, true);
+				Set("filterCategory", CreatureCategory.Hostile);
+				Set("filterRecent", true);
+				Set("filterChanged", true);
+				Set("filterMod", "SomeMod");
+				Set("scroll", 5);
+				Set("selectedType", 123);
+				Set("liveType", 123);
+				Set("liveAiStyle", 7);
+				Set("selectedEntryIndex", 3);
+				Set("hasSelection", true);
+				Set("scope", AiScope.World);
+				Set("pendingSetting", 4);
+				Set("pendingPaste", new AiChangeRequest[1]);
+				Set("pendingPreview", "Paste preview (World):");
+				Set("lastSentOperation", "Undo");
+				Set("lastAckSerial", -999);
+				((System.Collections.Generic.List<int>)Get("results"))
+					.Add(3);
+				var marks = (CatalogClipboard.PasteSelection)
+					Get("pasteSelection");
+				marks.Toggle(new CatalogClipboard.PasteTarget
+				{
+					Type = 123,
+					Category = CreatureCategory.Hostile,
+					Known = true
+				});
+				CatalogClipboard.CopyFrom(0, CreatureCategory.Hostile);
+				Check("dirty-state-staged",
+					state.SearchFocused && marks.Count == 1 &&
+					CatalogClipboard.Copied.Has);
+
+				// World exit (panel closed / never initialized
+				// here): reset must not throw and must clear all.
+				state.ResetWorldBoundary();
+				CatalogClipboard.Clear();
+
+				Check("search-cleared-and-unfocused",
+					(string)Get("query") == "" && !state.SearchFocused);
+				Check("scope-reset-to-session",
+					(AiScope)Get("scope") == AiScope.Session);
+				Check("selection-cleared",
+					!(bool)Get("hasSelection") &&
+					(int)Get("selectedType") == 0 &&
+					(int)Get("selectedEntryIndex") == -1);
+				Check("pending-value-cleared",
+					(int)Get("pendingSetting") == 0);
+				Check("pending-paste-and-preview-cleared",
+					Get("pendingPaste") == null &&
+					(string)Get("pendingPreview") == "");
+				Check("marked-targets-cleared", marks.Count == 0);
+				Check("clipboard-invalidated",
+					!CatalogClipboard.Copied.Has);
+				Check("live-snapshot-cleared",
+					(int)Get("liveType") == -1 &&
+					(int)Get("liveAiStyle") == 0 &&
+					Get("liveTraits").Equals(default(EnemyTraits)));
+				Check("filters-and-scroll-reset",
+					(CreatureCategory)Get("filterCategory") ==
+						CreatureCategory.None &&
+					!(bool)Get("filterRecent") &&
+					!(bool)Get("filterChanged") &&
+					Get("filterMod") == null &&
+					(int)Get("scroll") == 0 &&
+					((System.Collections.Generic.List<int>)
+						Get("results")).Count == 0);
+				Check("stale-ack-not-replayed",
+					(string)Get("lastSentOperation") == "Apply" &&
+					(int)Get("lastAckSerial") ==
+						AiMutationSystem.AckSerial);
+				Check("render-caches-invalidated",
+					Get("lastRowQuery") == null &&
+					Get("lastDetailQuery") == null &&
+					Get("lastSearchText") == null &&
+					(int)Get("lastRowSelected") == -1 &&
+					(int)Get("lastDetailSelected") == -1);
+
+				// Idempotent: a second boundary (ClearWorld on
+				// load after OnWorldUnload on exit) is a no-op.
+				state.ResetWorldBoundary();
+				Check("reset-idempotent",
+					(AiScope)Get("scope") == AiScope.Session &&
+					!state.SearchFocused &&
+					!(bool)Get("hasSelection"));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CATALOGRESETFIXTURE EXCEPTION: " + e);
+			}
+			Log($"CATALOGRESETFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// Idle light seeking fixtures: not yet implemented.
@@ -4409,6 +4538,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (WoundMode) { RunWoundFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
+			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
