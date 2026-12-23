@@ -45,7 +45,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		AmbientOnlyCap, // unknown / unsupported: at most Instinct
 		SlimeFamily,   // slime aiStyle or tiny body: at most Instinct
 		CapabilityCap, // deliberate promotion beyond compatible traits
-		PlayerCap      // explicit player cap, applied after leader floor
+		PlayerCap,     // explicit player cap, applied after leader floor
+		Protected      // segment / event / boss instance: no promotion
 	}
 
 	// Coarse creature group for group-level rules. Derived from
@@ -316,6 +317,21 @@ namespace MoonlitNeighbors.Common.NPCs
 				!traits.IsSegment && !traits.IsEventEnemy &&
 				aiStyle != 1 && traits.LifeMax >= 40)
 				result.Tier = Intelligence.Cunning;
+
+			// Segment, event and boss instances are protected
+			// (#73): a deliberate rule may demote or release
+			// them, but never promote them above their native
+			// tier. The AmbientOnly capability cap alone would
+			// still lift a native-Dumb segment to Instinct, and
+			// steering a worm segment or event prop fights the
+			// encounter script. Instance flags are read from
+			// traits per call, never cached by type.
+			if ((traits.IsSegment || traits.IsEventEnemy ||
+					traits.IsBoss) && result.Tier > nativeTier)
+			{
+				result.Tier = nativeTier;
+				result.Clamp = PolicyClamp.Protected;
+			}
 
 			// Capability cap clamps deliberate promotions (and
 			// a floor that would exceed what the body supports).

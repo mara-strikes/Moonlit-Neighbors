@@ -335,6 +335,73 @@ namespace MoonlitNeighbors.Common.Debug
 					p.Tier == Intelligence.Instinct &&
 					p.Clamp == PolicyClamp.PlayerCap);
 
+				// Within one layer: group beats all, type beats
+				// group (#73 precedence, same-layer half).
+				AiPolicy.Server.All = HostileSetting.Instinct;
+				AiPolicy.Server.Groups[(int)AiGroup.Humanoid] =
+					HostileSetting.Cunning;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Dumb, false, HostileSetting.Inherit);
+				Check("group-over-all-same-layer",
+					p.Tier == Intelligence.Cunning &&
+					p.SourceKind == PolicySourceKind.Group);
+				AiPolicy.Server.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Tactician });
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Dumb, false, HostileSetting.Inherit);
+				Check("type-over-group-same-layer",
+					p.Tier == Intelligence.Tactician &&
+					p.SourceKind == PolicySourceKind.Type);
+				AiPolicy.Server.Compile(100, null, null);
+				AiPolicy.Server.Groups[(int)AiGroup.Humanoid] =
+					HostileSetting.Inherit;
+				AiPolicy.Server.All = HostileSetting.Tactician;
+
+				// Passive safety exclusion beats a Tactician rule.
+				var passive = Fighter();
+				passive.Attack = AttackStyle.Passive;
+				p = AiPolicy.Resolve(42, 0, passive,
+					Intelligence.Cunning, true, HostileSetting.Inherit);
+				Check("passive-beats-rule", p.Released &&
+					p.Clamp == PolicyClamp.Passive);
+
+				// Segments and event enemies are protected: a
+				// deliberate Tactician rule (and the leader floor)
+				// never promotes them above native, though the
+				// AmbientOnly cap alone would allow Instinct.
+				var segment = Fighter();
+				segment.Handling = Handling.AmbientOnly;
+				segment.IsSegment = true;
+				p = AiPolicy.Resolve(42, 0, segment,
+					Intelligence.Dumb, true, HostileSetting.Inherit);
+				Check("segment-no-promotion",
+					p.Tier == Intelligence.Dumb && !p.Released &&
+					p.Clamp == PolicyClamp.Protected);
+				var eventEnemy = Fighter();
+				eventEnemy.IsEventEnemy = true;
+				p = AiPolicy.Resolve(42, 0, eventEnemy,
+					Intelligence.Instinct, true, HostileSetting.Inherit);
+				Check("event-no-promotion",
+					p.Tier == Intelligence.Instinct &&
+					p.Clamp == PolicyClamp.Protected);
+
+				// Protection blocks promotion only: an explicit
+				// demotion of a protected instance still applies.
+				AiPolicy.Server.All = HostileSetting.Instinct;
+				p = AiPolicy.Resolve(42, 0, segment,
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("segment-demotion-allowed",
+					p.Tier == Intelligence.Instinct &&
+					p.Clamp == PolicyClamp.None);
+				AiPolicy.Server.All = HostileSetting.Inherit;
+
+				// A Vanilla player cap releases outright.
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Vanilla);
+				Check("player-cap-vanilla-releases", p.Released &&
+					p.Tier == Intelligence.Dumb &&
+					p.Clamp == PolicyClamp.PlayerCap);
+
 				// Orphaned / invalid type ids never index blindly.
 				AiPolicy.World.Compile(10, new[] { -3, 999 },
 					new[] { HostileSetting.Tactician, HostileSetting.Tactician });
