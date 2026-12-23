@@ -156,6 +156,10 @@ Mods: {
 					Label: Tower defence
 					Tooltip: Active defence play. Lit campfires and lanterns slow raiders, doors barricade during raids and reopen after. Off keeps defence ambient: walls and traps still count, nothing changes your doors. Optional experimental, OFF by default; the Hold the Town preset turns it on.
 				}
+				PassiveDefenceRewardsEnabled: {
+					Label: Passive defence rewards
+					Tooltip: Walls and traps near town passively shrink raid squads, raise raid payout, and pay a defence bonus when the town holds. Turn off and the rating buys nothing: budgets and payout are unscaled and no bonus coin drops. Active tower defence is unchanged. On by default.
+				}
 				AffinitiesEnabled: {
 					Label: Affinities
 					Tooltip: Enemies have tastes. Hallow things love light, dungeon things hate it, ocean things want water, underworld things shrug at lava. They drift toward what they like and out of what they hate. Dumb enemies barely care. Off means no environmental taste at all. Optional experimental, on by default; off leaves the core enemy AI game intact.

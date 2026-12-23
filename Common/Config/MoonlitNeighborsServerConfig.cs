@@ -248,6 +248,20 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(false)]
 		public bool TowerDefenceEnabled;
 
+		// Passive defence rewards: the ambient defence rating
+		// (walls/traps near town) shrinking raid budgets,
+		// raising raid payout, and paying the defence bonus
+		// coin. This runs on every preset, tower defence or
+		// not, so it needs its own off path. Off removes
+		// those rewards whole; active tower defence
+		// (beacons, barricades, mid-raid tribute) and the
+		// rating scan itself are unchanged. Default on.
+		// Not in the preset bundle (like FriendlyAIEnabled):
+		// applying a preset must not silently re-enable a
+		// kill switch the host turned off.
+		[DefaultValue(true)]
+		public bool PassiveDefenceRewardsEnabled;
+
 		// Default on.
 		[DefaultValue(true)]
 		public bool AffinitiesEnabled;

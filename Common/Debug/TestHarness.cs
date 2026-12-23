@@ -1291,6 +1291,7 @@ namespace MoonlitNeighbors.Common.Debug
 			RunAffinityFixtures();
 			RunSnapshotFixtures();
 			RunRewardsNarrationFixtures();
+			RunPassiveDefenceRewardsFixtures();
 		}
 
 		// #124 fixtures: a per-creature row replaces only its
@@ -1654,6 +1655,80 @@ namespace MoonlitNeighbors.Common.Debug
 				config.RaidsEnabled = priorRaids;
 			}
 			Log($"REWARDNARRATIONFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// Passive defence rewards fixtures: on = current
+		// behaviour (rating shrinks budgets, raises payout,
+		// pays bonus gold), off = rewards absent whole
+		// (multipliers exactly 1, bonus exactly 0 at any
+		// rating), and neither state touches the active
+		// tower defence switch. Live config is restored.
+		private static void RunPassiveDefenceRewardsFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"PASSIVEDEFENCEFIXTURE PASS {name}"); }
+				else { fail++; Log($"PASSIVEDEFENCEFIXTURE FAIL {name}"); }
+			}
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool priorRewards = config.PassiveDefenceRewardsEnabled;
+			bool priorTower = config.TowerDefenceEnabled;
+			try
+			{
+				var field = typeof(MoonlitNeighborsServerConfig)
+					.GetField(nameof(
+						MoonlitNeighborsServerConfig.PassiveDefenceRewardsEnabled));
+				var defaults = field?.GetCustomAttributes(
+					typeof(System.ComponentModel.DefaultValueAttribute),
+					false);
+				Check("default-on",
+					defaults != null && defaults.Length == 1
+					&& ((System.ComponentModel.DefaultValueAttribute)
+						defaults[0]).Value is true);
+				Check("on-budget-shrinks",
+					DefenceSystem.BudgetMultiplierFor(true, 1f) == 0.75f
+					&& DefenceSystem.BudgetMultiplierFor(true, 0f) == 1f);
+				Check("on-payout-raises",
+					DefenceSystem.PayoutMultiplierFor(true, 1f) == 1.5f
+					&& DefenceSystem.PayoutMultiplierFor(true, 0f) == 1f);
+				Check("on-bonus-pays",
+					DefenceSystem.BonusGoldFor(true, 1f) == 4
+					&& DefenceSystem.BonusGoldFor(true, 0.25f) == 1
+					&& DefenceSystem.BonusGoldFor(true, 0.24f) == 0);
+				Check("off-budget-unscaled",
+					DefenceSystem.BudgetMultiplierFor(false, 1f) == 1f
+					&& DefenceSystem.BudgetMultiplierFor(false, 0.5f) == 1f);
+				Check("off-payout-unscaled",
+					DefenceSystem.PayoutMultiplierFor(false, 1f) == 1f
+					&& DefenceSystem.PayoutMultiplierFor(false, 0.5f) == 1f);
+				Check("off-bonus-absent",
+					DefenceSystem.BonusGoldFor(false, 1f) == 0
+					&& DefenceSystem.BonusGoldFor(false, 0.25f) == 0);
+				config.TowerDefenceEnabled = true;
+				config.PassiveDefenceRewardsEnabled = true;
+				Check("config-on-rewards-on",
+					DefenceSystem.PassiveRewardsEnabled);
+				config.PassiveDefenceRewardsEnabled = false;
+				Check("config-off-rewards-off",
+					!DefenceSystem.PassiveRewardsEnabled);
+				Check("off-live-multipliers-one",
+					DefenceSystem.BudgetMultiplier == 1f
+					&& DefenceSystem.PayoutMultiplier == 1f);
+				Check("off-tower-defence-untouched",
+					config.TowerDefenceEnabled);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("PASSIVEDEFENCEFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				config.PassiveDefenceRewardsEnabled = priorRewards;
+				config.TowerDefenceEnabled = priorTower;
+			}
+			Log($"PASSIVEDEFENCEFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)

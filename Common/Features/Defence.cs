@@ -26,10 +26,13 @@ namespace MoonlitNeighbors.Common.Features
 	//     block-agnostic. Any solid tile counts, any wall counts,
 	//     modded blocks we do not recognise are neutral, never a
 	//     penalty. Nonsense layouts are towns too.
-	//   - BudgetMultiplier / PayoutMultiplier hooks for RaidSystem.
-	//     RaidSystem does not read them yet (flagged for integration);
-	//     the payout bonus is also self-applied here when a raid ends,
-	//     so a defended town sees the reward either way.
+	//   - BudgetMultiplier / PayoutMultiplier hooks for RaidSystem,
+	//     and the payout bonus self-applied here when a raid ends,
+	//     so a defended town sees the reward either way. These
+	//     passive rewards are one switch
+	//     (PassiveDefenceRewardsEnabled, default on): off, the
+	//     rating still scans but buys nothing -- budgets and
+	//     payout are unscaled and no bonus coin drops.
 	//
 	// What only runs on the Hold the Town preset (opt-in active play):
 	//   - Alarm/ward beacons: lit campfires and lanterns near town.
@@ -50,6 +53,7 @@ namespace MoonlitNeighbors.Common.Features
 		private int seenRaidId;
 		private bool boughtOff;
 		private float ratingAtRaidStart;
+		private bool passiveRewardsAtRaidStart = true;
 		// Copper actually paid by the defence bonus for the last
 		// raid, so Fun's top-up subtracts reality, not a re-read
 		// of a rating that may have moved since.
@@ -100,11 +104,37 @@ namespace MoonlitNeighbors.Common.Features
 		// max the rating by volume alone.
 		public static float DefenceRating { get; private set; }
 
+		// Passive defence rewards switch (server config,
+		// default on). Read live from config, not the preset
+		// bundle, so presets never re-enable it.
+		public static bool PassiveRewardsEnabled =>
+			ModContent.GetInstance<MoonlitNeighborsServerConfig>()
+				?.PassiveDefenceRewardsEnabled ?? true;
+
+		// Pure gates, fixture-provable without a live world:
+		// on = current behaviour, off = rewards absent whole
+		// (multipliers exactly 1, bonus exactly 0), never
+		// scaled down or quieted.
+		internal static float BudgetMultiplierFor(
+			bool rewardsEnabled, float rating) =>
+			rewardsEnabled ? 1f - 0.25f * rating : 1f;
+
+		internal static float PayoutMultiplierFor(
+			bool rewardsEnabled, float rating) =>
+			rewardsEnabled ? 1f + 0.5f * rating : 1f;
+
+		internal static int BonusGoldFor(
+			bool rewardsEnabled, float rating) =>
+			rewardsEnabled && rating >= 0.25f
+				? Math.Max(1, (int)(rating * 4f)) : 0;
+
 		// Hooks for RaidSystem integration. Defence respected:
 		// up to 25% smaller budgets, up to 50% better payout.
 		// Never zero budget: no layout escapes trouble.
-		public static float BudgetMultiplier => 1f - 0.25f * DefenceRating;
-		public static float PayoutMultiplier => 1f + 0.5f * DefenceRating;
+		public static float BudgetMultiplier =>
+			BudgetMultiplierFor(PassiveRewardsEnabled, DefenceRating);
+		public static float PayoutMultiplier =>
+			PayoutMultiplierFor(PassiveRewardsEnabled, DefenceRating);
 
 		public static bool TowerDefenceActive =>
 			Presets.Current.TowerDefenceEnabled;
@@ -450,6 +480,11 @@ namespace MoonlitNeighbors.Common.Features
 		{
 			boughtOff = false;
 			ratingAtRaidStart = DefenceRating;
+			// Snapshot with the rating: Fun snapshots the
+			// payout multiplier at raid start too, so a
+			// mid-raid toggle flip cannot split the bonus
+			// from the top-up maths for this raid.
+			passiveRewardsAtRaidStart = PassiveRewardsEnabled;
 			LastBonusPaidCopper = 0;
 			if (!TowerDefenceActive)
 				return;
@@ -472,12 +507,16 @@ namespace MoonlitNeighbors.Common.Features
 				>= Math.Max(2, RaidSystem.LastSpawned / 2);
 			// The defence bonus is a raid reward and its line
 			// is raid narration: both belong to the layer.
-			// Barricades/restore above are mechanics and stay.
-			if (ratingAtRaidStart >= 0.25f && !boughtOff
+			// It is also a passive defence reward, so the
+			// passive-rewards switch (snapshotted at raid
+			// start) removes it whole. Barricades/restore
+			// above are mechanics and stay either way.
+			int gold = BonusGoldFor(passiveRewardsAtRaidStart,
+				ratingAtRaidStart);
+			if (gold > 0 && !boughtOff
 				&& !RaidSystem.LastBoughtOff && townHeld
 				&& ProbeRaidLayer.Enabled)
 			{
-				int gold = Math.Max(1, (int)(ratingAtRaidStart * 4f));
 				LastBonusPaidCopper = gold * 10000;
 				Item.NewItem(new EntitySource_Misc("MoonlitNeighborsDefenceBonus"),
 					anchor, ItemID.GoldCoin, gold);
