@@ -149,10 +149,20 @@ so read it top-down:
    cancel another system's order. The assignment cooldown
    survives. No report is credited on any cancel path, and
    because the phase is `None` the report can never land later.
-3. **Being noticed ends Watch early.** Closing inside 520px, or
-   facing the watcher inside 700px with a snapshot older than 60
-   ticks, flips Watch to Withdraw. See the open issues below before
-   trusting the facing half of that check.
+3. **Being noticed ends Watch early.** Closing inside 520px flips
+   Watch to Withdraw immediately (the preserved close exit).
+   Facing the watcher at 520-700px also flips it, but only after
+   a separate 60-tick watch dwell clock started at `BeginWatch`
+   and only on an observable facing cue: the existing Perception
+   verdict must be `Perceived` (light range and line of sight, so
+   a wall, darkness or a lost track cannot trigger it) or
+   `Disabled` (mutual darkness off, i.e. vanilla). The dwell is
+   deliberately not the perception snapshot age (#153): PostAI
+   refreshes the snapshot whenever the player is perceived, so an
+   age test could never fire for a continuously visible player
+   and could fire through cover on a stale snapshot. No new light
+   sampling is added; the gate reuses the verdict already
+   computed that think.
 4. **Death credits nothing.** There is no `OnKill` in Sauce.cs;
    killing the watcher before Withdraw completes means the report
    never lands. That is the counterplay, same as killing a scout.
@@ -200,7 +210,15 @@ set its policy rule to Vanilla: `AiPolicy.Resolve` then returns
 
 ## 7. Reproducing one encounter by hand
 
-`WATCHEXPIRYFIXTURE` in `Common/Debug/TestHarness.cs`
+`WATCHFACINGFIXTURE` in `Common/Debug/TestHarness.cs`
+(`HYSTEST_WATCHFACING=1`) covers the noticed-facing gate
+(#153): at 600px with continuous visibility, facing away then
+turning after the dwell withdraws exactly once on the turn tick;
+continuous facing withdraws at begin + dwell; wall, darkness
+and lost track (cue unobservable) never withdraw until the cue
+becomes observable; under 520px the close exit is immediate;
+at 700px and beyond facing never withdraws.
+`WATCHEXPIRYFIXTURE` in the same file
 (`HYSTEST_WATCHEXPIRY=1`) covers the expiry gate (#154): each
 eligibility condition flipped just before the final update,
 attention and `ArcDeaths` checked separately, player slot reuse,
@@ -227,12 +245,10 @@ encounter below is still a manual recipe:
 
 ## Open issues on this path, unresolved until tested
 
-- [#153](https://github.com/mara-strikes/Moonlit-Neighbors/issues/153).
-  Turning to face a visible watcher may reset the very snapshot
-  age the noticed check reads (`perception.AgeTicks(now) > 60`),
-  because the perception refresh runs before the noticed check in
-  the same think. The facing branch above is described as written,
-  not as verified.
+- [#153](https://github.com/mara-strikes/Moonlit-Neighbors/issues/153)
+  is addressed by the dwell-clock gate in section 4.3 and
+  `WATCHFACINGFIXTURE`; the live encounter feel is still
+  unverified until played (see below).
 - [#154](https://github.com/mara-strikes/Moonlit-Neighbors/issues/154).
   Withdrawal is credited on timer expiry alone, without validating
   that the watcher actually withdrew. The guard-order description in
@@ -242,7 +258,6 @@ encounter below is still a manual recipe:
 
 This guide was written from source at the verified SHA. The manual
 recipe in section 7 has not been run against a live tModLoader rig
-by its author, the noticed-facing branch is under #153, and report
-crediting is under #154. Treat timings, distances, and chances as
-read from code; treat any claim about how an encounter *feels* as
+by its author, and report crediting is under #154. Treat timings, distances, and chances
+as read from code; treat any claim about how an encounter *feels* as
 unverified until someone plays it.

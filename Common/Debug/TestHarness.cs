@@ -58,6 +58,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_WOUND") == "1";
 		private static bool WatchExpiryMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHEXPIRY") == "1";
+		private static bool WatchFacingMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_WATCHFACING") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -67,7 +69,7 @@ namespace MoonlitNeighbors.Common.Debug
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || IdleLightMode || PressureMode || WoundMode ||
-			WatchExpiryMode ||
+			WatchExpiryMode || WatchFacingMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -1768,6 +1770,7 @@ namespace MoonlitNeighbors.Common.Debug
 			RunPassiveDefenceRewardsFixtures();
 			RunCalmRaidFixtures();
 			RunWatchExpiryFixtures();
+			RunWatchFacingFixtures();
 		}
 
 		// #124 fixtures: a per-creature row replaces only its
@@ -2215,6 +2218,141 @@ namespace MoonlitNeighbors.Common.Debug
 		// The ledger here mirrors ReportEscape's two credits
 		// (attention +0.8 hardmode, ArcDeaths -0.5 floored -2)
 		// so both are checked separately without a live world.
+
+		// #153 fixtures: the noticed-facing gate runs on its own
+		// dwell clock, not the perception snapshot age (which a
+		// continuously visible player refreshes every think, so
+		// the old AgeTicks test could never fire, while a stale
+		// snapshot could fire through cover). Each case steps
+		// tick by tick at 600 px unless named otherwise and
+		// records the exact transition tick. cueObservable is
+		// the existing Perception verdict (Perceived/Disabled);
+		// wall, darkness and lost track all arrive as false, so
+		// the fixture needs no light sampling of its own.
+		private static void RunWatchFacingFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"WATCHFACINGFIXTURE PASS {name}"); }
+				else { fail++; Log($"WATCHFACINGFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// Face away through the dwell, then turn at tick
+				// 200: exactly one withdrawal, on the turn tick.
+				WatchFacing w = WatchFacing.Begin(100);
+				int transitions = 0, transitionTick = -1;
+				for (int now = 100; now <= 260; now++)
+				{
+					bool facing = now >= 200;
+					if (w.Observe(now, 600f, facing, true))
+					{
+						transitions++;
+						transitionTick = now;
+					}
+				}
+				Check("600px-turn-after-dwell-one-withdrawal",
+					transitions == 1);
+				Check("600px-transition-tick-is-turn-tick",
+					transitionTick == 200);
+
+				// Continuously visible and facing from the start
+				// (the case the snapshot-age test could never
+				// fire on): withdrawal at begin + dwell, not
+				// before, and only once.
+				w = WatchFacing.Begin(100);
+				transitions = 0; transitionTick = -1;
+				for (int now = 100; now <= 260; now++)
+					if (w.Observe(now, 600f, true, true))
+					{
+						transitions++;
+						transitionTick = now;
+					}
+				Check("600px-continuous-facing-one-withdrawal",
+					transitions == 1);
+				Check("600px-continuous-transition-at-dwell",
+					transitionTick == 100 + WatchFacing.DwellTicks);
+
+				// Turn before the dwell and keep facing: the
+				// transition is the dwell tick itself.
+				w = WatchFacing.Begin(100);
+				transitionTick = -1;
+				for (int now = 100; now <= 260; now++)
+					if (w.Observe(now, 600f, now >= 130, true))
+						transitionTick = now;
+				Check("600px-early-turn-transition-at-dwell",
+					transitionTick == 100 + WatchFacing.DwellTicks);
+
+				// Wall, darkness, lost track: the cue is not
+				// observable, so facing (even turning after the
+				// dwell) never withdraws. Becoming observable
+				// while facing withdraws on that tick.
+				foreach (string name in new[]
+					{ "wall", "darkness", "lost-track" })
+				{
+					w = WatchFacing.Begin(100);
+					transitions = 0; transitionTick = -1;
+					for (int now = 100; now <= 260; now++)
+					{
+						bool observable = now >= 240;
+						if (w.Observe(now, 600f, now >= 200,
+							observable))
+						{
+							transitions++;
+							transitionTick = now;
+						}
+					}
+					Check(name + "-no-withdrawal-unobservable",
+						transitions == 1 && transitionTick == 240);
+				}
+
+				// Under 520 px: the preserved close exit fires
+				// immediately, facing or not, observable or not.
+				w = WatchFacing.Begin(100);
+				Check("under-520-close-exit-immediate",
+					w.Observe(100, 519f, false, false));
+				Check("under-520-only-once",
+					!w.Observe(101, 519f, false, false));
+
+				// Band edges: 520 px is inside the facing band,
+				// 700 px and beyond never withdraw on facing.
+				w = WatchFacing.Begin(100);
+				Check("at-520-facing-withdraws-after-dwell",
+					!w.Observe(159, 520f, true, true) &&
+					w.Observe(160, 520f, true, true));
+				w = WatchFacing.Begin(100);
+				transitions = 0;
+				for (int now = 100; now <= 400; now++)
+					if (w.Observe(now, 700f, true, true))
+						transitions++;
+				Check("at-700-no-facing-withdrawal",
+					transitions == 0);
+				w = WatchFacing.Begin(100);
+				transitions = 0;
+				for (int now = 100; now <= 400; now++)
+					if (w.Observe(now, 900f, true, true))
+						transitions++;
+				Check("over-700-no-facing-withdrawal",
+					transitions == 0);
+
+				// Facing away forever at 600 px: no withdrawal.
+				w = WatchFacing.Begin(100);
+				transitions = 0;
+				for (int now = 100; now <= 400; now++)
+					if (w.Observe(now, 600f, false, true))
+						transitions++;
+				Check("600px-facing-away-no-withdrawal",
+					transitions == 0);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("WATCHFACINGFIXTURE EXCEPTION: " + e);
+			}
+			Log($"WATCHFACINGFIXTURE DONE pass={pass} fail={fail}");
+		}
+
 		private static void RunWatchExpiryFixtures()
 		{
 			int pass = 0, fail = 0;
@@ -4270,6 +4408,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (PressureMode) { RunPressureFixtures(); return; }
 			if (WoundMode) { RunWoundFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
+			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
