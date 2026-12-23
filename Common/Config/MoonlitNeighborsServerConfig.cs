@@ -4,6 +4,7 @@ using System.ComponentModel;
 using Terraria.ModLoader.Config;
 using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.Features;
+using MoonlitNeighbors.Common.Ledger;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.Systems;
 using Terraria;
@@ -111,6 +112,21 @@ namespace MoonlitNeighbors.Common.Config
 
 		[DefaultValue(OverrideTriState.Inherit)]
 		public OverrideTriState Setting;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
+	// One sparse per-type siege door choice rule (#134).
+	// Inherit follows the all-types choice; Prefer and Avoid
+	// are the one-type exception in either direction.
+	public class DoorChoiceTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(DoorChoiceSetting.Inherit)]
+		public DoorChoiceSetting Setting;
 
 		public bool Matches(NPCDefinition other) =>
 			Npc != null && other != null && !Npc.IsUnloaded &&
@@ -305,6 +321,46 @@ namespace MoonlitNeighbors.Common.Config
 		// kill switch the host turned off.
 		[DefaultValue(true)]
 		public bool PassiveDefenceRewardsEnabled;
+
+		// Siege door choice (#134): whether an eligible raid
+		// attacker prefers or avoids an already barricaded
+		// door as its objective. Independently optional and
+		// OFF by default: off (and Inherit) is identical to
+		// current behaviour. On, Prefer biases the attacker
+		// toward a validated barricade's approach and Avoid
+		// never selects one; no tile is edited either way
+		// and protection is never overridden. Not in the
+		// preset bundle, like the passive rewards switch
+		// above: a preset must not re-enable a kill switch.
+		[DefaultValue(false)]
+		public bool DoorChoiceEnabled;
+
+		[DefaultValue(DoorChoiceSetting.Inherit)]
+		public DoorChoiceSetting DoorChoiceAll;
+
+		public List<DoorChoiceTypeRule> DoorChoiceTypeRules =
+			new List<DoorChoiceTypeRule>();
+
+		// Effective door choice for one creature type. The
+		// global switch is the kill switch; a per-type rule
+		// is the one-type exception over the all-types choice.
+		public DoorChoiceSetting DoorChoiceFor(int npcType)
+		{
+			DoorChoiceSetting perType = DoorChoiceSetting.Inherit;
+			if (DoorChoiceTypeRules != null)
+			{
+				foreach (DoorChoiceTypeRule rule in DoorChoiceTypeRules)
+				{
+					if (rule?.Npc == null || rule.Npc.IsUnloaded ||
+						rule.Npc.Type != npcType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return DoorChoice.Resolve(DoorChoiceEnabled,
+				DoorChoiceAll, perType);
+		}
 
 		// Default on.
 		[DefaultValue(true)]
@@ -615,6 +671,9 @@ namespace MoonlitNeighbors.Common.Config
 			if (!Enum.IsDefined(typeof(OverrideTriState),
 					MiningNoiseAll))
 				MiningNoiseAll = OverrideTriState.Inherit;
+			if (!Enum.IsDefined(typeof(DoorChoiceSetting),
+					DoorChoiceAll))
+				DoorChoiceAll = DoorChoiceSetting.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
