@@ -1003,7 +1003,8 @@ namespace MoonlitNeighbors.Common.Ledger
 				int coins = 2000 + squadKilled * 350;
 				if (markedAtStart)
 					coins = (int)(coins * 1.5f);
-				DropCoinsExact(anchor, coins);
+				DropCoinsExact(anchor, ProbeRaidLayer.RewardCopper(
+					ProbeRaidLayer.Enabled, coins));
 				Announce(Loc.M("RaidTownHeld"));
 			}
 
@@ -1066,8 +1067,15 @@ namespace MoonlitNeighbors.Common.Ledger
 			return line;
 		}
 
-		internal static void Announce(LocMsg line) =>
+		// Every raid line funnels through here, so the
+		// rewards/narration layer switch silences raid
+		// narration in one place; raid mechanics never read it.
+		internal static void Announce(LocMsg line)
+		{
+			if (!ProbeRaidLayer.ShouldAnnounce(ProbeRaidLayer.Enabled))
+				return;
 			Announcer.Announce(line, new Color(255, 220, 160));
+		}
 
 		private static void DropCoinsExact(Vector2 pos, int copper)
 		{

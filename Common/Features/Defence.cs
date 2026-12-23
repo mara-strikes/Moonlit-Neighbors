@@ -470,8 +470,12 @@ namespace MoonlitNeighbors.Common.Features
 			// invested; an open field earns nothing extra.
 			bool townHeld = RaidSystem.LastKilled
 				>= Math.Max(2, RaidSystem.LastSpawned / 2);
+			// The defence bonus is a raid reward and its line
+			// is raid narration: both belong to the layer.
+			// Barricades/restore above are mechanics and stay.
 			if (ratingAtRaidStart >= 0.25f && !boughtOff
-				&& !RaidSystem.LastBoughtOff && townHeld)
+				&& !RaidSystem.LastBoughtOff && townHeld
+				&& ProbeRaidLayer.Enabled)
 			{
 				int gold = Math.Max(1, (int)(ratingAtRaidStart * 4f));
 				LastBonusPaidCopper = gold * 10000;

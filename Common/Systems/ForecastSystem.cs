@@ -62,6 +62,11 @@ namespace MoonlitNeighbors.Common.Systems
 
 			if (!DirectorSystem.ServerConfig.ForecastEnabled)
 				return;
+			// The dusk line is probe/raid narration, so the
+			// rewards/narration layer switch silences it too;
+			// tonight's probe/raid decision is unaffected.
+			if (!ProbeRaidLayer.Enabled)
+				return;
 			if (DirectorSystem.ServerConfig.Level == MoonlitNeighborsLevel.Calm)
 				return;
 

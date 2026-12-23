@@ -161,6 +161,17 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool RaidsEnabled;
 
+		// The reward-and-narration layer around probes/raids, as
+		// one switch: coin payouts (raid base, defence bonus,
+		// payout top-up, scout intercept) and the probe/raid
+		// chat lines (telegraph, leader, retreat, town-held,
+		// scout, dawn, forecast) together. Off leaves probe and
+		// raid mechanics themselves untouched -- scheduling,
+		// combat, ledger memory and counterplay still run, they
+		// just pay nothing and say nothing. Default on.
+		[DefaultValue(true)]
+		public bool ProbeRaidRewardsNarrationEnabled;
+
 		[Header("PresetKnobs")]
 		[Range(0f, 2f)]
 		[Increment(0.05f)]

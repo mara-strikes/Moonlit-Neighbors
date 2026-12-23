@@ -1290,6 +1290,7 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
 			RunAffinityFixtures();
 			RunSnapshotFixtures();
+			RunRewardsNarrationFixtures();
 		}
 
 		// #124 fixtures: a per-creature row replaces only its
@@ -1593,6 +1594,66 @@ namespace MoonlitNeighbors.Common.Debug
 				AiSettingsSystem.RefreshServer();
 			}
 			Log($"SNAPSHOTFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// Probe/raid reward-and-narration layer fixtures: on =
+		// current behaviour (reward passes whole, lines
+		// announce), off = layer absent (reward zeroed, no
+		// announce), and neither state touches the probe/raid
+		// mechanics switches. Live config is restored after.
+		private static void RunRewardsNarrationFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"REWARDNARRATIONFIXTURE PASS {name}"); }
+				else { fail++; Log($"REWARDNARRATIONFIXTURE FAIL {name}"); }
+			}
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool priorLayer = config.ProbeRaidRewardsNarrationEnabled;
+			bool priorProbes = config.ProbesEnabled;
+			bool priorRaids = config.RaidsEnabled;
+			try
+			{
+				var field = typeof(MoonlitNeighborsServerConfig)
+					.GetField(nameof(
+						MoonlitNeighborsServerConfig.ProbeRaidRewardsNarrationEnabled));
+				var defaults = field?.GetCustomAttributes(
+					typeof(System.ComponentModel.DefaultValueAttribute),
+					false);
+				Check("default-on",
+					defaults != null && defaults.Length == 1
+					&& ((System.ComponentModel.DefaultValueAttribute)
+						defaults[0]).Value is true);
+				Check("on-reward-whole",
+					ProbeRaidLayer.RewardCopper(true, 2700) == 2700);
+				Check("on-announces",
+					ProbeRaidLayer.ShouldAnnounce(true));
+				Check("off-reward-absent",
+					ProbeRaidLayer.RewardCopper(false, 2700) == 0);
+				Check("off-silent",
+					!ProbeRaidLayer.ShouldAnnounce(false));
+				config.ProbesEnabled = true;
+				config.RaidsEnabled = true;
+				config.ProbeRaidRewardsNarrationEnabled = true;
+				Check("config-on-layer-on", ProbeRaidLayer.Enabled);
+				config.ProbeRaidRewardsNarrationEnabled = false;
+				Check("config-off-layer-off", !ProbeRaidLayer.Enabled);
+				Check("off-mechanics-untouched",
+					config.ProbesEnabled && config.RaidsEnabled);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("REWARDNARRATIONFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				config.ProbeRaidRewardsNarrationEnabled = priorLayer;
+				config.ProbesEnabled = priorProbes;
+				config.RaidsEnabled = priorRaids;
+			}
+			Log($"REWARDNARRATIONFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)

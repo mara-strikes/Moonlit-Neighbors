@@ -113,7 +113,10 @@ namespace MoonlitNeighbors.Common.Features
 			if (probeTonight && !probeWasTonight)
 			{
 				troubleLastNight = true;
-				if (!taughtFirstProbe)
+				// Layer off: do not consume the once-per-world
+				// teaching line silently; it is still owed if
+				// the layer is turned back on.
+				if (!taughtFirstProbe && ProbeRaidLayer.Enabled)
 				{
 					taughtFirstProbe = true;
 					Announce(Loc.M("ScoutTeaching"));
@@ -148,9 +151,13 @@ namespace MoonlitNeighbors.Common.Features
 				Era.PostPlantera => 12000,
 				_ => 16000
 			};
-			DropCoins(npc.Center, copper, "MoonlitNeighborsScoutReward");
+			// Counterplay above (attention/fear) is mechanics
+			// and stays; the coin and the line are the layer.
+			DropCoins(npc.Center,
+				ProbeRaidLayer.RewardCopper(ProbeRaidLayer.Enabled, copper),
+				"MoonlitNeighborsScoutReward");
 
-			if (!taughtFirstOutcome)
+			if (!taughtFirstOutcome && ProbeRaidLayer.Enabled)
 			{
 				taughtFirstOutcome = true;
 				Announce(Loc.M("ScoutDownFirst"));
@@ -321,7 +328,8 @@ namespace MoonlitNeighbors.Common.Features
 			float alreadyPaid = baseCoins
 				+ Math.Max(DefenceSystem.LastBonusPaidCopper, expectedBonus);
 
-			int remainder = (int)(target - alreadyPaid);
+			int remainder = ProbeRaidLayer.RewardCopper(
+				ProbeRaidLayer.Enabled, (int)(target - alreadyPaid));
 			if (remainder < 100) // less than a silver: not worth a drop
 				return;
 			DropCoins(RaidSystem.TownAnchor(), remainder, "MoonlitNeighborsRaidPayoutTopUp");
@@ -420,8 +428,15 @@ namespace MoonlitNeighbors.Common.Features
 
 		private static LocMsg Pick(LocMsg[] lines) => lines[Main.rand.Next(lines.Length)];
 
-		internal static void Announce(LocMsg line, bool chattyOnly = false) =>
+		// Every Fun line is probe/raid narration (scout
+		// teaching/down, leader intro, dawn aftermath), so the
+		// layer switch silences them here in one place.
+		internal static void Announce(LocMsg line, bool chattyOnly = false)
+		{
+			if (!ProbeRaidLayer.ShouldAnnounce(ProbeRaidLayer.Enabled))
+				return;
 			Announcer.Announce(line, new Color(255, 220, 160), chattyOnly);
+		}
 
 		public override void SaveWorldData(TagCompound tag)
 		{
