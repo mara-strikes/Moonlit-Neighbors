@@ -66,6 +66,7 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CATALOGRESET") == "1";
 		private static bool SearchInputMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_SEARCHINPUT") == "1";
+		private static bool DoorChoiceMode => Environment.GetEnvironmentVariable("HYSTEST_DOORCHOICE") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -76,7 +77,7 @@ namespace MoonlitNeighbors.Common.Debug
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
-			SearchInputMode ||
+			SearchInputMode || DoorChoiceMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -212,6 +213,185 @@ namespace MoonlitNeighbors.Common.Debug
 		// cap / occupied-buffer behaviour of the hearing ring.
 		// No live fight: a break is a watched cell going absent,
 		// everything else must stay quiet.
+		// #134 siege door choice: pure selection over validated
+		// candidates. Ordinary door nearer than the barricade:
+		// Inherit keeps the pre-#134 nearest rule, Prefer takes
+		// the barricade, Avoid takes the ordinary door and, with
+		// only barricades offered, nothing. Replaced, protected
+		// and unreachable candidates are never scored, a held
+		// objective dies on removal/replacement/disable/raid
+		// end, and retries are bounded.
+		private static void RunDoorChoiceFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"DOORCHOICEFIXTURE PASS {name}"); }
+				else { fail++; Log($"DOORCHOICEFIXTURE FAIL {name}"); }
+			}
+			DoorCandidate Cand(bool barricade, float dist, int snap) =>
+				new DoorCandidate {
+					IsBarricade = barricade, Validated = true,
+					Permitted = true, Reachable = true,
+					DistanceSquared = dist * dist,
+					CellX = snap, CellY = 100, Snapshot = snap
+				};
+			try
+			{
+				var ordinary = Cand(false, 64f, 1);
+				var barricade = Cand(true, 160f, 2);
+				var both = new[] { ordinary, barricade };
+				Check("inherit-nearest-ordinary",
+					DoorChoice.Select(DoorChoiceSetting.Inherit,
+						both, 2) == 0);
+				Check("prefer-barricade-over-nearer-ordinary",
+					DoorChoice.Select(DoorChoiceSetting.Prefer,
+						both, 2) == 1);
+				Check("avoid-ordinary",
+					DoorChoice.Select(DoorChoiceSetting.Avoid,
+						both, 2) == 0);
+				Check("avoid-barricade-only-none",
+					DoorChoice.Select(DoorChoiceSetting.Avoid,
+						new[] { barricade }, 1) == -1);
+				Check("prefer-ordinary-fallback",
+					DoorChoice.Select(DoorChoiceSetting.Prefer,
+						new[] { ordinary }, 1) == 0);
+				Check("inherit-nearest-barricade",
+					DoorChoice.Select(DoorChoiceSetting.Inherit,
+						new[] { barricade, Cand(true, 96f, 3) },
+						2) == 1);
+
+				// Replaced tile: snapshot no longer validates.
+				var replaced = Cand(true, 32f, 4);
+				replaced.Validated = false;
+				Check("replaced-never-scored",
+					DoorChoice.Select(DoorChoiceSetting.Prefer,
+						new[] { replaced, ordinary }, 2) == 1);
+				// Protected build: interaction not permitted.
+				var protectedDoor = Cand(true, 32f, 5);
+				protectedDoor.Permitted = false;
+				Check("protected-never-scored",
+					DoorChoice.Select(DoorChoiceSetting.Prefer,
+						new[] { protectedDoor }, 1) == -1);
+				// Unreachable objective: no clear approach.
+				var unreachable = Cand(true, 32f, 6);
+				unreachable.Reachable = false;
+				Check("unreachable-never-scored",
+					DoorChoice.Select(DoorChoiceSetting.Prefer,
+						new[] { unreachable }, 1) == -1);
+				Check("beyond-reach-cap-never-scored",
+					DoorChoice.Select(DoorChoiceSetting.Prefer,
+						new[] { Cand(true, 400f, 7) }, 1) == -1);
+				Check("empty-none",
+					DoorChoice.Select(DoorChoiceSetting.Prefer,
+						both, 0) == -1);
+
+				// Resolution: disabled and invalid are Inherit;
+				// a per-type rule is a one-type exception.
+				Check("disabled-is-inherit",
+					DoorChoice.Resolve(false,
+						DoorChoiceSetting.Prefer,
+						DoorChoiceSetting.Avoid)
+						== DoorChoiceSetting.Inherit);
+				Check("per-type-exception",
+					DoorChoice.Resolve(true,
+						DoorChoiceSetting.Avoid,
+						DoorChoiceSetting.Prefer)
+						== DoorChoiceSetting.Prefer
+					&& DoorChoice.Resolve(true,
+						DoorChoiceSetting.Avoid,
+						DoorChoiceSetting.Inherit)
+						== DoorChoiceSetting.Avoid);
+				Check("invalid-is-inherit",
+					DoorChoice.Resolve(true,
+						(DoorChoiceSetting)99,
+						DoorChoiceSetting.Inherit)
+						== DoorChoiceSetting.Inherit);
+
+				// Held objective invalidation.
+				var objective = DoorChoice.Begin(barricade, 7);
+				bool Valid(DoorChoiceSetting setting, bool defence,
+					bool raid, int raidId, int snap, bool validated) =>
+					DoorChoice.StillValid(objective, setting, defence,
+						raid, raidId, snap, validated, validated);
+				Check("objective-holds",
+					Valid(DoorChoiceSetting.Prefer, true, true, 7,
+						2, true));
+				Check("objective-removed",
+					!Valid(DoorChoiceSetting.Prefer, true, true, 7,
+						0, false));
+				Check("objective-replaced",
+					!Valid(DoorChoiceSetting.Prefer, true, true, 7,
+						9, true));
+				Check("objective-defence-disabled",
+					!Valid(DoorChoiceSetting.Prefer, false, true, 7,
+						2, true));
+				Check("objective-raid-ended",
+					!Valid(DoorChoiceSetting.Prefer, true, false, 7,
+						2, true)
+					&& !Valid(DoorChoiceSetting.Prefer, true, true,
+						8, 2, true));
+				Check("objective-avoid-turned-on",
+					!Valid(DoorChoiceSetting.Avoid, true, true, 7,
+						2, true));
+
+				// Bounded retries, then withdrawal.
+				var retry = DoorChoice.Begin(barricade, 7);
+				Check("retries-bounded",
+					DoorChoice.NoteFailedAttempt(ref retry)
+					&& DoorChoice.NoteFailedAttempt(ref retry)
+					&& !DoorChoice.NoteFailedAttempt(ref retry)
+					&& !retry.Active);
+				var held = DoorChoice.Begin(barricade, 7);
+				DoorChoice.Withdraw(ref held);
+				Check("withdraw-clears", !held.Active);
+
+				// Config surface: off by default resolves
+				// Inherit even with Prefer rules present, and a
+				// per-type rule touches just that type.
+				var config =
+					ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				bool priorEnabled = config.DoorChoiceEnabled;
+				var priorAll = config.DoorChoiceAll;
+				var priorRules = config.DoorChoiceTypeRules;
+				try
+				{
+					config.DoorChoiceEnabled = false;
+					config.DoorChoiceAll = DoorChoiceSetting.Prefer;
+					config.DoorChoiceTypeRules =
+						new System.Collections.Generic.List<
+							DoorChoiceTypeRule> {
+							new DoorChoiceTypeRule {
+								Npc = new Terraria.ModLoader.Config
+									.NPCDefinition(NPCID.Zombie),
+								Setting = DoorChoiceSetting.Avoid
+							}
+						};
+					Check("config-off-identical",
+						config.DoorChoiceFor(NPCID.Zombie)
+							== DoorChoiceSetting.Inherit);
+					config.DoorChoiceEnabled = true;
+					Check("config-one-type-exception",
+						config.DoorChoiceFor(NPCID.Zombie)
+							== DoorChoiceSetting.Avoid
+						&& config.DoorChoiceFor(NPCID.DemonEye)
+							== DoorChoiceSetting.Prefer);
+				}
+				finally
+				{
+					config.DoorChoiceEnabled = priorEnabled;
+					config.DoorChoiceAll = priorAll;
+					config.DoorChoiceTypeRules = priorRules;
+				}
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("DOORCHOICEFIXTURE EXCEPTION " + e);
+			}
+			Log($"DOORCHOICEFIXTURE DONE pass={pass} fail={fail}");
+		}
+
 		private static void RunMiningNoiseFixtures()
 		{
 			int pass = 0, fail = 0;
@@ -4994,6 +5174,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }
 			if (SearchInputMode) { RunSearchInputFixtures(); return; }
 			if (IdleLightMode) { RunIdleLightFixtures(); return; }
+			if (DoorChoiceMode) { RunDoorChoiceFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
