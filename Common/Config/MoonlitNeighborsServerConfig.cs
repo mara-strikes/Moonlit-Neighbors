@@ -101,6 +101,22 @@ namespace MoonlitNeighbors.Common.Config
 			!other.IsUnloaded && Npc.Type == other.Type;
 	}
 
+	// One sparse per-type mining-noise rule (#147). Inherit follows
+	// the all-types choice; Disabled means this type never
+	// investigates completed mining (it still hears other noise);
+	// Enabled is the one-type exception when all-types is Disabled.
+	public class MiningNoiseTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
 	// One sparse per-type numeric AI rule. Only flagged fields apply.
 	public class NumericAiTypeRule
 	{
@@ -322,6 +338,48 @@ namespace MoonlitNeighbors.Common.Config
 		[Slider]
 		[DefaultValue(1f)]
 		public float HearingStrength;
+
+		// Mining noise (#147): successfully completed, server-
+		// observed mining as its own hearing stimulus, coalesced
+		// per coarse cell. Independently optional and OFF by
+		// default: off is identical to current behaviour (tool
+		// swings raise generic noise as before). On, tool-swing
+		// noise is replaced by completed-break noise only, so
+		// failed swings and placement stay quiet; gunfire and
+		// melee swings are unchanged. HearingStrength scales the
+		// investigation weight, as for every other noise.
+		[DefaultValue(false)]
+		public bool MiningNoiseEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState MiningNoiseAll;
+
+		public List<MiningNoiseTypeRule> MiningNoiseTypeRules =
+			new List<MiningNoiseTypeRule>();
+
+		// Whether this creature type may investigate completed
+		// mining. The global switch is the kill switch; a per-type
+		// Disabled opts one type out, a per-type Enabled is the
+		// one-type exception under an all-types Disabled, and
+		// Inherit follows the all-types choice (Inherit/Enabled
+		// both allow, once the experiment itself is on).
+		public bool AllowsMiningNoise(int npcType)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			if (MiningNoiseTypeRules != null)
+			{
+				foreach (MiningNoiseTypeRule rule in MiningNoiseTypeRules)
+				{
+					if (rule?.Npc == null || rule.Npc.IsUnloaded ||
+						rule.Npc.Type != npcType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return MiningNoise.Allows(MiningNoiseEnabled,
+				MiningNoiseAll, perType);
+		}
 		// Idle light seeking (#149): a calm resident biases a
 		// bounded idle step toward its affinity's preferred
 		// light band, cached samples only. Server-owned, yields
@@ -554,6 +612,9 @@ namespace MoonlitNeighbors.Common.Config
 			if (!Enum.IsDefined(typeof(WoundResponseSetting),
 					WoundResponseAll))
 				WoundResponseAll = WoundResponseSetting.Inherit;
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					MiningNoiseAll))
+				MiningNoiseAll = OverrideTriState.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
