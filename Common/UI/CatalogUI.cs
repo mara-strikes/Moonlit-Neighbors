@@ -292,6 +292,11 @@ namespace MoonlitNeighbors.Common.UI
 			selectedEntryIndex = -1;
 			hasSelection = false;
 			liveType = -1;
+			// The inspected live-instance snapshot is world
+			// state too: drop it, not just its type gate, so
+			// nothing from the previous world is retained.
+			liveTraits = default;
+			liveAiStyle = 0;
 			scope = AiScope.Session;
 			pendingSetting = 0;
 			pasteSelection.Clear();
@@ -302,8 +307,36 @@ namespace MoonlitNeighbors.Common.UI
 			lastRecentRevision = -1;
 			results.Clear();
 			lastSentOperation = "Apply";
+			lastSentKind = AiRuleKind.Hostile;
+			// Sync to the current ack serial so an ack from
+			// the previous world (or previous server role)
+			// is never replayed as this world's verdict.
 			lastAckSerial = AiMutationSystem.AckSerial;
 			previousKeys = new KeyboardState();
+			// Render caches describe the previous world's
+			// rows/detail/search text. Invalidate them so
+			// the first refresh in the new world cannot
+			// skip repainting stale selection or detail,
+			// even if it is not a forced refresh.
+			lastFilterMod = null;
+			lastRowScroll = -1;
+			lastRowSelected = -1;
+			lastRowRevision = -1;
+			lastRowQuery = null;
+			lastRowSelectionVersion = -1;
+			lastDetailSelected = -1;
+			lastDetailRevision = -1;
+			lastDetailScope = AiScope.Session;
+			lastDetailQuery = null;
+			lastDetailSearchFocused = false;
+			lastSearchText = null;
+			foreach (RowElement row in rows)
+			{
+				if (row == null)
+					continue;
+				row.Selected = false;
+				row.SetEntry(-1, "");
+			}
 			searchBox?.SetText("Search: ");
 			modButton?.SetText("Mod: All");
 			status?.SetText("");
@@ -838,7 +871,7 @@ namespace MoonlitNeighbors.Common.UI
 				 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
 			{
 				for (int i = 0; i < settingButtons.Length; i++)
-					settingButtons[i].SetText("");
+					settingButtons[i]?.SetText("");
 				return;
 			}
 			string[] labels;
@@ -849,7 +882,7 @@ namespace MoonlitNeighbors.Common.UI
 			else
 				labels = HostileSettingLabels;
 			for (int i = 0; i < settingButtons.Length; i++)
-				settingButtons[i].SetText(labels[i]);
+				settingButtons[i]?.SetText(labels[i]);
 		}
 
 		private void ApplyPending(string operation = "Apply")
