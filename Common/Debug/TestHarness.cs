@@ -427,8 +427,133 @@ namespace MoonlitNeighbors.Common.Debug
 				AiPolicy.BumpRevision();
 			}
 			Log($"POLICYFIXTURE DONE pass={pass} fail={fail}");
+			RunCompatibilityReasonFixtures();
 			RunModCallFixtures();
 			RunSettingsFixtures();
+		}
+
+		// #172 fixtures: the displayed compatibility reason
+		// must match the runtime decision (AiPolicy.Resolve)
+		// for an unregistered flyer, exempt boss, segmented
+		// actor, registered humanoid, user release (player
+		// Vanilla) and author opt-out. Pure traits/policy
+		// only: no NPC, no SetDefaults probing, no list work.
+		private static void RunCompatibilityReasonFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"COMPATREASONFIXTURE PASS {name}"); }
+				else { fail++; Log($"COMPATREASONFIXTURE FAIL {name}"); }
+			}
+			CompatibilityReasonView View(EnemyTraits t,
+				Intelligence native, bool live = false)
+			{
+				EffectivePolicy policy = AiPolicy.Resolve(42, 0, t,
+					native, false, HostileSetting.Inherit);
+				CompatibilityReasonView v =
+					CompatibilityReason.Describe(t, policy, live);
+				// Displayed effective handling agrees with the
+				// runtime decision, and never offers a way past
+				// the restriction.
+				Check("agrees-" + v.Kind,
+					(policy.Released ==
+						v.EffectiveLabel.Contains("hands off")) &&
+					!v.Line.Contains("force"));
+				return v;
+			}
+			try
+			{
+				AiPolicy.Server.Clear(); AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+
+				var flyer = new EnemyTraits
+				{
+					Movement = MovementFamily.Fly,
+					Attack = AttackStyle.Contact,
+					Handling = Handling.AmbientOnly,
+					IsModded = true, IsRegistered = false,
+					SourceMod = "OtherMod", LifeMax = 100,
+					Damage = 10
+				};
+				var v = View(flyer, Intelligence.Instinct);
+				Check("unregistered-flyer-ambient",
+					v.Kind == CompatibilityReasonKind.AmbientOnly &&
+					v.SourceLabel == "OtherMod" &&
+					v.TraitsLabel == "inferred traits" &&
+					v.Line.Contains("Type preview") &&
+					v.RestrictionLabel.Contains("unregistered"));
+
+				var boss = flyer; boss.IsBoss = true;
+				boss.Handling = Handling.Exempt;
+				v = View(boss, Intelligence.Dumb, live: true);
+				Check("exempt-boss-safety",
+					v.Kind == CompatibilityReasonKind.RuntimeSafety &&
+					v.LiveInstance &&
+					v.Line.Contains("live instance") &&
+					v.RestrictionLabel.Contains("boss"));
+
+				// Segmented actor under a Tactician rule: the
+				// protected clamp is the winning restriction.
+				AiPolicy.Server.All = HostileSetting.Tactician;
+				var segment = flyer; segment.IsSegment = true;
+				segment.Movement = MovementFamily.Burrow;
+				v = View(segment, Intelligence.Dumb);
+				Check("segmented-safety",
+					v.Kind == CompatibilityReasonKind.RuntimeSafety &&
+					v.RestrictionLabel.Contains("segmented"));
+				AiPolicy.Server.All = HostileSetting.Inherit;
+
+				var humanoid = new EnemyTraits
+				{
+					Movement = MovementFamily.Ground,
+					Attack = AttackStyle.Contact,
+					Handling = Handling.MayFlee, Humanoid = true,
+					IsModded = true, IsRegistered = true,
+					SourceMod = "OtherMod", LifeMax = 200,
+					Damage = 20
+				};
+				v = View(humanoid, Intelligence.Cunning);
+				Check("registered-humanoid-native",
+					v.Kind ==
+						CompatibilityReasonKind.NativeBehavior &&
+					v.TraitsLabel == "registered traits" &&
+					v.EffectiveLabel.Contains("MayFlee"));
+
+				// User release: player Vanilla type rule.
+				AiPolicy.World.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Vanilla });
+				v = View(humanoid, Intelligence.Cunning);
+				Check("user-release-player-vanilla",
+					v.Kind == CompatibilityReasonKind.PlayerVanilla &&
+					v.RestrictionLabel.Contains("Vanilla"));
+				AiPolicy.World.Compile(100, null, null);
+
+				// Author opt-out wins even over a Vanilla rule
+				// and is named as the author's, not the player's.
+				AiPolicy.World.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Vanilla });
+				var optedOut = humanoid;
+				optedOut.IsOptedOut = true;
+				optedOut.Handling = Handling.Exempt;
+				v = View(optedOut, Intelligence.Dumb);
+				Check("author-optout-wins",
+					v.Kind == CompatibilityReasonKind.AuthorOptOut &&
+					v.RestrictionLabel.Contains("author opt-out"));
+				AiPolicy.World.Compile(100, null, null);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("COMPATREASONFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				AiPolicy.Server.Clear(); AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				AiPolicy.BumpRevision();
+			}
+			Log($"COMPATREASONFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// #173 fixtures: the docs/mod-call.md example run against the
