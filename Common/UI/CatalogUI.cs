@@ -229,8 +229,13 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			if (best == null)
 				return;
-			RecentCreatures.Record(best.type, true, (int)Main.GameUpdateCount);
-			OpenForType(best.type, TraitClassifier.Classify(best),
+			// Variant identity (#99): a negative vanilla
+			// variant records/opens as its netID, matching
+			// its catalog row, not the shared base type.
+			int identity = CreatureCatalog.LiveIdentity(
+				best.type, best.netID);
+			RecentCreatures.Record(identity, true, (int)Main.GameUpdateCount);
+			OpenForType(identity, TraitClassifier.Classify(best),
 				best.aiStyle);
 		}
 

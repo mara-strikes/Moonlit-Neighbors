@@ -33,7 +33,7 @@ namespace MoonlitNeighbors.Common.UI
 		public string SearchText; // normalized display + internal + mod
 		public CreatureCategory Category;
 		// Type-preview snapshot taken at index build (#100):
-		// traits from a SetDefaults probe classified without
+		// traits from the initialized content sample, classified without
 		// touching the live trait cache, so row/detail
 		// summaries can run the shared AiPolicy.Resolve
 		// instead of a second, divergent winning-rule walk.
@@ -165,31 +165,125 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
+		// Last-build evidence (#99): rows kept, candidates
+		// skipped as unsupported/duplicate, and fallback
+		// SetDefaults probes (registered mod types with no
+		// initialized sample only -- normally zero).
+		public static int LastBuildSkipped { get; private set; }
+		public static int LastBuildFallbackProbes { get; private set; }
+
+		// A catalog identity is supported only when the
+		// initialized sample agrees with it (#99): the
+		// storage offset MinType and every other negative
+		// slot are not identities, type 0 is a placeholder,
+		// a negative variant's sample must carry that exact
+		// netID (so it resolves to the same identity live),
+		// and a modded identity's sample type is itself.
+		// Pure: fixtures pin the sentinel matrix without a
+		// content stack. Missing-definition sentinels (a
+		// sample whose netID/type disagree, or no sample
+		// and no registration) never become rows.
+		public static bool IsSupportedIdentity(int netId,
+			int sampleType, int sampleNetId, int capacity)
+		{
+			if (netId == 0 || netId <= NPCID.NegativeIDCount
+				|| netId >= capacity || sampleType <= 0
+				|| sampleNetId != netId)
+				return false;
+			if (netId < 0)
+				return sampleType < NPCID.Count;
+			return netId < NPCID.Count || sampleType == netId;
+		}
+
+		// Live identity (#99): a negative vanilla variant
+		// inspects as its netID, not its shared base type,
+		// so the row, the recent ring and the stored rule
+		// all name the same creature. Anything else (and
+		// any out-of-range netID) falls back to the type.
+		public static int LiveIdentity(int type, int netId) =>
+			netId < 0 && netId > NPCID.NegativeIDCount
+				? netId : type;
+
 		private static void Build(int capacity, string language)
 		{
+			// Enumerate initialized content samples, never
+			// probe id slots (#99): ContentSamples is filled
+			// at load (PostSetupContent), keyed by netID, so
+			// verified negative variants are present and no
+			// mod's SetDefaults runs on the UI thread at
+			// first open. Samples are read-only references:
+			// classification below only reads fields.
+			var samples = ContentSamples.NpcsByNetId;
+			if (samples == null || samples.Count == 0)
+			{
+				// Samples not initialized yet: stay unbuilt
+				// and retry on the next open instead of
+				// falling back to a full probing scan.
+				builtForCount = -1;
+				return;
+			}
+			var candidates = new List<KeyValuePair<int, NPC>>();
+			foreach (KeyValuePair<int, NPC> pair in samples)
+				candidates.Add(pair);
+			// Registered mod content with no sample (should
+			// not happen once samples initialize) is the one
+			// safe fallback: probe that type only, counted.
+			int fallbackProbes = 0;
+			foreach (ModNPC modNpc in ModContent.GetContent<ModNPC>())
+			{
+				int type = modNpc.Type;
+				if (type < NPCID.Count || type >= capacity
+					|| samples.ContainsKey(type))
+					continue;
+				var probe = new NPC();
+				probe.SetDefaults(type);
+				fallbackProbes++;
+				candidates.Add(new KeyValuePair<int, NPC>(type, probe));
+			}
+			// Deterministic row order, variants first, as
+			// before: ascending netID.
+			candidates.Sort((a, b) => a.Key.CompareTo(b.Key));
 			var list = new List<CatalogEntry>();
+			var seen = new HashSet<int>();
+			int skipped = 0;
 			TypeIndex.Clear();
 			unknownRecentIndex = -1;
-			var probe = new NPC();
-			for (int type = PolicyLayerRules.MinType; type < capacity; type++)
+			foreach (KeyValuePair<int, NPC> pair in candidates)
 			{
-				if (!AiSettingsSystem.TryIdentity(type, out string mod, out string name))
+				int type = pair.Key;
+				NPC sample = pair.Value;
+				if (sample == null || !seen.Add(type)
+					|| !IsSupportedIdentity(type, sample.type,
+						sample.netID, capacity)
+					|| !AiSettingsSystem.TryIdentity(type,
+						out string mod, out string name)
+					// Identity must round-trip: a row whose
+					// stored form resolves elsewhere (or
+					// nowhere, e.g. a missing mod) is hidden.
+					|| !AiSettingsSystem.TryResolveType(mod, name,
+						out int resolved) || resolved != type
+					|| (sample.ModNPC == null && type >= NPCID.Count))
+				{
+					skipped++;
 					continue;
-				probe.SetDefaults(type);
-				if (probe.ModNPC == null && type >= NPCID.Count)
-					continue;
+				}
 				var category = CreatureCategory.None;
-				if (probe.townNPC)
+				if (sample.townNPC)
 					category = CreatureCategory.Town;
-				else if (probe.catchItem != 0 || probe.friendly && probe.lifeMax <= 5)
+				else if (sample.catchItem != 0 || sample.friendly && sample.lifeMax <= 5)
 					category = CreatureCategory.Critter;
-				else if (!probe.friendly)
+				else if (!sample.friendly)
 					category = CreatureCategory.Hostile;
 				string display = Lang.GetNPCNameValue(type);
 				if (string.IsNullOrEmpty(display))
 					display = name;
+				if (string.IsNullOrWhiteSpace(display))
+				{
+					skipped++;
+					continue;
+				}
 				EnemyTraits previewTraits =
-					TraitClassifier.ClassifyPreview(probe);
+					TraitClassifier.ClassifyPreview(sample);
 				CatalogEntry entry = new CatalogEntry
 				{
 					Type = type,
@@ -199,16 +293,18 @@ namespace MoonlitNeighbors.Common.UI
 					SearchText = Normalize(display + " " + name + " " + mod),
 					Category = category,
 					PreviewTraits = previewTraits,
-					PreviewAiStyle = probe.aiStyle,
-					PreviewRuntimeType = probe.type,
+					PreviewAiStyle = sample.aiStyle,
+					PreviewRuntimeType = sample.type,
 					PreviewNativeTier =
-						Behaviour.NativeTierFor(probe, previewTraits)
+						Behaviour.NativeTierFor(sample, previewTraits)
 				};
 				int entryIndex = list.Count;
 				list.Add(entry);
 				TypeIndex[type] = entryIndex;
 			}
 			entries = list.ToArray();
+			LastBuildSkipped = skipped;
+			LastBuildFallbackProbes = fallbackProbes;
 			string[] distinct = DistinctMods(entries);
 			sourceMods = distinct.Length > 0 && distinct[0] == ""
 				? distinct[1..] : distinct;

@@ -71,6 +71,7 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool LiveTrialMode => Environment.GetEnvironmentVariable("HYSTEST_LIVETRIAL") == "1";
 		private static bool BrowserPerfMode => Environment.GetEnvironmentVariable("HYSTEST_BROWSERPERF") == "1";
 		private static bool WinningRuleMode => Environment.GetEnvironmentVariable("HYSTEST_WINNINGRULE") == "1";
+		private static bool CatalogStartMode => Environment.GetEnvironmentVariable("HYSTEST_CATALOGSTART") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -82,7 +83,7 @@ namespace MoonlitNeighbors.Common.Debug
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
-			BrowserPerfMode || WinningRuleMode ||
+			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -1911,6 +1912,103 @@ namespace MoonlitNeighbors.Common.Debug
 \t\t\t\tAiPolicy.BumpRevision();
 \t\t\t}
 \t\t\tLog($"WINNINGRULEFIXTURE DONE pass={pass} fail={fail}");
+\t\t}
+
+
+\t\t// #99 fixtures: catalog startup enumerates initialized
+\t\t// samples, never negative slots. Pure sentinel matrix,
+\t\t// then the real first-open build: row count, duplicates,
+\t\t// invalid lookups, fallback probes, warm reopen (no
+\t\t// rebuild), a valid negative variant, a missing mod.
+\t\t// Language switch is not simulated (it would mutate the
+\t\t// rig's culture); the rebuild key is count+language in
+\t\t// EnsureIndex, covered by warm-reopen revision stability.
+\t\tprivate static void RunCatalogStartFixtures()
+\t\t{
+\t\t\tint pass = 0, fail = 0;
+\t\t\tvoid Check(string name, bool ok)
+\t\t\t{
+\t\t\t\tif (ok) { pass++; Log($"CATALOGSTARTFIXTURE PASS {name}"); }
+\t\t\t\telse { fail++; Log($"CATALOGSTARTFIXTURE FAIL {name}"); }
+\t\t\t}
+\t\t\ttry
+\t\t\t{
+\t\t\t\tint cap = NPCLoader.NPCCount;
+\t\t\t\tCheck("sentinel-matrix",
+\t\t\t\t\t!CreatureCatalog.IsSupportedIdentity(-1024, 1, -1024, cap)
+\t\t\t\t\t&& !CreatureCatalog.IsSupportedIdentity(0, 0, 0, cap)
+\t\t\t\t\t&& !CreatureCatalog.IsSupportedIdentity(-3, 1, 1, cap)
+\t\t\t\t\t&& CreatureCatalog.IsSupportedIdentity(-3, 1, -3, cap)
+\t\t\t\t\t&& CreatureCatalog.IsSupportedIdentity(1, 1, 1, cap)
+\t\t\t\t\t&& !CreatureCatalog.IsSupportedIdentity(cap, cap, cap, cap)
+\t\t\t\t\t&& (cap <= NPCID.Count
+\t\t\t\t\t\t|| !CreatureCatalog.IsSupportedIdentity(
+\t\t\t\t\t\t\tNPCID.Count, NPCID.Count + 1, NPCID.Count, cap)));
+\t\t\t\tCheck("live-variant-identity",
+\t\t\t\t\tCreatureCatalog.LiveIdentity(1, NPCID.GreenSlime)
+\t\t\t\t\t\t== NPCID.GreenSlime
+\t\t\t\t\t&& CreatureCatalog.LiveIdentity(1, 1) == 1
+\t\t\t\t\t&& CreatureCatalog.LiveIdentity(1, -1024) == 1);
+\t\t\t\tCheck("missing-mod-unresolved",
+\t\t\t\t\t!AiSettingsSystem.TryResolveType(
+\t\t\t\t\t\t"NoSuchMod2290", "Nope", out _));
+\t\t\t\t// Real first open from a cold index.
+\t\t\t\tCreatureCatalog.Invalidate();
+\t\t\t\tlong allocBefore = GC.GetAllocatedBytesForCurrentThread();
+\t\t\t\tvar watch = System.Diagnostics.Stopwatch.StartNew();
+\t\t\t\tCreatureCatalog.EnsureIndex();
+\t\t\t\twatch.Stop();
+\t\t\t\tlong alloc = GC.GetAllocatedBytesForCurrentThread()
+\t\t\t\t\t- allocBefore;
+\t\t\t\tint rows = CreatureCatalog.Count;
+\t\t\t\tvar seen = new System.Collections.Generic.HashSet<int>();
+\t\t\t\tint duplicates = 0, invalid = 0, negatives = 0;
+\t\t\t\tfor (int i = 0; i < rows; i++)
+\t\t\t\t{
+\t\t\t\t\tCatalogEntry e = CreatureCatalog.EntryAt(i);
+\t\t\t\t\tif (!seen.Add(e.Type)) duplicates++;
+\t\t\t\t\tif (e.Type < 0) negatives++;
+\t\t\t\t\tif (e.Type == 0
+\t\t\t\t\t\t|| e.Type <= NPCID.NegativeIDCount
+\t\t\t\t\t\t|| !AiSettingsSystem.TryIdentity(e.Type,
+\t\t\t\t\t\t\tout string m, out string n)
+\t\t\t\t\t\t|| !AiSettingsSystem.TryResolveType(m, n,
+\t\t\t\t\t\t\tout int r) || r != e.Type)
+\t\t\t\t\t\tinvalid++;
+\t\t\t\t}
+\t\t\t\tLog($"CATALOGSTARTFIXTURE build rows={rows} negatives={negatives} duplicates={duplicates} invalid={invalid} skipped={CreatureCatalog.LastBuildSkipped} fallbackProbes={CreatureCatalog.LastBuildFallbackProbes} firstOpenMs={watch.ElapsedMilliseconds} allocBytes={alloc} capacity={cap}");
+\t\t\t\tCheck("real-index-clean",
+\t\t\t\t\trows > 0 && duplicates == 0 && invalid == 0
+\t\t\t\t\t&& negatives > 0);
+\t\t\t\tCheck("no-fallback-probes",
+\t\t\t\t\tCreatureCatalog.LastBuildFallbackProbes == 0);
+\t\t\t\tbool hasVariant = CreatureCatalog.TryEntry(
+\t\t\t\t\tNPCID.GreenSlime, out CatalogEntry variant);
+\t\t\t\tCheck("negative-variant-row",
+\t\t\t\t\thasVariant && variant.IsPolicyAlias
+\t\t\t\t\t&& variant.PolicyType > 0
+\t\t\t\t\t&& CreatureCatalog.LiveIdentity(
+\t\t\t\t\t\tvariant.PreviewRuntimeType, NPCID.GreenSlime)
+\t\t\t\t\t\t== NPCID.GreenSlime);
+\t\t\t\t// Warm reopen: same revision, no rebuild.
+\t\t\t\tint revision = CreatureCatalog.IndexRevision;
+\t\t\t\tCreatureCatalog.EnsureIndex();
+\t\t\t\tCheck("warm-reopen-no-rebuild",
+\t\t\t\t\tCreatureCatalog.IndexRevision == revision
+\t\t\t\t\t&& CreatureCatalog.Count == rows);
+\t\t\t\t// Hidden entities stay uninspectable (#99).
+\t\t\t\tCheck("inspect-ignores-hidden",
+\t\t\t\t\t!InspectPreview.IsInspectable(true, true, 0, true)
+\t\t\t\t\t&& !InspectPreview.IsInspectable(false, false, 0, true)
+\t\t\t\t\t&& !InspectPreview.IsInspectable(true, false, 255, true)
+\t\t\t\t\t&& InspectPreview.IsInspectable(true, false, 0, true));
+\t\t\t}
+\t\t\tcatch (Exception e)
+\t\t\t{
+\t\t\t\tfail++;
+\t\t\t\tLog("CATALOGSTARTFIXTURE EXCEPTION: " + e);
+\t\t\t}
+\t\t\tLog($"CATALOGSTARTFIXTURE DONE pass={pass} fail={fail}");
 \t\t}
 
 		private static void RunPolicyFixtures()
@@ -5982,6 +6080,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (LiveTrialMode) { RunLiveTrialFixtures(); return; }
 			if (BrowserPerfMode) { RunBrowserPerfFixtures(); return; }
 			if (WinningRuleMode) { RunWinningRuleFixtures(); return; }
+			if (CatalogStartMode) { RunCatalogStartFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
