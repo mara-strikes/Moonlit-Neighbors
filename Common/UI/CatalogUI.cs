@@ -86,7 +86,7 @@ namespace MoonlitNeighbors.Common.UI
 		public void OpenForType(int type)
 		{
 			Open();
-			state?.SelectType(type);
+			state?.FocusInspect(type);
 		}
 
 		public void Close()
@@ -110,6 +110,7 @@ namespace MoonlitNeighbors.Common.UI
 				InspectAtCursor();
 			if (open)
 			{
+				state?.PollAck();
 				userInterface.Update(gameTime);
 				// The panel is modal: while it is open the game
 				// does not also swing weapons at the same clicks.
@@ -130,15 +131,22 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (Main.dedServ)
 				return;
+			// Dead players open Recent instead (#79): the
+			// cursor scan must not become ghost scouting
+			// that names creatures the corpse cannot see.
+			if (Main.LocalPlayer == null || Main.LocalPlayer.dead ||
+				Main.LocalPlayer.ghost)
+				return;
 			Vector2 mouse = Main.MouseWorld;
 			NPC best = null;
 			float bestSq = float.MaxValue;
 			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC npc = Main.npc[i];
-				if (npc == null || !npc.active)
-					continue;
-				if (!npc.Hitbox.Contains((int)mouse.X, (int)mouse.Y))
+				if (npc == null ||
+					!InspectPreview.IsInspectable(npc.active, npc.hide,
+						npc.alpha,
+						npc.Hitbox.Contains((int)mouse.X, (int)mouse.Y)))
 					continue;
 				float d = Vector2.DistanceSquared(npc.Center, mouse);
 				if (d < bestSq)
@@ -232,6 +240,11 @@ namespace MoonlitNeighbors.Common.UI
 		private string lastDetailQuery;
 		private bool lastDetailSearchFocused;
 		private string lastSearchText;
+		// Host acknowledgement tracking (#79): the operation
+		// awaiting an ack, and the last ack serial consumed,
+		// so "sent" is replaced by the host's actual verdict.
+		private string lastSentOperation = "Apply";
+		private int lastAckSerial;
 
 		private static readonly string[] FilterNames =
 			{ "All", "Recent", "Changed", "Hostile", "Town", "Critter" };
@@ -262,6 +275,8 @@ namespace MoonlitNeighbors.Common.UI
 			lastQuery = null;
 			lastRecentRevision = -1;
 			results.Clear();
+			lastSentOperation = "Apply";
+			lastAckSerial = AiMutationSystem.AckSerial;
 			previousKeys = new KeyboardState();
 			searchBox?.SetText("Search: ");
 			status?.SetText("");
@@ -317,7 +332,7 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				var row = new RowElement();
 				row.Left.Set(12f, 0f);
-				row.Top.Set(106f + i * 22f, 0f);
+				row.Top.Set(106f + i * 20f, 0f);
 				row.Width.Set(530f, 0f);
 				row.Height.Set(20f, 0f);
 				row.OnLeftClick += (evt, el) =>
@@ -331,9 +346,9 @@ namespace MoonlitNeighbors.Common.UI
 
 			detail = new UIText("", 0.85f);
 			detail.Left.Set(12f, 0f);
-			detail.Top.Set(374f, 0f);
+			detail.Top.Set(350f, 0f);
 			detail.Width.Set(530f, 0f);
-			detail.Height.Set(44f, 0f);
+			detail.Height.Set(66f, 0f);
 			panel.Append(detail);
 
 			for (int i = 0; i < settingButtons.Length; i++)
@@ -344,7 +359,15 @@ namespace MoonlitNeighbors.Common.UI
 				button.Top.Set(420f, 0f);
 				button.Width.Set(62f, 0f);
 				button.Height.Set(26f, 0f);
-				button.OnLeftClick += (evt, el) => pendingSetting = captured;
+				button.OnLeftClick += (evt, el) =>
+				{
+					pendingSetting = captured;
+					// Show old -> new before Apply (#79): the
+					// setting click is action two of three, and
+					// its effect must be visible before action
+					// three confirms it.
+					RefreshDetail();
+				};
 				panel.Append(button);
 				settingButtons[i] = button;
 			}
@@ -353,19 +376,36 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
 				ClearPendingPaste();
+				// A pending choice made for one scope never
+				// carries into the other: switching to World
+				// starts from World's own rule, so a Session
+				// experiment cannot become a saved world edit
+				// by one stray click (#79).
+				if (hasSelection)
+					pendingSetting = CurrentScopeSetting(selectedType);
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
-				AiMutationSystem.SendUndo();
-				SetStatus("Undo sent.");
+				if (Main.netMode == NetmodeID.SinglePlayer)
+				{
+					SetStatus(InspectPreview.AckLine("Undo",
+						AiMutation.Undo(Main.myPlayer)));
+				}
+				else
+				{
+					lastSentOperation = "Undo";
+					AiMutationSystem.SendUndo();
+					SetStatus("Undo sent; waiting for host acknowledgement...");
+				}
 				lastRevision = -1;
 			});
 			resetButton = MakeButton(78f, "Reset", (evt, el) =>
 			{
 				pendingSetting = 0;
-				ApplyPending();
+				RefreshDetail();
+				ApplyPending("Reset");
 			});
 			copyButton = MakeButton(144f, "Copy", (evt, el) =>
 			{
@@ -533,6 +573,41 @@ namespace MoonlitNeighbors.Common.UI
 			return CreatureCategory.None;
 		}
 
+		// Focused inspection (#79): every inspect starts at
+		// the safe Session scope, whatever scope a previous
+		// browse left selected, and drops any paste preview.
+		// World remains one explicit toggle away.
+		public void FocusInspect(int type)
+		{
+			scope = AiScope.Session;
+			ClearPendingPaste();
+			SelectType(type);
+		}
+
+		// Consume a host ack for the last sent operation.
+		public void PollAck()
+		{
+			if (AiMutationSystem.AckSerial == lastAckSerial)
+				return;
+			lastAckSerial = AiMutationSystem.AckSerial;
+			SetStatus(InspectPreview.AckLine(lastSentOperation,
+				AiMutationSystem.LastAckResult));
+			lastRevision = -1;
+		}
+
+		private AiRuleKind KindOf(int type)
+		{
+			CreatureCategory category = CategoryOf(type);
+			return (category & CreatureCategory.Town) != 0
+				? AiRuleKind.Town
+				: (category & CreatureCategory.Critter) != 0
+					? AiRuleKind.Critter
+					: AiRuleKind.Hostile;
+		}
+
+		private int CurrentScopeSetting(int type) =>
+			AiMutation.CurrentSetting(type, KindOf(type), scope);
+
 		public void SelectType(int type)
 		{
 			for (int i = 0; i < CreatureCatalog.Count; i++)
@@ -563,17 +638,12 @@ namespace MoonlitNeighbors.Common.UI
 			selectedType = e.Type;
 			selectedEntryIndex = entryIndex;
 			hasSelection = true;
-			pendingSetting = (int)WinningForCategory(e);
+			// Pending starts at the chosen scope's own rule,
+			// not the effective winner: Apply with no setting
+			// click is then a visible no-change, never a
+			// silent pin of an inherited value (#79).
+			pendingSetting = CurrentScopeSetting(e.Type);
 			RefreshDetail();
-		}
-
-		private int WinningForCategory(CatalogEntry e)
-		{
-			if ((e.Category & CreatureCategory.Town) != 0)
-				return (int)FriendlyPolicy.EffectiveTownFor(e.Type);
-			if ((e.Category & CreatureCategory.Critter) != 0)
-				return (int)FriendlyPolicy.EffectiveCritterFor(e.Type);
-			return (int)WinningHostile(e.Type);
 		}
 
 		private void RefreshDetail()
@@ -591,17 +661,23 @@ namespace MoonlitNeighbors.Common.UI
 				CreatureCatalog.EntryAt(selectedEntryIndex).Type != selectedType)
 				return;
 			CatalogEntry e = CreatureCatalog.EntryAt(selectedEntryIndex);
-			string source = AiPolicy.TypeSetToVanilla(e.Type)
-				? " Set to Vanilla: it will not be recruited for raids or probes."
-				: "";
 			string restriction = ControlRestriction(e);
+			AiRuleKind kind = KindOf(e.Type);
+			string cleanup = InspectPreview.RoleCleanupLine(kind,
+				pendingSetting, AiPolicy.TypeSetToVanilla(e.Type));
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope +
+				"\nNow: " + EffectiveSummary(e) +
+				"   Scope: " + InspectPreview.ScopeLabel(scope) +
 				(pasteSelection.Count > 0
-					? "   Marked for paste: " + pasteSelection.Count +
+					? "   Marked: " + pasteSelection.Count +
 						"/" + CatalogClipboard.PasteSelection.MaxTargets
-					: "") + source +
+					: "") +
+				"\n" + InspectPreview.ChangeLine(kind, scope,
+					CurrentScopeSetting(e.Type), pendingSetting) +
+				"\n" + InspectPreview.PermissionLine(
+					Main.netMode == NetmodeID.SinglePlayer) +
+				(cleanup.Length > 0 ? " " + cleanup : "") +
 				pendingPreview +
 				(restriction == null ? "" : "\n" + restriction));
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
@@ -649,11 +725,10 @@ namespace MoonlitNeighbors.Common.UI
 				settingButtons[i].SetText(labels[i]);
 		}
 
-		private void ApplyPending()
+		private void ApplyPending(string operation = "Apply")
 		{
 			if (!hasSelection)
 				return;
-			CreatureCategory category = CategoryOf(selectedType);
 			CatalogEntry entry = default;
 			bool found = false;
 			for (int i = 0; i < CreatureCatalog.Count; i++)
@@ -677,11 +752,7 @@ namespace MoonlitNeighbors.Common.UI
 					return;
 				}
 			}
-			AiRuleKind kind = (category & CreatureCategory.Town) != 0
-				? AiRuleKind.Town
-				: (category & CreatureCategory.Critter) != 0
-					? AiRuleKind.Critter
-					: AiRuleKind.Hostile;
+			AiRuleKind kind = KindOf(selectedType);
 			var request = new AiChangeRequest
 			{
 				Type = selectedType,
@@ -693,12 +764,14 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
-				SetStatus("Apply: " + result);
+				SetStatus(InspectPreview.AckLine(operation, result));
 			}
 			else
 			{
+				lastSentOperation = operation;
 				AiMutationSystem.SendApply(request);
-				SetStatus("Apply sent to the host.");
+				SetStatus(operation +
+					" sent; waiting for host acknowledgement...");
 			}
 			lastRevision = -1;
 		}
@@ -867,7 +940,7 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);
-				SetStatus("Paste: " + result);
+				SetStatus(InspectPreview.AckLine("Paste", result));
 			}
 			else
 			{
@@ -876,8 +949,9 @@ namespace MoonlitNeighbors.Common.UI
 				// per kind only when it is a single change.
 				if (batch.Length == 1)
 				{
+					lastSentOperation = "Paste";
 					AiMutationSystem.SendApply(batch[0]);
-					SetStatus("Paste sent to the host.");
+					SetStatus("Paste sent; waiting for host acknowledgement...");
 				}
 				else
 					SetStatus("Multi-field paste is host/single-player only for now.");

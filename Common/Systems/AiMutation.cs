@@ -330,6 +330,15 @@ namespace MoonlitNeighbors.Common.Systems
 		// sent. Observed by the rig fixtures directly.
 		public static int SnapshotRevision { get; private set; }
 
+		// Last host acknowledgement (#79): every Apply/Undo/
+		// Reset ack bumps AckSerial so the panel can replace
+		// "sent" with the host's actual verdict, including a
+		// denied guest or a stale edit. Client-local only;
+		// nothing here is sent per frame or on hover.
+		public static int AckSerial { get; private set; }
+		public static MutationResult LastAckResult { get; private set; }
+		public static int LastAckRevision { get; private set; }
+
 		public static bool TryApplySnapshotForTest(AiSnapshotData snapshot,
 			int revision)
 		{
@@ -462,12 +471,14 @@ namespace MoonlitNeighbors.Common.Systems
 					SendSnapshot(whoAmI);
 					break;
 				case OpAck:
-					// Editor feedback lands in the UI slice (#78):
-					// the revision is the part other systems need.
+					// Editor feedback for the panel (#79): keep
+					// the verdict and revision for the UI to
+					// consume on its next update.
 					if (reader.BaseStream.Length - reader.BaseStream.Position >= 5)
 					{
-						_ = reader.ReadByte();
-						_ = reader.ReadInt32();
+						LastAckResult = (MutationResult)reader.ReadByte();
+						LastAckRevision = reader.ReadInt32();
+						AckSerial++;
 					}
 					break;
 				case OpDelta:

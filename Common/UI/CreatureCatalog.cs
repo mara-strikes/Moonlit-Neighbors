@@ -183,7 +183,12 @@ namespace MoonlitNeighbors.Common.UI
 							continue;
 						if (hasQuery && !e.SearchText.Contains(q))
 							continue;
-						results.Add(entryIndex);
+						// One row per type (#79): the ring may
+						// hold a type twice (hit, other, hit
+						// again); Recent lists it once, at its
+						// newest position.
+						if (!results.Contains(entryIndex))
+							results.Add(entryIndex);
 					}
 				}
 				return;
