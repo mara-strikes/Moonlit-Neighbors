@@ -606,6 +606,14 @@ namespace MoonlitNeighbors.Common.Ledger
 			if (budget <= 0)
 				return;
 
+			// Snapshot the stamps below so an empty first wave can
+			// roll them back whole (#105): a raid nobody spawned
+			// for is unstarted, however it emptied.
+			int priorLastRaidDay = lastRaidDay;
+			int priorFactionLastRaidDay = ledger.Of(faction).LastRaidDay;
+			int priorRaidId = RaidId;
+			int priorLastRaidNight = LastRaidNight;
+			bool priorChallengeMarked = RaidChallengeMarked;
 			anchor = TownAnchor();
 			activeFaction = faction;
 			raidArc = arc;
@@ -649,14 +657,44 @@ namespace MoonlitNeighbors.Common.Ledger
 			waveTimer = 25; // ~12.5s before wave two, same as later waves
 			SpawnWave(ledger, faction, raidArc, AllocateWave(), withLeader: true);
 			wavesLeft--;
-			// Empty first wave (#105): the pool emptied, or every spawn
-			// failed, after the eligibility check above. End now
-			// without payout instead of idling as an active raid with
-			// no squad until dawn forces a retreat nobody can see.
-			// Cooldowns stamped above stay spent: a raid really was
-			// launched and telegraphed at this point.
+			// Empty first wave (#105): every spawn failed after the
+			// eligibility check above (NPC cap full, say). That raid
+			// never started, so roll the stamps back instead of
+			// EndRaid: ending would spend 65% of attention and keep
+			// the cooldowns, raid ID, and last-raid night for a squad
+			// that never existed. No payout, leader mutation, or door
+			// change either -- nothing spawned, and the active flag
+			// never outlived this call for other systems to observe.
 			if (squadSpawned == 0)
-				EndRaid(ledger);
+				AbortUnstartedRaid(ledger, faction, priorLastRaidDay,
+					priorFactionLastRaidDay, priorRaidId, priorLastRaidNight,
+					priorChallengeMarked);
+		}
+
+		// Roll an unstarted raid back to its pre-launch stamps
+		// (#105). Deliberately not EndRaid: no attention spend, no
+		// payout, no leader settlement, no last-raid record update.
+		private void AbortUnstartedRaid(ThreatLedger ledger, Faction faction,
+			int priorLastRaidDay, int priorFactionLastRaidDay, int priorRaidId,
+			int priorLastRaidNight, bool priorChallengeMarked)
+		{
+			raidActive = false;
+			IsRaidActive = false;
+			wavesLeft = 0;
+			waveTimer = 0;
+			squad.Clear();
+			leaderNpc = null;
+			retreating = false;
+			boughtOff = false;
+			forcedRetreat = false;
+			forceEndTick = 0;
+			raidBudgetRemaining = 0;
+			markedAtStart = false;
+			RaidChallengeMarked = priorChallengeMarked;
+			lastRaidDay = priorLastRaidDay;
+			ledger.Of(faction).LastRaidDay = priorFactionLastRaidDay;
+			RaidId = priorRaidId;
+			LastRaidNight = priorLastRaidNight;
 		}
 
 		// This wave's share of the remaining snapshotted budget.
