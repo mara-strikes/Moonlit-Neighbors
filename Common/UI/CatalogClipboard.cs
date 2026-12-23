@@ -15,11 +15,21 @@ namespace MoonlitNeighbors.Common.UI
 	{
 		public struct CopiedSettings
 		{
+			// True only when at least one explicit (non-Inherit)
+			// field was copied (#103): an all-Inherit copy is
+			// empty, never a paste that clears the destination.
 			public bool Has;
+			public int SourceType;
 			public CreatureCategory Category;
 			public int Hostile; // HostileSetting, meaningful for Hostile
 			public int Town;     // TownSetting, meaningful for Town
 			public int Critter;  // CritterSetting, meaningful for Critter
+			// Layer each explicit field came from (Session,
+			// World or Server); empty when the field is
+			// inherited and therefore not copied.
+			public string HostileLayer;
+			public string TownLayer;
+			public string CritterLayer;
 		}
 
 		public static CopiedSettings Copied { get; private set; }
@@ -109,48 +119,105 @@ namespace MoonlitNeighbors.Common.UI
 		}
 
 		// Capture the explicit rules currently in force for a
-		// type at a scope, across all three layers in force
-		// order (session, then world, then server type rules).
-		public static void CopyFrom(int type, CreatureCategory category)
+		// type, across all three layers in force order
+		// (session, then world, then server type rules).
+		// Explicit fields only (#103): an inherited field is
+		// not copied, so paste can never send Inherit and
+		// silently clear a destination override -- Reset is
+		// the intentional way to clear. Returns false (and
+		// leaves an empty clipboard) when nothing explicit
+		// exists to copy.
+		public static bool CopyFrom(int type, CreatureCategory category)
 		{
 			var copy = new CopiedSettings
 			{
-				Has = true,
+				SourceType = type,
 				Category = category,
 				Hostile = (int)HostileSetting.Inherit,
 				Town = (int)TownSetting.Inherit,
-				Critter = (int)CritterSetting.Inherit
+				Critter = (int)CritterSetting.Inherit,
+				HostileLayer = "",
+				TownLayer = "",
+				CritterLayer = ""
 			};
 			if ((category & CreatureCategory.Hostile) != 0)
-				copy.Hostile = (int)ExplicitHostile(type);
+				copy.Hostile = (int)ExplicitHostile(type,
+					out copy.HostileLayer);
 			if ((category & CreatureCategory.Town) != 0)
-				copy.Town = (int)ExplicitFriendly(type, true);
+				copy.Town = ExplicitFriendly(type, true,
+					out copy.TownLayer);
 			if ((category & CreatureCategory.Critter) != 0)
-				copy.Critter = (int)ExplicitFriendly(type, false);
+				copy.Critter = ExplicitFriendly(type, false,
+					out copy.CritterLayer);
+			copy.Has = copy.Hostile != 0 || copy.Town != 0
+				|| copy.Critter != 0;
 			Copied = copy;
+			return copy.Has;
 		}
 
-		private static HostileSetting ExplicitHostile(int type)
+		// Name what was copied and the layer it came from,
+		// for the copy status and the paste preview (#103).
+		public static string DescribeCopy(string sourceName)
+		{
+			if (!Copied.Has)
+				return "nothing explicit";
+			string name = sourceName != null
+				&& sourceName.Length > 0
+				? sourceName : "Type " + Copied.SourceType;
+			string text = name + ":";
+			if (Copied.Hostile != 0)
+				text += " Hostile "
+					+ SettingName(AiRuleKind.Hostile, Copied.Hostile)
+					+ " (" + Copied.HostileLayer + " layer)";
+			if (Copied.Town != 0)
+				text += " Town "
+					+ SettingName(AiRuleKind.Town, Copied.Town)
+					+ " (" + Copied.TownLayer + " layer)";
+			if (Copied.Critter != 0)
+				text += " Critter "
+					+ SettingName(AiRuleKind.Critter, Copied.Critter)
+					+ " (" + Copied.CritterLayer + " layer)";
+			return text;
+		}
+
+		private static string LayerName(int layer) =>
+			layer == 2 ? "Session" : layer == 1 ? "World" : "Server";
+
+		private static HostileSetting ExplicitHostile(int type,
+			out string layer)
 		{
 			HostileSetting s = AiPolicy.Session.ForType(type);
 			if (s != HostileSetting.Inherit)
+			{
+				layer = LayerName(2);
 				return s;
+			}
 			s = AiPolicy.World.ForType(type);
 			if (s != HostileSetting.Inherit)
+			{
+				layer = LayerName(1);
 				return s;
-			return AiPolicy.Server.ForType(type);
+			}
+			s = AiPolicy.Server.ForType(type);
+			layer = s != HostileSetting.Inherit ? LayerName(0) : "";
+			return s;
 		}
 
-		private static int ExplicitFriendly(int type, bool town)
+		private static int ExplicitFriendly(int type, bool town,
+			out string layer)
 		{
-			for (int layer = 2; layer >= 0; layer--)
+			for (int i = 2; i >= 0; i--)
 			{
 				int value = town
-					? (int)FriendlyPolicy.TownTypeRule(layer, type)
-					: (int)FriendlyPolicy.CritterTypeRule(layer, type);
+					? (int)FriendlyPolicy.TownTypeRule(i, type)
+					: (int)FriendlyPolicy.CritterTypeRule(i, type);
 				if (value != 0)
+				{
+					layer = LayerName(i);
 					return value;
+				}
 			}
+			layer = "";
 			return 0;
 		}
 
@@ -214,7 +281,7 @@ namespace MoonlitNeighbors.Common.UI
 					});
 					continue;
 				}
-				if ((Copied.Category & CreatureCategory.Hostile) != 0 &&
+				if (Copied.Hostile != 0 && (Copied.Category & CreatureCategory.Hostile) != 0 &&
 					(targetCategory & CreatureCategory.Hostile) != 0)
 					requests.Add(new AiChangeRequest
 					{
@@ -224,7 +291,7 @@ namespace MoonlitNeighbors.Common.UI
 						Setting = Copied.Hostile,
 						ExpectedRevision = expectedRevision
 					});
-				if ((Copied.Category & CreatureCategory.Town) != 0 &&
+				if (Copied.Town != 0 && (Copied.Category & CreatureCategory.Town) != 0 &&
 					(targetCategory & CreatureCategory.Town) != 0)
 					requests.Add(new AiChangeRequest
 					{
@@ -234,7 +301,7 @@ namespace MoonlitNeighbors.Common.UI
 						Setting = Copied.Town,
 						ExpectedRevision = expectedRevision
 					});
-				if ((Copied.Category & CreatureCategory.Critter) != 0 &&
+				if (Copied.Critter != 0 && (Copied.Category & CreatureCategory.Critter) != 0 &&
 					(targetCategory & CreatureCategory.Critter) != 0)
 					requests.Add(new AiChangeRequest
 					{
