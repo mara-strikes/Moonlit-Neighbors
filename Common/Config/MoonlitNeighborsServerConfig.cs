@@ -133,6 +133,29 @@ namespace MoonlitNeighbors.Common.Config
 			!other.IsUnloaded && Npc.Type == other.Type;
 	}
 
+	// One sparse per-type Blood Moon event approach-weight
+	// rule (#133). Inherit follows the all-types choice;
+	// Enabled replaces the ordinary phase weight with Weight
+	// while the event is active; Disabled opts just this type
+	// out of an all-types value. Neutral weight is 1.
+	public class EventWeightTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float Weight = 1f;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
 	// One sparse per-type numeric AI rule. Only flagged fields apply.
 	public class NumericAiTypeRule
 	{
@@ -360,6 +383,68 @@ namespace MoonlitNeighbors.Common.Config
 			}
 			return DoorChoice.Resolve(DoorChoiceEnabled,
 				DoorChoiceAll, perType);
+		}
+
+		// Blood Moon event approach weight (#133): opt
+		// specific creature types into an event response for
+		// the voluntary stalk approach. Independently
+		// optional and OFF by default: off (and Inherit at
+		// every layer) is identical to current behaviour.
+		// On, an explicit event value replaces the ordinary
+		// phase weight whole while Main.bloodMoon is active
+		// -- never multiplied with it -- and the ordinary
+		// value returns the think the event ends, on reload
+		// or on disable, because no state is held. Neutral
+		// is 1; 0 opts a type out of the voluntary approach
+		// during the event, 2 is the strongest response.
+		// Spawning, door eligibility and raid scheduling are
+		// untouched, and raid attackers keep the ordinary
+		// weight. Not in the preset bundle, like the door
+		// choice switch above: a preset must not re-enable a
+		// kill switch.
+		[DefaultValue(false)]
+		public bool EventWeightEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState EventWeightAll;
+
+		[Range(0f, 2f)]
+		[Increment(0.05f)]
+		[Slider]
+		[DefaultValue(1f)]
+		public float EventWeightAllWeight = 1f;
+
+		public List<EventWeightTypeRule> EventWeightTypeRules =
+			new List<EventWeightTypeRule>();
+
+		// Exact effective approach weight for one creature
+		// type. ordinaryWeight is the daily-rhythm phase
+		// value (#132); until that lands callers pass
+		// EventWeight.Neutral. A per-type rule is the
+		// one-type exception over the all-types default.
+		public float EventWeightFor(int npcType, bool eventActive,
+			float ordinaryWeight)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			float perTypeWeight = EventWeight.Neutral;
+			if (EventWeightTypeRules != null)
+			{
+				foreach (EventWeightTypeRule rule in EventWeightTypeRules)
+				{
+					if (rule?.Npc == null || rule.Npc.IsUnloaded ||
+						rule.Npc.Type != npcType)
+						continue;
+					perType = rule.Setting;
+					perTypeWeight = rule.Weight;
+					break;
+				}
+			}
+			bool hasOverride = EventWeight.TryOverride(
+				EventWeightAll, EventWeightAllWeight,
+				perType, perTypeWeight, out float overrideWeight);
+			return EventWeight.Effective(EventWeightEnabled,
+				eventActive, ordinaryWeight, hasOverride,
+				overrideWeight);
 		}
 
 		// Default on.
@@ -674,6 +759,9 @@ namespace MoonlitNeighbors.Common.Config
 			if (!Enum.IsDefined(typeof(DoorChoiceSetting),
 					DoorChoiceAll))
 				DoorChoiceAll = DoorChoiceSetting.Inherit;
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					EventWeightAll))
+				EventWeightAll = OverrideTriState.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
