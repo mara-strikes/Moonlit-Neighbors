@@ -597,6 +597,75 @@ namespace MoonlitNeighbors.Common.Debug
 					Check($"scale-{size}-empty", results.Count == 0);
 				}
 
+				// Source-mod filter (#78): same display name in
+				// vanilla and two mods stays distinguishable;
+				// an unloaded mod matches nothing. Token-AND
+				// search is order-free across display/internal/
+				// mod, and diacritics fold for localized names.
+				CatalogEntry Row(int type, string display,
+					string internalName, string mod,
+					CreatureCategory category) => new CatalogEntry
+				{
+					Type = type,
+					DisplayName = display,
+					InternalName = internalName,
+					ModName = mod,
+					SearchText = CreatureCatalog.Normalize(
+						display + " " + internalName + " " + mod),
+					Category = category
+				};
+				var sameName = new[]
+				{
+					Row(1, "Cave Bat", "CaveBat", "",
+						CreatureCategory.Hostile),
+					Row(2, "Cave Bat", "CaveBat", "modA",
+						CreatureCategory.Hostile),
+					Row(3, "Cave Bat", "CaveBat", "modB",
+						CreatureCategory.Hostile),
+					Row(4, "Guide", "Guide", "",
+						CreatureCategory.Town),
+					Row(5, "Caf\u00e9 \u00dcberbat", "CafeBat", "modA",
+						CreatureCategory.Critter)
+				};
+				var hits = new System.Collections.Generic.List<int>();
+				CreatureCatalog.FilterEntries(sameName, "cave bat",
+					CreatureCategory.None, null, hits);
+				Check("modfilter-all-sources", hits.Count == 3);
+				CreatureCatalog.FilterEntries(sameName, "cave bat",
+					CreatureCategory.None, "", hits);
+				Check("modfilter-vanilla-only",
+					hits.Count == 1 && hits[0] == 0);
+				CreatureCatalog.FilterEntries(sameName, "cave bat",
+					CreatureCategory.None, "modB", hits);
+				Check("modfilter-one-mod",
+					hits.Count == 1 && hits[0] == 2);
+				CreatureCatalog.FilterEntries(sameName, "cave bat",
+					CreatureCategory.None, "MODA", hits);
+				Check("modfilter-case-insensitive",
+					hits.Count == 1 && hits[0] == 1);
+				CreatureCatalog.FilterEntries(sameName, "",
+					CreatureCategory.None, "gone-mod", hits);
+				Check("modfilter-unavailable-mod", hits.Count == 0);
+				CreatureCatalog.FilterEntries(sameName, "",
+					CreatureCategory.Town, "", hits);
+				Check("modfilter-with-category",
+					hits.Count == 1 && hits[0] == 3);
+				string[] distinct =
+					CreatureCatalog.DistinctMods(sameName);
+				Check("modfilter-distinct-sorted",
+					distinct.Length == 3 && distinct[0] == "" &&
+					distinct[1] == "modA" && distinct[2] == "modB");
+				CreatureCatalog.FilterEntries(sameName, "modA bat",
+					CreatureCategory.None, null, hits);
+				Check("search-tokens-any-order", hits.Count == 2);
+				CreatureCatalog.FilterEntries(sameName, "bat guide",
+					CreatureCategory.None, null, hits);
+				Check("search-tokens-all-required", hits.Count == 0);
+				CreatureCatalog.FilterEntries(sameName, "cafe uber",
+					CreatureCategory.None, null, hits);
+				Check("search-diacritics-folded",
+					hits.Count == 1 && hits[0] == 4);
+
 				// Recent ring: bounded, newest first, dedupes head.
 				RecentCreatures.Clear();
 				for (int i = 0; i < 20; i++)

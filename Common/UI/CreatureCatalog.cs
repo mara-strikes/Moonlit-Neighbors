@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.Systems;
 using Terraria;
@@ -45,6 +47,12 @@ namespace MoonlitNeighbors.Common.UI
 		private static readonly Dictionary<int, int> TypeIndex =
 			new Dictionary<int, int>();
 		private static int unknownRecentIndex = -1;
+		private static string[] sourceMods = new string[0];
+
+		// Distinct non-vanilla source mods in the built index,
+		// sorted; rebuilt with the index, never per keystroke.
+		// Callers must not mutate the returned array.
+		public static string[] SourceMods => sourceMods;
 
 		public static bool IsBuilt => builtForCount >= 0;
 		public static int Count => entries.Length;
@@ -132,12 +140,87 @@ namespace MoonlitNeighbors.Common.UI
 				TypeIndex[type] = entryIndex;
 			}
 			entries = list.ToArray();
+			string[] distinct = DistinctMods(entries);
+			sourceMods = distinct.Length > 0 && distinct[0] == ""
+				? distinct[1..] : distinct;
 			builtForCount = capacity;
 			builtForLanguage = language;
 		}
 
-		public static string Normalize(string text) =>
-			(text ?? "").ToLowerInvariant();
+		// Lowercase and strip diacritics so a plain-ASCII query
+		// still finds accented localized names.
+		// Applied to both the index text and the query.
+		public static string Normalize(string text)
+		{
+			string lowered = (text ?? "").ToLowerInvariant()
+				.Normalize(NormalizationForm.FormD);
+			var builder = new StringBuilder(lowered.Length);
+			foreach (char c in lowered)
+			{
+				if (CharUnicodeInfo.GetUnicodeCategory(c) !=
+					UnicodeCategory.NonSpacingMark)
+					builder.Append(c);
+			}
+			return builder.ToString();
+		}
+
+		// Distinct source mods in a row set, sorted with
+		// vanilla ("") first when present. Pure: fixtures and
+		// the index build share it.
+		public static string[] DistinctMods(CatalogEntry[] source)
+		{
+			var seen = new HashSet<string>();
+			var mods = new List<string>();
+			for (int i = 0; i < source.Length; i++)
+			{
+				string mod = source[i].ModName ?? "";
+				if (seen.Add(mod))
+					mods.Add(mod);
+			}
+			mods.Sort(StringComparer.OrdinalIgnoreCase);
+			if (mods.Remove(""))
+				mods.Insert(0, "");
+			return mods.ToArray();
+		}
+
+		// Source-mod filter (#78): null = every source,
+		// "" = vanilla only, otherwise that mod only. This is
+		// what tells same-name creatures from different mods
+		// apart; a mod that is no longer loaded simply
+		// matches nothing.
+		public static bool MatchesMod(CatalogEntry entry,
+			string modFilter)
+		{
+			if (modFilter == null)
+				return true;
+			return string.Equals(entry.ModName ?? "", modFilter,
+				StringComparison.OrdinalIgnoreCase);
+		}
+
+		// Token-AND search: every space-separated token must
+		// appear somewhere in the normalized display/internal/
+		// mod text, in any order ("bat othermod" and
+		// "othermod bat" agree). Split once per filter call,
+		// never per row.
+		private static string[] QueryTokens(string query)
+		{
+			string q = Normalize(query);
+			if (q.Length == 0)
+				return new string[0];
+			return q.Split(new[] { ' ' },
+				StringSplitOptions.RemoveEmptyEntries);
+		}
+
+		private static bool MatchesTokens(string searchText,
+			string[] tokens)
+		{
+			for (int i = 0; i < tokens.Length; i++)
+			{
+				if (!searchText.Contains(tokens[i]))
+					return false;
+			}
+			return true;
+		}
 
 		// Filter into a caller-owned list (cleared, then filled
 		// with entry indices). changedOnly uses the compiled
@@ -145,11 +228,16 @@ namespace MoonlitNeighbors.Common.UI
 		// recent ring and may be null.
 		public static void Filter(string query, CreatureCategory category,
 			bool changedOnly, bool recentOnly, HashSet<int> recentTypes,
-			List<int> results)
+			List<int> results) =>
+			Filter(query, category, changedOnly, recentOnly,
+				recentTypes, null, results);
+
+		public static void Filter(string query, CreatureCategory category,
+			bool changedOnly, bool recentOnly, HashSet<int> recentTypes,
+			string modFilter, List<int> results)
 		{
 			results.Clear();
-			string q = Normalize(query);
-			bool hasQuery = q.Length > 0;
+			string[] tokens = QueryTokens(query);
 			if (recentOnly)
 			{
 				SyncUnknownRecentEntry();
@@ -165,7 +253,8 @@ namespace MoonlitNeighbors.Common.UI
 							if ((category == CreatureCategory.None ||
 								category == CreatureCategory.Hostile) &&
 								!changedOnly &&
-								(!hasQuery || unknown.SearchText.Contains(q)))
+								MatchesMod(unknown, modFilter) &&
+								MatchesTokens(unknown.SearchText, tokens))
 							{
 								results.Add(unknownRecentIndex);
 								unknownAdded = true;
@@ -181,7 +270,9 @@ namespace MoonlitNeighbors.Common.UI
 							continue;
 						if (changedOnly && !HasExplicitRule(e.Type, e.Category))
 							continue;
-						if (hasQuery && !e.SearchText.Contains(q))
+						if (!MatchesMod(e, modFilter))
+							continue;
+						if (!MatchesTokens(e.SearchText, tokens))
 							continue;
 						// One row per type (#79): the ring may
 						// hold a type twice (hit, other, hit
@@ -204,7 +295,9 @@ namespace MoonlitNeighbors.Common.UI
 					continue;
 				if (changedOnly && !HasExplicitRule(e.Type, e.Category))
 					continue;
-				if (hasQuery && !e.SearchText.Contains(q))
+				if (!MatchesMod(e, modFilter))
+					continue;
+				if (!MatchesTokens(e.SearchText, tokens))
 					continue;
 				results.Add(i);
 			}
@@ -213,18 +306,24 @@ namespace MoonlitNeighbors.Common.UI
 		// Synthetic-entry variant for fixtures and scale checks:
 		// same filter code, caller-supplied rows.
 		public static void FilterEntries(CatalogEntry[] source, string query,
-			CreatureCategory category, List<int> results)
+			CreatureCategory category, List<int> results) =>
+			FilterEntries(source, query, category, null, results);
+
+		public static void FilterEntries(CatalogEntry[] source, string query,
+			CreatureCategory category, string modFilter,
+			List<int> results)
 		{
 			results.Clear();
-			string q = Normalize(query);
-			bool hasQuery = q.Length > 0;
+			string[] tokens = QueryTokens(query);
 			for (int i = 0; i < source.Length; i++)
 			{
 				CatalogEntry e = source[i];
 				if (category != CreatureCategory.None &&
 					(e.Category & category) == 0)
 					continue;
-				if (hasQuery && !e.SearchText.Contains(q))
+				if (!MatchesMod(e, modFilter))
+					continue;
+				if (!MatchesTokens(e.SearchText, tokens))
 					continue;
 				results.Add(i);
 			}
