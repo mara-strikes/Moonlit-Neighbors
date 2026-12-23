@@ -191,6 +191,7 @@ namespace MoonlitNeighbors.Common.UI
 		private UITextPanel<string> resetButton;
 		private UITextPanel<string> copyButton;
 		private UITextPanel<string> pasteButton;
+		private UITextPanel<string> markButton;
 
 		private string query = "";
 		public bool SearchFocused { get; private set; }
@@ -207,6 +208,14 @@ namespace MoonlitNeighbors.Common.UI
 		// press only previews it, the second press applies it.
 		// Any selection, scope or copy change drops it.
 		private AiChangeRequest[] pendingPaste;
+		// Explicitly marked paste targets (#80): bounded,
+		// marked one at a time, and untouched by search or
+		// filter changes. Empty means one-to-one paste to
+		// the selected creature, as before.
+		private readonly CatalogClipboard.PasteSelection pasteSelection =
+			new CatalogClipboard.PasteSelection();
+		private int selectionVersion;
+		private int lastRowSelectionVersion = -1;
 		private string pendingPreview = "";
 		private int lastRevision = -1;
 		private string lastQuery;
@@ -246,6 +255,8 @@ namespace MoonlitNeighbors.Common.UI
 			hasSelection = false;
 			scope = AiScope.Session;
 			pendingSetting = 0;
+			pasteSelection.Clear();
+			selectionVersion++;
 			ClearPendingPaste();
 			lastRevision = -1;
 			lastQuery = null;
@@ -365,8 +376,9 @@ namespace MoonlitNeighbors.Common.UI
 				SetStatus("Copied this creature's behaviour settings.");
 			});
 			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
+			markButton = MakeButton(276f, "Mark", (evt, el) => ToggleMark());
 			// Action row sits under the setting row.
-			foreach (var b in new[] { undoButton, resetButton, copyButton, pasteButton })
+			foreach (var b in new[] { undoButton, resetButton, copyButton, pasteButton, markButton })
 				b.Top.Set(452f, 0f);
 			scopeButton.Top.Set(452f, 0f);
 			applyButton.Top.Set(452f, 0f);
@@ -431,6 +443,7 @@ namespace MoonlitNeighbors.Common.UI
 				lastRowSelected != renderedSelected ||
 				lastRowRevision != AiPolicy.Revision ||
 				lastRowQuery != query ||
+				lastRowSelectionVersion != selectionVersion ||
 				dirty;
 			if (rowDirty)
 			{
@@ -442,6 +455,7 @@ namespace MoonlitNeighbors.Common.UI
 						int entryIndex = results[resultIndex];
 						CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
 						rows[i].SetEntry(entryIndex,
+							(pasteSelection.Contains(e.Type) ? "[x] " : "") +
 							e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
 							"  -  " + EffectiveSummary(e));
 						rows[i].Selected = hasSelection && e.Type == selectedType;
@@ -453,6 +467,7 @@ namespace MoonlitNeighbors.Common.UI
 				lastRowSelected = renderedSelected;
 				lastRowRevision = AiPolicy.Revision;
 				lastRowQuery = query;
+				lastRowSelectionVersion = selectionVersion;
 			}
 
 			string searchText = "Search: " + query + (SearchFocused ? "|" : "");
@@ -582,7 +597,11 @@ namespace MoonlitNeighbors.Common.UI
 			string restriction = ControlRestriction(e);
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope + source +
+				"\nNow: " + EffectiveSummary(e) + "   Scope: " + scope +
+				(pasteSelection.Count > 0
+					? "   Marked for paste: " + pasteSelection.Count +
+						"/" + CatalogClipboard.PasteSelection.MaxTargets
+					: "") + source +
 				pendingPreview +
 				(restriction == null ? "" : "\n" + restriction));
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
@@ -684,6 +703,60 @@ namespace MoonlitNeighbors.Common.UI
 			lastRevision = -1;
 		}
 
+		private bool EntryOf(int type, out CatalogEntry entry)
+		{
+			for (int i = 0; i < CreatureCatalog.Count; i++)
+			{
+				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
+				if (candidate.Type == type)
+				{
+					entry = candidate;
+					return true;
+				}
+			}
+			entry = default;
+			return false;
+		}
+
+		// Mark/unmark the selected creature as a paste
+		// target (#80). Marks are explicit and bounded;
+		// protected/limited types can be marked so the
+		// preview can name them as skipped, but they never
+		// receive the paste.
+		private void ToggleMark()
+		{
+			if (!hasSelection || !EntryOf(selectedType, out CatalogEntry entry))
+			{
+				SetStatus("Select a creature to mark for paste.");
+				return;
+			}
+			string restriction = ControlRestriction(entry);
+			bool excluded = restriction != null &&
+				(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
+				 restriction.StartsWith("Limited:", StringComparison.Ordinal));
+			CatalogClipboard.MarkResult result = pasteSelection.Toggle(
+				new CatalogClipboard.PasteTarget
+				{
+					Type = entry.Type,
+					Category = entry.Category,
+					Excluded = excluded,
+					Known = true
+				});
+			ClearPendingPaste();
+			selectionVersion++;
+			SetStatus(result == CatalogClipboard.MarkResult.Marked
+				? "Marked " + entry.DisplayName + " for paste (" +
+					pasteSelection.Count + "/" +
+					CatalogClipboard.PasteSelection.MaxTargets + ")."
+				: result == CatalogClipboard.MarkResult.Unmarked
+					? "Unmarked " + entry.DisplayName + " (" +
+						pasteSelection.Count + " marked)."
+					: "Paste selection is full (" +
+						CatalogClipboard.PasteSelection.MaxTargets +
+						" max). Unmark one first.");
+			RefreshDetail();
+		}
+
 		private void PasteToSelection()
 		{
 			// Second press applies the previewed batch (#103).
@@ -695,49 +768,80 @@ namespace MoonlitNeighbors.Common.UI
 				RefreshDetail();
 				return;
 			}
-			if (!hasSelection || !CatalogClipboard.Copied.Has)
+			if (!CatalogClipboard.Copied.Has)
 			{
 				SetStatus("Nothing copied yet.");
 				return;
 			}
-			CatalogEntry entry = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
+			CatalogClipboard.PasteTarget[] targets;
+			if (pasteSelection.Count > 0)
 			{
-				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
-				if (candidate.Type == selectedType)
+				// Marked targets: re-check each against the
+				// live catalog so content that vanished since
+				// marking is previewed as skipped, and a
+				// protected type stays excluded.
+				targets = pasteSelection.Snapshot();
+				for (int i = 0; i < targets.Length; i++)
 				{
-					entry = candidate;
-					found = true;
-					break;
+					if (!EntryOf(targets[i].Type, out CatalogEntry entry))
+					{
+						targets[i].Known = false;
+						continue;
+					}
+					targets[i].Category = entry.Category;
+					string restriction = ControlRestriction(entry);
+					targets[i].Excluded = restriction != null &&
+						(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
+						 restriction.StartsWith("Limited:", StringComparison.Ordinal));
 				}
 			}
-			if (found)
+			else
 			{
-				string restriction = ControlRestriction(entry);
-				if (restriction != null &&
-					(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
-					 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+				// One-to-one paste to the selected creature.
+				if (!hasSelection)
 				{
-					SetStatus(restriction);
+					SetStatus("Select a creature, or mark targets, to paste.");
 					return;
 				}
+				if (EntryOf(selectedType, out CatalogEntry entry))
+				{
+					string restriction = ControlRestriction(entry);
+					if (restriction != null &&
+						(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
+						 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+					{
+						SetStatus(restriction);
+						return;
+					}
+				}
+				targets = new[]
+				{
+					new CatalogClipboard.PasteTarget
+					{
+						Type = selectedType,
+						Category = CategoryOf(selectedType),
+						Known = true
+					}
+				};
 			}
-			var skipped = new List<int>();
+			var skipped = new List<CatalogClipboard.PasteSkip>();
 			AiChangeRequest[] pasteBatch = CatalogClipboard.BuildPaste(
-				new[] { selectedType },
-				new[] { CategoryOf(selectedType) },
-				scope, AiPolicy.Revision, skipped);
+				targets, scope, AiPolicy.Revision, skipped);
 			if (pasteBatch == null)
 			{
 				SetStatus(skipped.Count > 0
-					? "Paste skipped: different role."
+					? "Paste skipped: " + NameOf(skipped[0].Type) +
+						" (" + CatalogClipboard.SkipReasonText(skipped[0].Reason) + ")."
 					: "Nothing to paste for this creature.");
 				return;
 			}
 			// Preview first (#103): show exactly what paste would
-			// write at the chosen scope, and apply only on the
-			// confirming second Paste press.
+			// write at the chosen scope, what each target
+			// currently inherits, and every skipped target with
+			// its reason; apply only on the confirming second
+			// Paste press. Cancelling (any selection, scope,
+			// copy or mark change) drops the preview and
+			// changes nothing.
 			CatalogClipboard.PreviewLine[] lines =
 				CatalogClipboard.BuildPreview(pasteBatch);
 			pendingPaste = pasteBatch;
@@ -748,6 +852,8 @@ namespace MoonlitNeighbors.Common.UI
 				pendingPreview += "\n" + CatalogClipboard.FormatPreviewLine(line, NameOf(line.Type));
 				anyChange |= line.Changed;
 			}
+			foreach (CatalogClipboard.PasteSkip skip in skipped)
+				pendingPreview += "\n" + CatalogClipboard.FormatSkipLine(skip, NameOf(skip.Type));
 			pasteButton.SetText("Confirm");
 			RefreshDetail();
 			SetStatus(anyChange
