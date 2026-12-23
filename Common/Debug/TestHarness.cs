@@ -535,6 +535,113 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("undo-current",
 					AiMutation.UndoValidated(4) == MutationResult.Applied &&
 					AiPolicy.Session.ForType(slime) == HostileSetting.Vanilla);
+
+				// Coalesced delta (#77): one packet carrying a
+				// whole accepted action lands once, bumps the
+				// local revision once, and a duplicate or stale
+				// copy of it lands zero times.
+				int guide = Terraria.ID.NPCID.Guide;
+				int deltaRevision = Math.Max(
+					AiMutationSystem.AuthoritativeRevision,
+					AiMutationSystem.DeltaRevision) + 100;
+				var delta = new[]
+				{
+					new AiChangeRequest
+					{
+						Type = slime, Kind = AiRuleKind.Hostile,
+						Scope = AiScope.Session,
+						Setting = (int)HostileSetting.Cunning
+					},
+					new AiChangeRequest
+					{
+						Type = guide, Kind = AiRuleKind.Town,
+						Scope = AiScope.Session,
+						Setting = (int)TownSetting.ShelterOnly
+					}
+				};
+				int localBeforeDelta = AiPolicy.Revision;
+				Check("delta-batch-one-revision",
+					AiMutationSystem.TryApplyDeltaForTest(delta, deltaRevision) &&
+					AiPolicy.Revision == localBeforeDelta + 1 &&
+					AiPolicy.Session.ForType(slime) == HostileSetting.Cunning &&
+					FriendlyPolicy.TownTypeRule(2, guide) ==
+						TownSetting.ShelterOnly &&
+					AiMutationSystem.DeltaRevision == deltaRevision &&
+					AiMutationSystem.AuthoritativeRevision >= deltaRevision);
+				Check("delta-duplicate-rejected",
+					!AiMutationSystem.TryApplyDeltaForTest(delta, deltaRevision) &&
+					AiPolicy.Revision == localBeforeDelta + 1);
+				Check("delta-stale-rejected",
+					!AiMutationSystem.TryApplyDeltaForTest(delta, deltaRevision - 1) &&
+					AiPolicy.Revision == localBeforeDelta + 1);
+				// One invalid member rejects the batch whole:
+				// the valid first change must not half-land.
+				var badDelta = new[]
+				{
+					new AiChangeRequest
+					{
+						Type = slime, Kind = AiRuleKind.Hostile,
+						Scope = AiScope.Session,
+						Setting = (int)HostileSetting.Tactician
+					},
+					new AiChangeRequest
+					{
+						Type = guide, Kind = AiRuleKind.Town,
+						Scope = AiScope.Session, Setting = 99
+					}
+				};
+				Check("delta-invalid-member-atomic",
+					!AiMutationSystem.TryApplyDeltaForTest(
+						badDelta, deltaRevision + 1) &&
+					AiPolicy.Session.ForType(slime) == HostileSetting.Cunning);
+				var oversize = new AiChangeRequest[65];
+				for (int i = 0; i < oversize.Length; i++)
+					oversize[i] = delta[0];
+				Check("delta-oversize-rejected",
+					!AiMutationSystem.TryApplyDeltaForTest(
+						oversize, deltaRevision + 2));
+
+				// Ack carries the current value + authoritative
+				// revision (#77), through the real packet reader
+				// (op 10; the dispatcher already consumed the
+				// packet id). Malformed acks are ignored whole.
+				int ackSerialBefore = AiMutationSystem.AckSerial;
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)10);
+					bw.Write((byte)MutationResult.StaleRevision);
+					bw.Write(deltaRevision + 50);
+					bw.Write((byte)HostileSetting.Cunning);
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.HandlePacket(br, 0);
+				}
+				Check("ack-current-value",
+					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
+					AiMutationSystem.LastAckResult ==
+						MutationResult.StaleRevision &&
+					AiMutationSystem.LastAckCurrentSetting ==
+						(int)HostileSetting.Cunning &&
+					AiMutationSystem.AuthoritativeRevision ==
+						deltaRevision + 50);
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)10);
+					bw.Write((byte)99); // undefined result
+					bw.Write(deltaRevision + 60);
+					bw.Write((byte)0);
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.HandlePacket(br, 0);
+				}
+				Check("ack-malformed-ignored",
+					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
+					AiMutationSystem.AuthoritativeRevision ==
+						deltaRevision + 50);
 				AiSettingsSystem.ClearSession();
 				Check("cleared",
 					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);

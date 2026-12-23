@@ -250,6 +250,7 @@ namespace MoonlitNeighbors.Common.UI
 		// awaiting an ack, and the last ack serial consumed,
 		// so "sent" is replaced by the host's actual verdict.
 		private string lastSentOperation = "Apply";
+		private AiRuleKind lastSentKind = AiRuleKind.Hostile;
 		private int lastAckSerial;
 
 		private static readonly string[] FilterNames =
@@ -645,8 +646,16 @@ namespace MoonlitNeighbors.Common.UI
 			if (AiMutationSystem.AckSerial == lastAckSerial)
 				return;
 			lastAckSerial = AiMutationSystem.AckSerial;
-			SetStatus(InspectPreview.AckLine(lastSentOperation,
-				AiMutationSystem.LastAckResult));
+			string line = InspectPreview.AckLine(lastSentOperation,
+				AiMutationSystem.LastAckResult);
+			// A rejected edit reports the value actually in
+			// force (#77), so review starts from the host's
+			// current setting, not the stale panel copy.
+			if (AiMutationSystem.LastAckResult != MutationResult.Applied &&
+				AiMutationSystem.LastAckCurrentSetting >= 0)
+				line += " Current: " + InspectPreview.SettingLabel(
+					lastSentKind, AiMutationSystem.LastAckCurrentSetting) + ".";
+			SetStatus(line);
 			lastRevision = -1;
 		}
 
@@ -814,17 +823,25 @@ namespace MoonlitNeighbors.Common.UI
 				Kind = kind,
 				Scope = scope,
 				Setting = pendingSetting,
-				ExpectedRevision = AiPolicy.Revision
+				// Remote editors expect the host's revision,
+				// not this client's local compile counter.
+				ExpectedRevision = AiMutationSystem.ExpectedRevisionForUi
 			};
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
-				MutationResult result = AiMutation.Apply(request, Main.myPlayer);
+				MutationResult result = operation == "Reset"
+					? AiMutation.Reset(request, Main.myPlayer)
+					: AiMutation.Apply(request, Main.myPlayer);
 				SetStatus(InspectPreview.AckLine(operation, result));
 			}
 			else
 			{
 				lastSentOperation = operation;
-				AiMutationSystem.SendApply(request);
+				lastSentKind = kind;
+				if (operation == "Reset")
+					AiMutationSystem.SendReset(request);
+				else
+					AiMutationSystem.SendApply(request);
 				SetStatus(operation +
 					" sent; waiting for host acknowledgement...");
 			}
@@ -954,7 +971,7 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			var skipped = new List<CatalogClipboard.PasteSkip>();
 			AiChangeRequest[] pasteBatch = CatalogClipboard.BuildPaste(
-				targets, scope, AiPolicy.Revision, skipped);
+				targets, scope, AiMutationSystem.ExpectedRevisionForUi, skipped);
 			if (pasteBatch == null)
 			{
 				SetStatus(skipped.Count > 0
@@ -1005,6 +1022,7 @@ namespace MoonlitNeighbors.Common.UI
 				if (batch.Length == 1)
 				{
 					lastSentOperation = "Paste";
+					lastSentKind = batch[0].Kind;
 					AiMutationSystem.SendApply(batch[0]);
 					SetStatus("Paste sent; waiting for host acknowledgement...");
 				}
