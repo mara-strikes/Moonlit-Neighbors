@@ -58,6 +58,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_PRESSURE") == "1";
 		private static bool WoundMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WOUND") == "1";
+		private static bool LastStandMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_LASTSTAND") == "1";
 		private static bool WatchExpiryMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHEXPIRY") == "1";
 		private static bool WatchFacingMode =>
@@ -80,7 +82,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
 			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
@@ -1107,6 +1109,147 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"WOUNDRESPONSEFIXTURE EXCEPTION {e}");
 			}
 			Log($"WOUNDRESPONSEFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #188 last-stand / exhausted fixtures: pure
+		// WoundResponse calls, no live fight. One crossing,
+		// healing jitter, simultaneous ally loss, missed lunge
+		// (anchor frozen at brace start, so sidestepping works),
+		// retreat, full recovery; repeated hits cannot chain
+		// lunges or stack speed (one episode, bounded plan).
+		private static void RunLastStandFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"LASTSTANDFIXTURE PASS {name}"); }
+				else { fail++; Log($"LASTSTANDFIXTURE FAIL {name}"); }
+			}
+			WoundAction D(WoundResponseSetting setting, float prev,
+				float hp, bool done = false, bool retreat = false,
+				bool leaderDied = false, bool perceived = true,
+				bool safety = false, bool enabled = true,
+				bool grounded = true) =>
+				WoundResponse.Decide(enabled, setting, prev, hp, done,
+					retreat, leaderDied, perceived, safety, grounded);
+			try
+			{
+				// Explicit choices replace the normal response on
+				// one downward crossing, and only there.
+				Check("laststand-on-crossing",
+					D(WoundResponseSetting.LastStand, 0.31f, 0.29f) ==
+						WoundAction.LastStand);
+				Check("exhausted-on-crossing",
+					D(WoundResponseSetting.Exhausted, 0.31f, 0.29f) ==
+						WoundAction.Exhausted);
+				Check("disabled-inherits",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						enabled: false) == WoundAction.Inherit &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						enabled: false) == WoundAction.Inherit);
+				Check("resolve-per-type-wins",
+					WoundResponse.Resolve(
+						WoundResponseSetting.LastStand,
+						WoundResponseSetting.Exhausted) ==
+						WoundResponseSetting.LastStand &&
+					WoundResponse.Resolve(
+						WoundResponseSetting.Inherit,
+						WoundResponseSetting.Exhausted) ==
+						WoundResponseSetting.Exhausted);
+				// Grounded only: a flying type with the choice
+				// consumes the episode, never lunges.
+				Check("laststand-grounded-only",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						grounded: false) == WoundAction.None);
+				// Unseen player: neither choice steers or queues.
+				Check("unseen-player-no-steer",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						perceived: false) == WoundAction.None &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						perceived: false) == WoundAction.None &&
+					D(WoundResponseSetting.LastStand, 0.1f, 0.09f) ==
+						WoundAction.None);
+				// Healing jitter around the threshold earns
+				// nothing; full recovery re-arms exactly once.
+				Check("healing-jitter-quiet",
+					D(WoundResponseSetting.LastStand, 0.29f, 0.31f) ==
+						WoundAction.None &&
+					D(WoundResponseSetting.LastStand, 0.31f, 0.29f,
+						done: true) == WoundAction.None &&
+					!WoundResponse.Rearmed(0.40f));
+				Check("full-recovery-rearms",
+					WoundResponse.Rearmed(0.56f) &&
+					D(WoundResponseSetting.LastStand, 0.80f, 0.20f,
+						done: false) == WoundAction.LastStand);
+				// Simultaneous ally/leader loss never converts
+				// the choice into the other response.
+				Check("ally-loss-keeps-choice",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						leaderDied: true) == WoundAction.LastStand &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						leaderDied: true) == WoundAction.Exhausted);
+				// Mandatory retreat and safety always win.
+				Check("retreat-wins",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						retreat: true) == WoundAction.None &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						safety: true) == WoundAction.None);
+				// Repeated hits cannot chain lunges: chip damage
+				// through the whole episode fires exactly once,
+				// and the cooldown outlasts the full plan.
+				int lunges = 0;
+				float prev = 1f;
+				for (float hp = 0.95f; hp >= 0.05f; hp -= 0.05f)
+				{
+					if (D(WoundResponseSetting.LastStand, prev, hp,
+						done: lunges > 0) == WoundAction.LastStand)
+						lunges++;
+					prev = hp;
+				}
+				Check("repeated-hits-one-lunge", lunges == 1);
+				Check("cooldown-outlasts-plan",
+					WoundResponse.CooldownTicks >=
+						WoundResponse.LastStandBraceTicks +
+						WoundResponse.LastStandLungeTicks +
+						WoundResponse.LastStandRecoveryTicks);
+				// Plan shape: longer visible brace (sidestep
+				// window), one bounded lunge at the frozen
+				// anchor, longer recovery (punish window);
+				// exhausted never lunges and gives ground
+				// longer than the inherited tired step back.
+				// No speed stacking: steer weights are the
+				// existing ones, durations only.
+				Check("longer-brace-sidestep-window",
+					WoundResponse.BraceTicksFor(
+						WoundAction.LastStand) >
+						WoundResponse.BraceTicksFor(
+							WoundAction.Berserk));
+				Check("one-bounded-lunge",
+					WoundResponse.IsLunge(WoundAction.LastStand) &&
+					WoundResponse.CommitTicksFor(
+						WoundAction.LastStand) > 0 &&
+					WoundResponse.CommitTicksFor(
+						WoundAction.LastStand) <= 60);
+				Check("longer-recovery-punish-window",
+					WoundResponse.RecoveryTicksFor(
+						WoundAction.LastStand) >
+						WoundResponse.RecoveryTicksFor(
+							WoundAction.Berserk));
+				Check("exhausted-shortens-pursuit",
+					!WoundResponse.IsLunge(WoundAction.Exhausted) &&
+					WoundResponse.CommitTicksFor(
+						WoundAction.Exhausted) > 55);
+				Check("bounded-durations",
+					WoundResponse.LastStandBraceTicks <= 120 &&
+					WoundResponse.LastStandRecoveryTicks <= 180 &&
+					WoundResponse.ExhaustedGiveGroundTicks <= 180);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"LASTSTANDFIXTURE EXCEPTION {e}");
+			}
+			Log($"LASTSTANDFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -6227,6 +6370,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
 			if (WoundMode) { RunWoundFixtures(); return; }
+			if (LastStandMode) { RunLastStandFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }
