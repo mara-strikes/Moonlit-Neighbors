@@ -916,6 +916,12 @@ namespace MoonlitNeighbors.Common.NPCs
 		private Vector2 restraintAnchor;
 		private bool woundEpisodeDone;
 		private float lastHpFrac = 1f;
+		// #157 wound-response phase markers: woundPhase means
+		// the active restraint phase came from an explicit
+		// per-type choice (live disable cleans it up); woundHold
+		// means brace-then-hold, never the tired step back.
+		private bool woundPhase;
+		private bool woundHold;
 		private int chargeArmedTick;
 		private int chargeDir;
 		private int contactTick;
@@ -955,6 +961,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			restraintAnchor = Vector2.Zero;
 			woundEpisodeDone = false;
 			lastHpFrac = 1f;
+			woundPhase = false;
+			woundHold = false;
 			chargeArmedTick = 0;
 			chargeDir = 0;
 			contactTick = 0;
@@ -1337,16 +1345,35 @@ namespace MoonlitNeighbors.Common.NPCs
 		// 20-tick think so a charge pass is actually seen.
 		private void UpdateRestraint(NPC npc, int now)
 		{
+			float hpFrac = npc.lifeMax > 0
+				? npc.life / (float)npc.lifeMax : 1f;
 			if (!RestraintEligible(npc, out EnemyTraits traits))
 			{
+				// Crossing while Calm / fleeing / panicking /
+				// excluded is consumed, not queued: lifting the
+				// gate below the threshold must not fire a stale
+				// wound reaction (#157).
 				restraintPhase = 0;
 				chargeArmedTick = 0;
+				woundPhase = false;
+				woundHold = false;
+				lastHpFrac = hpFrac;
+				return;
+			}
+			// Live disable of the #157 experiment cleans up a
+			// choice-driven phase mid-flight; the inherited
+			// restraint phases are existing behaviour and finish.
+			if (woundPhase && !WoundResponse.Enabled)
+			{
+				restraintPhase = 0;
+				woundPhase = false;
+				woundHold = false;
+				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Behaviour);
+				lastHpFrac = hpFrac;
 				return;
 			}
 			Player target = TargetPlayer(npc);
-			float hpFrac = npc.lifeMax > 0
-				? npc.life / (float)npc.lifeMax : 1f;
-			if (hpFrac > 0.55f)
+			if (WoundResponse.Rearmed(hpFrac))
 				woundEpisodeDone = false;
 
 			// Phase progression (#157/#188): brace, then the
@@ -1356,6 +1383,22 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				if (now < restraintUntilTick)
 					return;
+				if (restraintPhase == 1 && woundHold && target != null)
+				{
+					// Brace over, hold ground (#157): keep the
+					// range, no tired step back, then resume.
+					restraintPhase = 3;
+					restraintUntilTick = now + WoundResponse.HoldTicks;
+					float holdDist = Vector2.Distance(
+						npc.Center, target.Center);
+					SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+						target.Center, SteerGlobalNPC.MaxWeight,
+						WoundResponse.HoldTicks,
+						Math.Max(holdDist, 90f), SteerPriority.High,
+						SteerOwner.Behaviour);
+					npc.netUpdate = true;
+					return;
+				}
 				if (restraintPhase == 1 && target != null)
 				{
 					// Brace over: lunge at the last seen point
@@ -1388,11 +1431,97 @@ namespace MoonlitNeighbors.Common.NPCs
 					return;
 				}
 				restraintPhase = 0;
+				woundPhase = false;
+				woundHold = false;
 				restraintCooldownUntilTick =
 					Math.Max(restraintCooldownUntilTick, now + 180);
 			}
 
-			// Wound crossing (#157): brace visibly first.
+			// Wound crossing (#157): an explicit per-type choice
+			// (experiment enabled) decides first; Inherit and
+			// disabled fall through to the existing brace below
+			// unchanged. Mandatory retreat and panic already
+			// returned via RestraintEligible, so they win here
+			// by construction; leader death is not consulted.
+			if (!woundEpisodeDone &&
+				WoundResponse.Crossed(lastHpFrac, hpFrac) &&
+				now >= restraintCooldownUntilTick)
+			{
+				WoundAction action = WoundResponse.Decide(
+					WoundResponse.Enabled,
+					WoundResponse.SettingFor(npc.type),
+					lastHpFrac, hpFrac, woundEpisodeDone,
+					mandatoryRetreat: false, leaderDied: false,
+					perceivedTarget: target != null,
+					safetyActive: false);
+				if (action == WoundAction.None)
+				{
+					// Off, or Flee/Berserk with no perceived
+					// target: consume the episode. No hidden
+					// tracking fires it later.
+					woundEpisodeDone = true;
+					lastHpFrac = hpFrac;
+					return;
+				}
+				if (action == WoundAction.Flee && traits.NeverFlees)
+				{
+					// Never-flee classes stay never-flee even
+					// under an explicit Flee choice.
+					woundEpisodeDone = true;
+					lastHpFrac = hpFrac;
+					return;
+				}
+				if (action != WoundAction.Inherit)
+				{
+					woundEpisodeDone = true;
+					restraintCooldownUntilTick =
+						now + WoundResponse.CooldownTicks;
+					if (action == WoundAction.Flee)
+					{
+						// Existing panic steering path, anchored
+						// on the perceived target point. No
+						// leader death is faked and no damage,
+						// defense or attack timer changes.
+						panic = PanicMode.Flee;
+						panicUntilTick = now + 60 * 6;
+						SteerGlobalNPC.SetSteer(npc,
+							SteerMode.BiasAway, target.Center,
+							SteerGlobalNPC.MaxWeight, ThinkInterval + 5,
+							0f, SteerPriority.Critical,
+							SteerOwner.Behaviour);
+					}
+					else
+					{
+						// Berserk braces, then commits toward
+						// the perceived point frozen here;
+						// Hold braces, then holds range.
+						woundPhase = true;
+						woundHold =
+							action == WoundAction.HoldGround;
+						restraintAnchor = woundHold
+							? Vector2.Zero : target.Center;
+						restraintPhase = 1;
+						restraintUntilTick =
+							now + WoundResponse.BraceTicks;
+						float braceDist = target != null
+							? Vector2.Distance(npc.Center, target.Center)
+							: 90f;
+						if (target != null)
+							SteerGlobalNPC.SetSteer(npc,
+								SteerMode.HoldRange, target.Center,
+								SteerGlobalNPC.MaxWeight,
+								WoundResponse.BraceTicks,
+								Math.Max(braceDist, 90f),
+								SteerPriority.High,
+								SteerOwner.Behaviour);
+					}
+					npc.netUpdate = true;
+					lastHpFrac = hpFrac;
+					return;
+				}
+			}
+
+			// Inherited wound crossing: brace visibly first.
 			// Frenzy factions and instinct beasts lunge after;
 			// cunning/tactician hold ground, then tire.
 			if (!woundEpisodeDone && lastHpFrac >= 0.30f &&

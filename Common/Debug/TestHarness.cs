@@ -54,6 +54,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_IDLE") == "1";
 		private static bool PressureMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_PRESSURE") == "1";
+		private static bool WoundMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_WOUND") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -62,7 +64,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || IdleLightMode || PressureMode ||
+			HearingMode || IdleLightMode || PressureMode || WoundMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -189,6 +191,185 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 			catch (Exception e) { fail++; Log($"HEARINGFIXTURE EXCEPTION {e}"); }
 			Log($"HEARINGFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #157 wound response fixtures: pure WoundResponse calls,
+		// no live fight. Each choice at/above/below the boundary,
+		// huge hit vs chip damage, healing around the threshold,
+		// full recovery re-arm, simultaneous leader death,
+		// mandatory retreat, unseen player, one reaction per
+		// episode, bounded durations, no hidden tracking.
+		private static void RunWoundFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"WOUNDRESPONSEFIXTURE PASS {name}"); }
+				else { fail++; Log($"WOUNDRESPONSEFIXTURE FAIL {name}"); }
+			}
+			WoundAction D(WoundResponseSetting setting, float prev,
+				float hp, bool done = false, bool retreat = false,
+				bool leaderDied = false, bool perceived = true,
+				bool safety = false, bool enabled = true) =>
+				WoundResponse.Decide(enabled, setting, prev, hp, done,
+					retreat, leaderDied, perceived, safety);
+			try
+			{
+				// Resolution: per-type wins, Inherit falls through,
+				// invalid values reset to Inherit.
+				Check("resolve-per-type-wins",
+					WoundResponse.Resolve(WoundResponseSetting.Berserk,
+						WoundResponseSetting.Flee) ==
+						WoundResponseSetting.Berserk);
+				Check("resolve-inherit-falls-through",
+					WoundResponse.Resolve(WoundResponseSetting.Inherit,
+						WoundResponseSetting.HoldGround) ==
+						WoundResponseSetting.HoldGround);
+				Check("resolve-invalid-resets",
+					WoundResponse.Resolve((WoundResponseSetting)99,
+						(WoundResponseSetting)99) ==
+						WoundResponseSetting.Inherit);
+				// Disabled ships preserving existing behaviour:
+				// every choice inherits while the experiment is off.
+				Check("disabled-inherits",
+					D(WoundResponseSetting.Berserk, 1f, 0.1f,
+						enabled: false) == WoundAction.Inherit &&
+					D(WoundResponseSetting.Off, 1f, 0.1f,
+						enabled: false) == WoundAction.Inherit);
+				Check("inherit-choice-inherits",
+					D(WoundResponseSetting.Inherit, 1f, 0.1f) ==
+						WoundAction.Inherit);
+				// Each choice on a downward crossing.
+				Check("hold-on-crossing",
+					D(WoundResponseSetting.HoldGround, 0.31f, 0.29f) ==
+						WoundAction.HoldGround);
+				Check("flee-on-crossing",
+					D(WoundResponseSetting.Flee, 0.31f, 0.29f) ==
+						WoundAction.Flee);
+				Check("berserk-on-crossing",
+					D(WoundResponseSetting.Berserk, 0.31f, 0.29f) ==
+						WoundAction.Berserk);
+				Check("off-on-crossing",
+					D(WoundResponseSetting.Off, 0.31f, 0.29f) ==
+						WoundAction.None);
+				// At/above the boundary nothing fires; exactly at
+				// the threshold is not below it.
+				Check("above-boundary-quiet",
+					D(WoundResponseSetting.Berserk, 0.50f, 0.31f) ==
+						WoundAction.None);
+				Check("at-boundary-quiet",
+					D(WoundResponseSetting.Berserk, 0.31f, 0.30f) ==
+						WoundAction.None &&
+					D(WoundResponseSetting.Berserk, 0.30f, 0.30f) ==
+						WoundAction.None);
+				Check("from-boundary-fires",
+					D(WoundResponseSetting.Berserk, 0.30f, 0.29f) ==
+						WoundAction.Berserk);
+				// Single huge hit and repeated chip damage both
+				// produce exactly one crossing.
+				Check("huge-hit-one-crossing",
+					D(WoundResponseSetting.Flee, 1f, 0.05f) ==
+						WoundAction.Flee &&
+					D(WoundResponseSetting.Flee, 0.05f, 0.04f) ==
+						WoundAction.None);
+				int chipReactions = 0;
+				float prev = 1f;
+				for (float hp = 0.95f; hp >= 0.10f; hp -= 0.05f)
+				{
+					if (D(WoundResponseSetting.Berserk, prev, hp,
+							done: chipReactions > 0) ==
+							WoundAction.Berserk)
+						chipReactions++;
+					prev = hp;
+				}
+				Check("chip-damage-one-reaction", chipReactions == 1);
+				// Healing around the threshold earns nothing;
+				// full recovery re-arms, partial does not.
+				Check("heal-around-threshold-quiet",
+					D(WoundResponseSetting.HoldGround, 0.29f, 0.31f) ==
+						WoundAction.None &&
+					D(WoundResponseSetting.HoldGround, 0.31f, 0.29f,
+						done: true) == WoundAction.None);
+				Check("full-recovery-rearms",
+					WoundResponse.Rearmed(1f) &&
+					WoundResponse.Rearmed(0.56f) &&
+					!WoundResponse.Rearmed(0.55f) &&
+					!WoundResponse.Rearmed(0.31f));
+				Check("rearmed-episode-fires-again",
+					D(WoundResponseSetting.Berserk, 0.80f, 0.20f,
+						done: false) == WoundAction.Berserk);
+				// Simultaneous leader death never converts a choice.
+				Check("leader-death-keeps-choice",
+					D(WoundResponseSetting.HoldGround, 1f, 0.1f,
+						leaderDied: true) == WoundAction.HoldGround &&
+					D(WoundResponseSetting.Flee, 1f, 0.1f,
+						leaderDied: true) == WoundAction.Flee &&
+					D(WoundResponseSetting.Berserk, 1f, 0.1f,
+						leaderDied: true) == WoundAction.Berserk);
+				// Mandatory retreat and safety responses always win.
+				Check("mandatory-retreat-wins",
+					D(WoundResponseSetting.Berserk, 1f, 0.1f,
+						retreat: true) == WoundAction.None &&
+					D(WoundResponseSetting.HoldGround, 1f, 0.1f,
+						retreat: true) == WoundAction.None);
+				Check("safety-active-suppresses",
+					D(WoundResponseSetting.Flee, 1f, 0.1f,
+						safety: true) == WoundAction.None);
+				// Unseen player: no steering toward or away; hold
+				// needs no target; nothing is queued for later.
+				Check("unseen-player-no-steer",
+					D(WoundResponseSetting.Berserk, 1f, 0.1f,
+						perceived: false) == WoundAction.None &&
+					D(WoundResponseSetting.Flee, 1f, 0.1f,
+						perceived: false) == WoundAction.None &&
+					D(WoundResponseSetting.Berserk, 0.1f, 0.09f) ==
+						WoundAction.None);
+				Check("hold-needs-no-target",
+					D(WoundResponseSetting.HoldGround, 1f, 0.1f,
+						perceived: false) == WoundAction.HoldGround);
+				// One reaction per episode, bounded expiry.
+				Check("one-per-episode",
+					D(WoundResponseSetting.Berserk, 1f, 0.1f,
+						done: true) == WoundAction.None);
+				Check("bounded-durations",
+					WoundResponse.BraceTicks > 0 &&
+					WoundResponse.BraceTicks <= 120 &&
+					WoundResponse.CommitTicks > 0 &&
+					WoundResponse.CommitTicks <= 120 &&
+					WoundResponse.HoldTicks > 0 &&
+					WoundResponse.HoldTicks <= 180 &&
+					WoundResponse.CooldownTicks >=
+						WoundResponse.BraceTicks +
+						WoundResponse.CommitTicks);
+				// Hold suppresses only wound-driven flight.
+				Check("hold-suppresses-wound-flight",
+					WoundResponse.WoundFleeChance(true,
+						WoundResponseSetting.HoldGround, 0.20f, 0.25f,
+						0.20f) == 0f &&
+					WoundResponse.WoundFleeChance(true,
+						WoundResponseSetting.HoldGround, 0.40f, 0.45f,
+						0.20f) == 0f);
+				Check("hold-leaves-other-flight",
+					WoundResponse.WoundFleeChance(true,
+						WoundResponseSetting.HoldGround, 0.50f, 0.25f,
+						0.20f) == 0.20f &&
+					WoundResponse.WoundFleeChance(false,
+						WoundResponseSetting.HoldGround, 0.20f, 0.25f,
+						0.20f) == 0.20f &&
+					WoundResponse.WoundFleeChance(true,
+						WoundResponseSetting.Berserk, 0.20f, 0.25f,
+						0.20f) == 0.20f);
+				Check("nan-never-crosses",
+					!WoundResponse.Crossed(float.NaN, 0.1f) &&
+					!WoundResponse.Crossed(1f, float.NaN) &&
+					!WoundResponse.Rearmed(float.NaN));
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"WOUNDRESPONSEFIXTURE EXCEPTION {e}");
+			}
+			Log($"WOUNDRESPONSEFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -3985,6 +4166,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (ModCallMode) { RunModCallFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
+			if (WoundMode) { RunWoundFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
