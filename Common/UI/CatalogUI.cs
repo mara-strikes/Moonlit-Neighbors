@@ -25,6 +25,11 @@ namespace MoonlitNeighbors.Common.UI
 		private UserInterface userInterface;
 		private CatalogUIState state;
 		private bool open;
+		// Escape is edge-triggered (#150): fed every frame so
+		// one press is consumed once -- first press leaves
+		// text entry, holding does nothing, second closes.
+		private readonly CatalogSearchInput.EscapeGate escapeGate =
+			new CatalogSearchInput.EscapeGate();
 
 		public static CatalogUISystem Instance =>
 			ModContent.GetInstance<CatalogUISystem>();
@@ -40,8 +45,12 @@ namespace MoonlitNeighbors.Common.UI
 
 		public override void Unload()
 		{
+			// Restore input ownership before dropping state.
+			state?.BlurSearch();
+			Terraria.GameInput.PlayerInput.WritingText = false;
 			userInterface = null;
 			state = null;
+			open = false;
 		}
 
 		public override void OnWorldUnload()
@@ -53,6 +62,7 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			// World-exit reset: catalog state is intentionally cleared on world unload
 			state?.ResetWorldBoundary();
+			Terraria.GameInput.PlayerInput.WritingText = false;
 			CatalogClipboard.Clear();
 			CreatureCatalog.Invalidate();
 			RecentCreatures.Clear();
@@ -78,6 +88,7 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.dedServ || state == null)
 				return;
 			CreatureCatalog.EnsureIndex();
+			state.BlurSearch();
 			state.Refresh(true);
 			userInterface.SetState(state);
 			open = true;
@@ -101,7 +112,11 @@ namespace MoonlitNeighbors.Common.UI
 
 		public void Close()
 		{
-			userInterface.SetState(null);
+			// Blur first: a closed panel must not keep owning
+			// text entry (or reopen still focused).
+			state?.BlurSearch();
+			Terraria.GameInput.PlayerInput.WritingText = false;
+			userInterface?.SetState(null);
 			open = false;
 		}
 
@@ -109,12 +124,24 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (Main.netMode == NetmodeID.Server)
 				return;
-			bool searchFocused = open && state != null && state.SearchFocused;
-			if (!searchFocused &&
+			bool wasOpen = open;
+			bool searchFocused = CatalogSearchInput.OwnsTextEntry(
+				open, state != null && state.SearchFocused);
+			// Feed Escape every frame, open or closed, so a
+			// held key is one press, never a cascade (#150).
+			var escape = escapeGate.Frame(
+				Keyboard.GetState().IsKeyDown(Keys.Escape),
+				searchFocused);
+			if (escape ==
+				CatalogSearchInput.EscapeAction.LeaveTextEntry)
+				state?.BlurSearch();
+			// While search owns text entry every keystroke is
+			// text, including rebound browser/inspect keys.
+			if (CatalogSearchInput.ShortcutsAllowed(searchFocused) &&
 				MoonlitNeighbors.BrowserKeybind != null &&
 				MoonlitNeighbors.BrowserKeybind.JustPressed)
 				Toggle();
-			if (!searchFocused &&
+			if (CatalogSearchInput.ShortcutsAllowed(searchFocused) &&
 				MoonlitNeighbors.InspectKeybind != null &&
 				MoonlitNeighbors.InspectKeybind.JustPressed)
 				InspectAtCursor();
@@ -126,9 +153,8 @@ namespace MoonlitNeighbors.Common.UI
 				// does not also swing weapons at the same clicks.
 				if (Main.LocalPlayer != null)
 					Main.LocalPlayer.mouseInterface = true;
-				if (!searchFocused &&
-					Keyboard.GetState().IsKeyDown(Keys.Escape) &&
-					!state.SearchFocused)
+				if (wasOpen && escape ==
+					CatalogSearchInput.EscapeAction.ClosePanel)
 					Close();
 			}
 		}
@@ -215,6 +241,24 @@ namespace MoonlitNeighbors.Common.UI
 
 		private string query = "";
 		public bool SearchFocused { get; private set; }
+
+		// Take text-entry ownership (#150). clrInput drops
+		// keystrokes pressed before the click so they are not
+		// captured as the first search characters.
+		public void FocusSearch()
+		{
+			if (SearchFocused)
+				return;
+			SearchFocused = true;
+			Main.clrInput();
+		}
+
+		// Hand input ownership back (blur, close, unload).
+		public void BlurSearch()
+		{
+			SearchFocused = false;
+			Terraria.GameInput.PlayerInput.WritingText = false;
+		}
 		private CreatureCategory filterCategory = CreatureCategory.None;
 		private bool filterRecent;
 		private bool filterChanged;
@@ -372,7 +416,7 @@ namespace MoonlitNeighbors.Common.UI
 			searchBox.Top.Set(38f, 0f);
 			searchBox.Width.Set(382f, 0f);
 			searchBox.Height.Set(30f, 0f);
-			searchBox.OnLeftClick += (evt, el) => SearchFocused = true;
+			searchBox.OnLeftClick += (evt, el) => FocusSearch();
 			panel.Append(searchBox);
 
 			// Source-mod cycle (#78): All -> Vanilla -> each
@@ -409,6 +453,7 @@ namespace MoonlitNeighbors.Common.UI
 				row.Height.Set(20f, 0f);
 				row.OnLeftClick += (evt, el) =>
 				{
+					BlurSearch();
 					if (row.EntryIndex >= 0)
 						SelectEntry(row.EntryIndex);
 				};
@@ -433,6 +478,7 @@ namespace MoonlitNeighbors.Common.UI
 				button.Height.Set(26f, 0f);
 				button.OnLeftClick += (evt, el) =>
 				{
+					BlurSearch();
 					pendingSetting = captured;
 					// Show old -> new before Apply (#79): the
 					// setting click is action two of three, and
@@ -504,6 +550,9 @@ namespace MoonlitNeighbors.Common.UI
 		private UITextPanel<string> MakeButton(float left, string text,
 			MouseEvent handler)
 		{
+			// Any other control takes the click: search blurs.
+			MouseEvent inner = handler;
+			handler = (evt, el) => { BlurSearch(); inner(evt, el); };
 			var button = new UITextPanel<string>(text, 0.8f);
 			button.Left.Set(left, 0f);
 			button.Top.Set(420f, 0f);
@@ -516,7 +565,7 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void SetFilter(int index)
 		{
-			SearchFocused = false;
+			BlurSearch();
 			filterRecent = index == 1;
 			filterChanged = index == 2;
 			filterCategory = index switch
@@ -532,7 +581,7 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void CycleModFilter()
 		{
-			SearchFocused = false;
+			BlurSearch();
 			string[] mods = CreatureCatalog.SourceMods;
 			if (filterMod == null)
 				filterMod = "";
@@ -1144,25 +1193,26 @@ namespace MoonlitNeighbors.Common.UI
 			KeyboardState keys = Keyboard.GetState();
 			if (SearchFocused)
 			{
-				foreach (Keys key in keys.GetPressedKeys())
+				// The game's supported text path (#150):
+				// WritingText suppresses gameplay triggers,
+				// HandleIME/GetInputText supply localized and
+				// IME-composed names, shift/case, backspace
+				// repeat and paste -- none of which a raw
+				// A-Z key scan can see. Escape is owned by
+				// the system's edge gate, not handled here.
+				Terraria.GameInput.PlayerInput.WritingText = true;
+				Main.instance.HandleIME();
+				string entered = CatalogSearchInput.SanitizeQuery(
+					Main.GetInputText(query));
+				if (entered != query)
 				{
-					if (previousKeys.IsKeyDown(key))
-						continue;
-					if (key == Keys.Back && query.Length > 0)
-						query = query.Substring(0, query.Length - 1);
-					else if (key == Keys.Enter || key == Keys.Escape)
-						SearchFocused = false;
-					else if (key == Keys.Space)
-						query += " ";
-					else if (key >= Keys.A && key <= Keys.Z)
-						query += (char)('a' + (key - Keys.A));
-					else if (key >= Keys.D0 && key <= Keys.D9)
-						query += (char)('0' + (key - Keys.D0));
-					if (query.Length > 40)
-						query = query.Substring(0, 40);
+					query = entered;
+					scroll = 0;
+					lastQuery = null;
 				}
-				scroll = 0;
-				lastQuery = null;
+				if (keys.IsKeyDown(Keys.Enter) &&
+					!previousKeys.IsKeyDown(Keys.Enter))
+					BlurSearch();
 			}
 			previousKeys = keys;
 			Refresh(false);
