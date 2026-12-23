@@ -863,6 +863,7 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		private Intelligence tier = Intelligence.Dumb;
 		private bool tierKnown;
+		private int tierType;
 		private int tierRevision = -1;
 		private bool released;
 		private int repositionUntilTick;
@@ -917,6 +918,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			tier = Intelligence.Dumb;
 			tierKnown = false;
+			tierType = 0;
 			tierRevision = -1;
 			released = false;
 			repositionUntilTick = 0;
@@ -1784,10 +1786,16 @@ namespace MoonlitNeighbors.Common.NPCs
 			// A policy revision (an accepted live rule change)
 			// invalidates immediately instead of waiting out the
 			// window, so the new tier applies at the next update.
-			if (tierKnown && now - tierTick < 300 &&
+			// The cache is also keyed by NPC type (#73): a
+			// transformation that changes type without going
+			// through SetDefaults/OnSpawn (slot reuse) must not
+			// inherit the previous form's tier or release state.
+			if (tierKnown && tierType == npc.type &&
+				now - tierTick < 300 &&
 				tierRevision == AiPolicy.Revision)
 				return;
 			tierKnown = true;
+			tierType = npc.type;
 			tierTick = now;
 			tierRevision = AiPolicy.Revision;
 			EnemyTraits traits = TraitClassifier.Classify(npc);
