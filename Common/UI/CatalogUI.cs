@@ -186,6 +186,7 @@ namespace MoonlitNeighbors.Common.UI
 		private UIPanel panel;
 		private UIText title;
 		private UITextPanel<string> searchBox;
+		private UITextPanel<string> modButton;
 		private UIText status;
 		private UIText detail;
 		private readonly UITextPanel<string>[] filterButtons =
@@ -206,6 +207,11 @@ namespace MoonlitNeighbors.Common.UI
 		private CreatureCategory filterCategory = CreatureCategory.None;
 		private bool filterRecent;
 		private bool filterChanged;
+		// Source-mod filter (#78): null = all sources,
+		// "" = vanilla only, otherwise one mod.
+		private string filterMod;
+		private string lastFilterMod;
+		private bool lastFilterModSet;
 		private int scroll;
 		private int selectedType;
 		private int selectedEntryIndex = -1;
@@ -262,6 +268,8 @@ namespace MoonlitNeighbors.Common.UI
 			filterCategory = CreatureCategory.None;
 			filterRecent = false;
 			filterChanged = false;
+			filterMod = null;
+			lastFilterModSet = false;
 			scroll = 0;
 			selectedType = 0;
 			selectedEntryIndex = -1;
@@ -279,6 +287,7 @@ namespace MoonlitNeighbors.Common.UI
 			lastAckSerial = AiMutationSystem.AckSerial;
 			previousKeys = new KeyboardState();
 			searchBox?.SetText("Search: ");
+			modButton?.SetText("Mod: All");
 			status?.SetText("");
 			detail?.SetText("Select a creature to see and change its behaviour.");
 			scopeButton?.SetText("Session");
@@ -310,10 +319,22 @@ namespace MoonlitNeighbors.Common.UI
 			searchBox = new UITextPanel<string>("Search: ", 0.9f);
 			searchBox.Left.Set(12f, 0f);
 			searchBox.Top.Set(38f, 0f);
-			searchBox.Width.Set(530f, 0f);
+			searchBox.Width.Set(382f, 0f);
 			searchBox.Height.Set(30f, 0f);
 			searchBox.OnLeftClick += (evt, el) => SearchFocused = true;
 			panel.Append(searchBox);
+
+			// Source-mod cycle (#78): All -> Vanilla -> each
+			// loaded mod -> All. The list comes from the
+			// built index, so an unloaded mod drops out on
+			// the next content rebuild.
+			modButton = new UITextPanel<string>("Mod: All", 0.8f);
+			modButton.Left.Set(402f, 0f);
+			modButton.Top.Set(38f, 0f);
+			modButton.Width.Set(140f, 0f);
+			modButton.Height.Set(30f, 0f);
+			modButton.OnLeftClick += (evt, el) => CycleModFilter();
+			panel.Append(modButton);
 
 			for (int i = 0; i < filterButtons.Length; i++)
 			{
@@ -458,20 +479,47 @@ namespace MoonlitNeighbors.Common.UI
 			lastRevision = -1;
 		}
 
+		private void CycleModFilter()
+		{
+			SearchFocused = false;
+			string[] mods = CreatureCatalog.SourceMods;
+			if (filterMod == null)
+				filterMod = "";
+			else if (filterMod == "")
+				filterMod = mods.Length > 0 ? mods[0] : null;
+			else
+			{
+				int at = Array.IndexOf(mods, filterMod);
+				filterMod = at >= 0 && at + 1 < mods.Length
+					? mods[at + 1] : null;
+			}
+			string label = filterMod == null ? "All"
+				: filterMod == "" ? "Vanilla" : filterMod;
+			if (label.Length > 14)
+				label = label.Substring(0, 13) + "..";
+			modButton?.SetText("Mod: " + label);
+			scroll = 0;
+			lastRevision = -1;
+		}
+
 		public void Refresh(bool force)
 		{
 			if (!CreatureCatalog.IsBuilt)
 				return;
 			bool dirty = force || lastRevision != AiPolicy.Revision ||
 				lastQuery != query ||
+				!lastFilterModSet || lastFilterMod != filterMod ||
 				lastRecentRevision != RecentCreatures.Revision;
 			if (dirty)
 			{
 				CreatureCatalog.Filter(query, filterCategory,
 					filterChanged, filterRecent,
-					filterRecent ? RecentCreatures.Types : null, results);
+					filterRecent ? RecentCreatures.Types : null,
+					filterMod, results);
 				lastRevision = AiPolicy.Revision;
 				lastQuery = query;
+				lastFilterMod = filterMod;
+				lastFilterModSet = true;
 				lastRecentRevision = RecentCreatures.Revision;
 			}
 			if (scroll > Math.Max(0, results.Count - 1))
@@ -494,12 +542,19 @@ namespace MoonlitNeighbors.Common.UI
 					{
 						int entryIndex = results[resultIndex];
 						CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
+						// Source always shown (#78): same-name
+						// creatures from vanilla and mods, or
+						// from two mods, stay distinguishable.
 						rows[i].SetEntry(entryIndex,
 							(pasteSelection.Contains(e.Type) ? "[x] " : "") +
-							e.DisplayName + (e.ModName.Length > 0 ? " (" + e.ModName + ")" : "") +
+							e.DisplayName + " (" +
+							(e.ModName.Length > 0 ? e.ModName : "vanilla") + ")" +
 							"  -  " + EffectiveSummary(e));
 						rows[i].Selected = hasSelection && e.Type == selectedType;
 					}
+					else if (i == 0 && results.Count == 0)
+						rows[i].SetEntry(-1,
+							"No creatures match - clear search or filters.");
 					else
 						rows[i].SetEntry(-1, "");
 				}
