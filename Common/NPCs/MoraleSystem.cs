@@ -509,7 +509,14 @@ namespace MoonlitNeighbors.Common.NPCs
 
 			float chance = 0f;
 			if (hpFrac < retreatFrac)
-				chance = 0.20f;
+				// Hold ground (#157) suppresses only this
+				// wound-driven roll; ally-death, scout/leader
+				// and ordered retreat below are untouched, and
+				// OrderRetreat never reads this chance.
+				chance = WoundResponse.WoundFleeChance(
+					WoundResponse.Enabled,
+					WoundResponse.SettingFor(npc.type),
+					hpFrac, retreatFrac, 0.20f);
 			if (allyDeathsNearby >= 3)
 				chance += 0.25f; // squad breaks
 			else if (allyDeathsNearby == 2)

@@ -229,6 +229,14 @@ Mods: {
 					Label: Combat restraint
 					Tooltip: Enemies recover visibly after a missed charge, break away after landing a hit, and brace, lunge, or tire when badly wounded. Dumb enemies stay dumb. On by default.
 				}
+				WoundResponseEnabled: {
+					Label: Wound response choices
+					Tooltip: Experimental. When on, each creature type can be told how to react when badly wounded: inherit the designed behaviour, off, hold ground, flee, or berserk after a visible brace. Retreat orders always win. Off by default; off preserves existing behaviour exactly.
+				}
+				WoundResponseAll: {
+					Label: Wound response (all)
+					Tooltip: Default wound reaction for every creature type without its own rule. Inherit keeps normal morale and the existing wound brace.
+				}
 				TerritoryEnabled: {
 					Label: Territory
 					Tooltip: Wild predators claim a home range and give up a chase at its edge instead of following you across the map. On by default.

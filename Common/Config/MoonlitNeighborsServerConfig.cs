@@ -86,6 +86,21 @@ namespace MoonlitNeighbors.Common.Config
 			!other.IsUnloaded && Npc.Type == other.Type;
 	}
 
+	// One sparse per-type wound response rule (#157). Inherit
+	// follows the all-types choice; Off suppresses the wound
+	// reaction for this type while the experiment is enabled.
+	public class WoundResponseTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(WoundResponseSetting.Inherit)]
+		public WoundResponseSetting Setting;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
 	// One sparse per-type numeric AI rule. Only flagged fields apply.
 	public class NumericAiTypeRule
 	{
@@ -391,6 +406,20 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CombatRestraintEnabled;
 
+		// Wound response experiment (#157): per-type injury
+		// choice (Inherit / Off / Hold ground / Flee / Berserk)
+		// on a downward HP-threshold crossing. Ships disabled;
+		// disabled (and Inherit) preserves the existing wound
+		// brace and normal morale exactly.
+		[DefaultValue(false)]
+		public bool WoundResponseEnabled;
+
+		[DefaultValue(WoundResponseSetting.Inherit)]
+		public WoundResponseSetting WoundResponseAll;
+
+		public List<WoundResponseTypeRule> WoundResponseTypeRules =
+			new List<WoundResponseTypeRule>();
+
 		[DefaultValue(true)]
 		public bool TerritoryEnabled;
 
@@ -517,6 +546,9 @@ namespace MoonlitNeighbors.Common.Config
 				TownAll = TownSetting.Inherit;
 			if (!Enum.IsDefined(typeof(CritterSetting), CritterAll))
 				CritterAll = CritterSetting.Inherit;
+			if (!Enum.IsDefined(typeof(WoundResponseSetting),
+					WoundResponseAll))
+				WoundResponseAll = WoundResponseSetting.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
