@@ -322,23 +322,28 @@ namespace MoonlitNeighbors.Common.Config
 		[Slider]
 		[DefaultValue(1f)]
 		public float HearingStrength;
-		// #[149] idle light seeking
-// When enabled, calm residents seek their preferred light band using cached samples. Server-owned; off by default.
+		// Idle light seeking (#149): a calm resident biases a
+		// bounded idle step toward its affinity's preferred
+		// light band, cached samples only. Server-owned, yields
+		// to threat/territory/retreat, Calm level stands down,
+		// Ecology off disables it. Off by default.
 		[DefaultValue(false)]
 		public bool IdleLightSeekingEnabled;
 
-		// #[149] light taste bias for idle stepping. Scales how strongly an
-// NPC's affinity profile moves it toward/away from its preferred light
-		// band when idle. 0 = vanilla (no bias), 1 = full profile bias.
+		// Idle light bias (#149): scales the bounded idle step.
+		// 0 = vanilla (no bias), 1 = full profile bias. Default
+		// 1 so enabling the switch above is sufficient; saved
+		// configs keep whatever value they already hold.
 		[Range(0f, 1f)]
 		[Increment(0.05f)]
 		[Slider]
-		[DefaultValue(0f)]
+		[DefaultValue(1f)]
 		public float IdleLightBias;
 
-		// #[149] idle light step interval. How often (in ticks) an idle NPC
-// may re-evaluate its preferred light bias. Lower = more frequent
-// bias checks, higher = less overhead.
+		// Idle light interval (#149): ticks between sampled idle
+		// steps per resident (staggered). Lower = more frequent,
+		// higher = less overhead. Each step itself is capped
+		// shorter than this interval's upper range.
 		[Range(10, 300)]
 		[Increment(5)]
 		[DefaultValue(60)]

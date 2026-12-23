@@ -195,7 +195,7 @@ Mods: {
 				}
 				IdleLightSeekingEnabled: {
 					Label: Idle light seeking
-					Tooltip: Calm residents drift toward their preferred light band when idle. Optional experimental, off by default; off leaves the core game intact.
+					Tooltip: Calm residents drift toward their preferred light band when idle, using only already-cached light samples. Yields to threat, territory and retreat; Calm level and Ecology off stand it down. Optional experimental, off by default; off leaves the core game intact.
 				}
 				IdleLightBias: {
 					Label: Idle light bias

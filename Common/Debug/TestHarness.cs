@@ -598,10 +598,148 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"SEARCHINPUTFIXTURE DONE pass={pass} fail={fail}");
 		}
 
-		// Idle light seeking fixtures: not yet implemented.
+		// Idle light seeking fixtures (#149): pure IdleLight
+		// evaluation over fixed cached samples. Opposing
+		// profiles in the same scene, equal light, missing
+		// samples, sudden threat, every yield, bounded step,
+		// and the off path (inactive, zero weight = vanilla).
 		private static void RunIdleLightFixtures()
 		{
-			Log("IDLELIGHTFIXTURE NOT YET IMPLEMENTED");
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"IDLELIGHTFIXTURE PASS {name}"); }
+				else { fail++; Log($"IDLELIGHTFIXTURE FAIL {name}"); }
+			}
+			IdleLightInput Scene(float profile) => new IdleLightInput
+			{
+				Enabled = true, EcologyEnabled = true,
+				CalmLevel = false, Server = true, Eligible = true,
+				VanillaReleased = false, Threatened = false,
+				Orders = false, ReturningHome = false,
+				ProfileLight = profile, Bias = 1f, IntervalTicks = 60,
+				Center = IdleLightSample.Of(0.5f),
+				East = IdleLightSample.Of(0.95f),
+				West = IdleLightSample.Of(0.05f),
+				North = IdleLightSample.Of(0.5f),
+				South = IdleLightSample.Of(0.5f),
+			};
+			try
+			{
+				// Same scene, opposing profiles walk opposite ways.
+				var lover = IdleLight.Evaluate(Scene(0.9f));
+				Check("lover-steps-toward-bright-east",
+					lover.Active && lover.DirX == 1f && lover.DirY == 0f);
+				var hater = IdleLight.Evaluate(Scene(-0.8f));
+				Check("hater-steps-toward-dark-west",
+					hater.Active && hater.DirX == -1f && hater.DirY == 0f);
+				Check("preferred-band-mapping",
+					IdleLight.PreferredFor(1f) == 0.9f &&
+					IdleLight.PreferredFor(-1f) < 0.11f &&
+					IdleLight.PreferredFor(0f) == 0.5f);
+				// Already resting in the band: no step.
+				var inBand = Scene(0.9f);
+				inBand.Center = IdleLightSample.Of(0.8f);
+				Check("in-band-no-step",
+					!IdleLight.Evaluate(inBand).Active);
+				// Equal light everywhere: no direction is better.
+				var equal = Scene(0.9f);
+				equal.East = equal.West = equal.North = equal.South =
+					IdleLightSample.Of(0.5f);
+				Check("equal-light-no-step",
+					!IdleLight.Evaluate(equal).Active);
+				// Missing samples are skipped, never filled in.
+				var noCenter = Scene(0.9f);
+				noCenter.Center = IdleLightSample.Missing;
+				Check("missing-center-no-step",
+					!IdleLight.Evaluate(noCenter).Active);
+				var noNeighbours = Scene(0.9f);
+				noNeighbours.East = noNeighbours.West =
+					noNeighbours.North = noNeighbours.South =
+					IdleLightSample.Missing;
+				Check("missing-neighbours-no-step",
+					!IdleLight.Evaluate(noNeighbours).Active);
+				var partial = Scene(0.9f);
+				partial.East = IdleLightSample.Missing;
+				partial.North = IdleLightSample.Of(0.95f);
+				var partialStep = IdleLight.Evaluate(partial);
+				Check("partial-missing-uses-available-north",
+					partialStep.Active && partialStep.DirY == -1f);
+				// Sudden threat cancels a step that was active.
+				var threatened = Scene(0.9f);
+				threatened.Threatened = true;
+				var threatStep = IdleLight.Evaluate(threatened);
+				Check("sudden-threat-no-step-zero-weight",
+					!threatStep.Active && threatStep.Weight == 0f);
+				// Every yield / off path is exactly vanilla.
+				foreach (string name in new[]
+				{
+					"disabled", "ecology-off", "calm-level", "client",
+					"ineligible", "vanilla-released", "orders",
+					"returning-home",
+				})
+				{
+					var input = Scene(0.9f);
+					switch (name)
+					{
+						case "disabled": input.Enabled = false; break;
+						case "ecology-off":
+							input.EcologyEnabled = false; break;
+						case "calm-level": input.CalmLevel = true; break;
+						case "client": input.Server = false; break;
+						case "ineligible": input.Eligible = false; break;
+						case "vanilla-released":
+							input.VanillaReleased = true; break;
+						case "orders": input.Orders = true; break;
+						case "returning-home":
+							input.ReturningHome = true; break;
+					}
+					var step = IdleLight.Evaluate(input);
+					Check(name + "-off-path-vanilla",
+						!step.Active && step.Weight == 0f);
+				}
+				// Neutral profile / zero bias: vanilla idle stands.
+				Check("neutral-profile-no-step",
+					!IdleLight.Evaluate(Scene(0.05f)).Active);
+				var zeroBias = Scene(0.9f); zeroBias.Bias = 0f;
+				Check("zero-bias-no-step",
+					!IdleLight.Evaluate(zeroBias).Active);
+				// Bounded step: weight, anchor and duration caps.
+				var extreme = Scene(1f);
+				extreme.Center = IdleLightSample.Of(0f);
+				extreme.East = IdleLightSample.Of(1f);
+				extreme.IntervalTicks = 300;
+				var extremeStep = IdleLight.Evaluate(extreme);
+				Check("step-bounded-weight-anchor-duration",
+					extremeStep.Active &&
+					extremeStep.Weight <= IdleLight.MaxWeight &&
+					extremeStep.AnchorDistance ==
+						IdleLight.AnchorDistancePx &&
+					extremeStep.DurationTicks ==
+						IdleLight.MaxDurationTicks);
+				Check("interval-clamped",
+					IdleLight.IntervalFor(5) == 10 &&
+					IdleLight.IntervalFor(9999) == 300 &&
+					IdleLight.DurationFor(10) == 10);
+				var halfBias = Scene(0.9f); halfBias.Bias = 0.5f;
+				Check("bias-scales-weight",
+					IdleLight.Evaluate(halfBias).Weight ==
+						lover.Weight * 0.5f);
+				// NaN inputs never produce a step.
+				var nanBias = Scene(0.9f); nanBias.Bias = float.NaN;
+				var nanProfile = Scene(float.NaN);
+				var nanSample = Scene(0.9f);
+				nanSample.Center = IdleLightSample.Of(float.NaN);
+				Check("nan-inputs-no-step",
+					!IdleLight.Evaluate(nanBias).Active &&
+					!IdleLight.Evaluate(nanProfile).Active &&
+					!IdleLight.Evaluate(nanSample).Active);
+			}
+			catch (Exception e)
+			{
+				fail++; Log("IDLELIGHTFIXTURE EXCEPTION: " + e);
+			}
+			Log($"IDLELIGHTFIXTURE DONE pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -4631,6 +4769,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }
 			if (SearchInputMode) { RunSearchInputFixtures(); return; }
+			if (IdleLightMode) { RunIdleLightFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
