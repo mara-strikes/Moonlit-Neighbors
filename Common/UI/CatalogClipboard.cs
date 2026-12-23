@@ -428,6 +428,25 @@ namespace MoonlitNeighbors.Common.UI
 			return lines;
 		}
 
+		// True when confirming this batch would change
+		// nothing at the paste scope: every target already
+		// holds the copied setting (#103). Recomputed at
+		// confirm time, so a destination edited during the
+		// preview is judged by its current value; a changed
+		// destination still goes through ApplyBatch, whose
+		// ExpectedRevision rejects the stale preview whole.
+		// The panel treats a no-op confirm as a true no-op:
+		// no batch apply, no revision, no undo entry.
+		public static bool PreviewIsNoOp(AiChangeRequest[] batch)
+		{
+			if (batch == null || batch.Length == 0)
+				return true;
+			foreach (PreviewLine line in BuildPreview(batch))
+				if (line.Changed)
+					return false;
+			return true;
+		}
+
 		// The value a type rule of Inherit at the paste scope
 		// falls through to: explicit type rules in the other
 		// layers in force order, then the All rules. Group
