@@ -112,6 +112,10 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.dedServ || state == null)
 				return;
 			CreatureCatalog.EnsureIndex();
+			// A preview from a previous open is stale (#103):
+			// the first Paste after reopening previews again
+			// instead of applying the old confirmation.
+			state.CancelPendingPaste();
 			state.BlurSearch();
 			state.Refresh(true);
 			userInterface.SetState(state);
@@ -137,7 +141,10 @@ namespace MoonlitNeighbors.Common.UI
 		public void Close()
 		{
 			// Blur first: a closed panel must not keep owning
-			// text entry (or reopen still focused).
+			// text entry (or reopen still focused). Closing
+			// (including Escape) also cancels any paste
+			// preview (#103): no confirmation survives it.
+			state?.CancelPendingPaste();
 			state?.BlurSearch();
 			Terraria.GameInput.PlayerInput.WritingText = false;
 			userInterface?.SetState(null);
@@ -554,6 +561,11 @@ namespace MoonlitNeighbors.Common.UI
 			SetSettingButtons(CreatureCategory.None, null);
 		}
 
+		// Cancel a previewed paste without writing (#103);
+		// called on close/reopen so a stale confirmation
+		// can never be the first Paste after reopening.
+		public void CancelPendingPaste() => ClearPendingPaste();
+
 		private void ClearPendingPaste()
 		{
 			pendingPaste = null;
@@ -699,9 +711,18 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				if (!hasSelection)
 					return;
-				CatalogClipboard.CopyFrom(selectedType, CategoryOf(selectedType));
+				bool copied = CatalogClipboard.CopyFrom(
+					selectedType, CategoryOf(selectedType));
 				ClearPendingPaste();
-				SetStatus("Copied this creature's behaviour settings.");
+				// Empty copy is disabled, not a silent clear
+				// (#103): name the source and its layer, or
+				// say there is nothing explicit to copy.
+				SetStatus(copied
+					? "Copied " + CatalogClipboard.DescribeCopy(
+						NameOf(selectedType)) + "."
+					: "Nothing explicit to copy from "
+						+ NameOf(selectedType)
+						+ "; Reset is how a rule is cleared.");
 			});
 			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
 			markButton = MakeButton(276f, "Mark", (evt, el) => ToggleMark());
@@ -1400,7 +1421,9 @@ namespace MoonlitNeighbors.Common.UI
 			CatalogClipboard.PreviewLine[] lines =
 				CatalogClipboard.BuildPreview(pasteBatch);
 			pendingPaste = pasteBatch;
-			pendingPreview = "\nPaste preview (" + scope + "):";
+			pendingPreview = "\nPaste preview (" + scope + ") from "
+				+ CatalogClipboard.DescribeCopy(
+					NameOf(CatalogClipboard.Copied.SourceType)) + ":";
 			bool anyChange = false;
 			foreach (CatalogClipboard.PreviewLine line in lines)
 			{
@@ -1412,8 +1435,8 @@ namespace MoonlitNeighbors.Common.UI
 			pasteButton.SetText("Confirm");
 			RefreshDetail();
 			SetStatus(anyChange
-				? "Paste previewed. Press Paste again to apply."
-				: "Preview: copied settings already in force. Press Paste again to confirm.");
+				? "Paste previewed. Press Paste again or Enter to apply; Escape cancels."
+				: "Preview: copied settings already in force. Press Paste again or Enter to confirm; Escape cancels.");
 			return;
 		}
 
@@ -1485,6 +1508,16 @@ namespace MoonlitNeighbors.Common.UI
 				if (keys.IsKeyDown(Keys.Enter) &&
 					!previousKeys.IsKeyDown(Keys.Enter))
 					BlurSearch();
+			}
+			else if (pendingPaste != null
+				&& keys.IsKeyDown(Keys.Enter)
+				&& !previousKeys.IsKeyDown(Keys.Enter))
+			{
+				// Enter confirms a previewed paste (#103);
+				// Escape cancels it by closing the panel.
+				// While search owns text entry Enter only
+				// blurs, above, and never confirms.
+				PasteToSelection();
 			}
 			previousKeys = keys;
 			Refresh(false);
