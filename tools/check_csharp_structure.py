@@ -67,6 +67,8 @@ def check_file(path):
                 if i >= n:
                     err("unterminated block comment")
                 i += 2
+            elif ch == "\\" and text[i + 1:i + 2] == "t":
+                err("literal backslash-t outside a string or comment")
             elif ch in "([{":
                 if stop_at_hole_close and ch == "{":
                     hole_depth += 1
