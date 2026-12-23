@@ -409,6 +409,100 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("session-clears",
 					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);
 
+				// Negative vanilla ids in the native config
+				// compile (#74): GreenSlime is -3, loaded content,
+				// not an unloaded orphan. The old Type < 0 gate
+				// silently dropped every slime-variant rule.
+				var config =
+					ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				var savedTypeRules = config.TypeRules;
+				config.TypeRules =
+					new System.Collections.Generic.List<AiTypeRule>
+				{
+					new AiTypeRule
+					{
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(slime),
+						Setting = HostileSetting.Vanilla
+					}
+				};
+				AiSettingsSystem.RefreshServer();
+				Check("server-negative-type-compiles",
+					AiPolicy.Server.ForType(slime) == HostileSetting.Vanilla);
+				config.TypeRules = savedTypeRules;
+				AiSettingsSystem.RefreshServer();
+				Check("server-negative-type-restored",
+					AiPolicy.Server.ForType(slime) != HostileSetting.Vanilla ||
+					(savedTypeRules != null && savedTypeRules.Exists(r => r != null && r.Npc != null &&
+						!r.Npc.IsUnloaded && r.Npc.Type == slime &&
+						r.Setting == HostileSetting.Vanilla)));
+
+				Affinities.CompileOverrides(new[] {
+					new AffinityTypeRule {
+						Npc = new Terraria.ModLoader.Config.NPCDefinition(slime),
+						OverrideLight = true, Light = 0.5f
+					}
+				});
+				Check("affinity-negative-type-compiles",
+					Affinities.HasOverride(slime));
+				Affinities.RefreshOverrides();
+
+				// Duplicate stored rules validate to one, last
+				// wins; unknown enums and oversize identities
+				// drop (#74). Numeric duplicates follow suit.
+				var dup = new Terraria.ModLoader.IO.TagCompound();
+				dup["aiVersion"] = AiSettingsSystem.WorldDataVersion;
+				dup["aiRules"] =
+					new System.Collections.Generic.List<
+						Terraria.ModLoader.IO.TagCompound>
+				{
+					new Terraria.ModLoader.IO.TagCompound {
+						["mod"] = "", ["name"] = name,
+						["setting"] = (int)HostileSetting.Instinct },
+					new Terraria.ModLoader.IO.TagCompound {
+						["mod"] = "", ["name"] = name,
+						["setting"] = (int)HostileSetting.Vanilla },
+					new Terraria.ModLoader.IO.TagCompound {
+						["mod"] = "", ["name"] = "Zombie",
+						["setting"] = 99 },
+					new Terraria.ModLoader.IO.TagCompound {
+						["mod"] = "", ["name"] = new string('x', 300),
+						["setting"] = (int)HostileSetting.Vanilla }
+				};
+				dup["aiNumericRules"] =
+					new System.Collections.Generic.List<
+						Terraria.ModLoader.IO.TagCompound>
+				{
+					new Terraria.ModLoader.IO.TagCompound {
+						["mod"] = "", ["name"] = name,
+						["HungerRatePer60Ticks"] = 2f },
+					new Terraria.ModLoader.IO.TagCompound {
+						["mod"] = "", ["name"] = name,
+						["HungerRatePer60Ticks"] = 3f }
+				};
+				ModContent.GetInstance<AiSettingsSystem>()
+					.LoadWorldData(dup);
+				Check("load-duplicates-last-wins",
+					AiSettingsSystem.WorldRuleCount == 1 &&
+					AiSettingsSystem.WorldTypeRule(slime) ==
+						HostileSetting.Vanilla);
+				Check("load-numeric-duplicates-last-wins",
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.HungerRatePer60Ticks,
+						out var numeric) &&
+					numeric.Source == NumericAiSource.World &&
+					numeric.Value == 3f);
+
+				// World unload is a clean reset: stored deltas,
+				// compiled tables and revision all move (#74).
+				int revisionBeforeUnload = AiPolicy.Revision;
+				ModContent.GetInstance<AiSettingsSystem>()
+					.OnWorldUnload();
+				Check("unload-clears-world-layer",
+					AiSettingsSystem.WorldRuleCount == 0 &&
+					AiPolicy.World.ForType(slime) ==
+						HostileSetting.Inherit &&
+					AiPolicy.Revision > revisionBeforeUnload);
+
 				// Server refresh from the live config compiles
 				// without throwing and bumps the revision.
 				int before = AiPolicy.Revision;
