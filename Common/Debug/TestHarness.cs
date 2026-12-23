@@ -1505,7 +1505,7 @@ namespace MoonlitNeighbors.Common.Debug
 				// distinct), toggle off, cap at MaxTargets, and
 				// search/filter work never touches them.
 				int harpy = Terraria.ID.NPCID.Harpy;
-				int boss = Terraria.ID.NPCID.EyeOfCthulhu;
+				int boss = Terraria.ID.NPCID.EyeofCthulhu;
 				var selection = new CatalogClipboard.PasteSelection();
 				CatalogClipboard.PasteTarget Mark(int type,
 					CreatureCategory category, bool excluded = false,
@@ -1654,13 +1654,15 @@ namespace MoonlitNeighbors.Common.Debug
 						TweakSet.AddResult.Conflict &&
 					tweakSet.Count == 3);
 				string tweakText = tweakSet.Serialize();
+				bool tweakLoaded = TweakSet.TryDeserialize(tweakText,
+					out TweakSet loaded, out _);
 				Check("tweak-stable-names-only",
 					tweakText.Contains("Zombie") && tweakText.Contains("Bunny") &&
-					TweakSet.TryDeserialize(tweakText,
-						out TweakSet loaded, out _) &&
+					tweakLoaded &&
 					loaded.Name == "calm nights" &&
 					loaded.Count == 3 &&
 					loaded.Serialize() == tweakText);
+				if (!tweakLoaded) throw new InvalidOperationException("Tweak set fixture failed to deserialize");
 				int revisionBeforeTweak = AiPolicy.Revision;
 				TweakSet.Plan tweakPlan =
 					loaded.BuildPlan(AiPolicy.Revision);
