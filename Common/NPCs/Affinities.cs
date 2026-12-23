@@ -104,7 +104,10 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				foreach (AffinityTypeRule rule in rules)
 				{
-					if (rule == null || rule.Npc == null || rule.Npc.Type < 0)
+					// Unloaded content compiles to nothing until it
+					// returns; negative vanilla ids (slime variants)
+					// are loaded content and must compile (#74).
+					if (rule == null || rule.Npc == null || rule.Npc.IsUnloaded)
 						continue;
 					var o = new AffinityOverride {
 						Light = Axis(rule.OverrideLight, rule.Light),

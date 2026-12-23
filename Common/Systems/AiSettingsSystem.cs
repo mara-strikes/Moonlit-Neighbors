@@ -116,8 +116,23 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public override void OnWorldUnload()
 		{
+			// Clean reset (#74): the world layer dies with the
+			// world, exactly like the session layer and the
+			// world numeric rules. Leaving the stored hostile/
+			// town/critter deltas (and their compiled tables)
+			// alive past unload meant the menu and the next
+			// world's pre-load window ran on the previous
+			// world's rules with a stale revision. SaveWorldData
+			// has already run by unload, so clearing here
+			// cannot eat the saved deltas.
 			ClearSession();
+			WorldHostileRules.Clear();
+			WorldTownRules.Clear();
+			WorldCritterRules.Clear();
 			WorldNumericRules.Clear();
+			worldHostileAll = HostileSetting.Inherit;
+			FriendlyPolicy.ClearWorld();
+			CompileWorld();
 			WorldNumeric.Clear();
 		}
 
@@ -147,9 +162,14 @@ namespace MoonlitNeighbors.Common.Systems
 					var rule = config.TypeRules[i];
 					if (rule == null || rule.Npc == null)
 						continue;
+					// Unloaded content: rule stays in config,
+					// inactive until it returns. Negative ids
+					// are NOT unloaded -- vanilla slime variants
+					// live below zero (GreenSlime is -3) and the
+					// resolver table is offset for them (#74).
+					if (rule.Npc.IsUnloaded)
+						continue;
 					int type = rule.Npc.Type;
-					if (type < 0)
-						continue; // unloaded content: rule stays, inactive
 					if (!Enum.IsDefined(typeof(HostileSetting), rule.Setting))
 						continue;
 					ids[n] = type;
@@ -181,9 +201,11 @@ namespace MoonlitNeighbors.Common.Systems
 				NumericAiTypeRule rule = rules[i];
 				if (rule == null || rule.Npc == null)
 					continue;
-				int type = rule.Npc.Type;
-				if (type < 0)
+				// Same negative-vanilla rule as RefreshServer:
+				// only genuinely unloaded content is inactive.
+				if (rule.Npc.IsUnloaded)
 					continue;
+				int type = rule.Npc.Type;
 				NumericAiValues row = default;
 				if (rule.OverrideHungerRatePer60Ticks &&
 					NumericAiSettings.IsValidValue(
@@ -285,6 +307,17 @@ namespace MoonlitNeighbors.Common.Systems
 			return list;
 		}
 
+		// Stored identities are bounded (#74): a hand-edited or
+		// corrupt save must not park unbounded strings in the
+		// rule lists. Real mod/internal names are far shorter.
+		private const int MaxStoredModLength = 128;
+		private const int MaxStoredNameLength = 256;
+
+		private static bool ValidStoredIdentity(string mod, string name) =>
+			!string.IsNullOrEmpty(name) &&
+			name.Length <= MaxStoredNameLength &&
+			(mod == null || mod.Length <= MaxStoredModLength);
+
 		private static void LoadList(TagCompound tag, string key,
 			List<StoredAiRule> into, Type enumType)
 		{
@@ -293,17 +326,29 @@ namespace MoonlitNeighbors.Common.Systems
 				return;
 			foreach (TagCompound entry in tag.GetList<TagCompound>(key))
 			{
-				if (into.Count >= MaxTypeRules)
-					break;
+				string mod = entry.GetString("mod") ?? "";
 				string name = entry.GetString("name");
-				if (string.IsNullOrEmpty(name))
+				if (!ValidStoredIdentity(mod, name))
 					continue;
 				int setting = entry.GetInt("setting");
 				if (!Enum.IsDefined(enumType, setting))
 					continue;
+				// Duplicates validate to one rule, last wins --
+				// the same winner Compile would pick. Keeping
+				// both was worse than untidy: SetRuleInList
+				// edits the first match while Compile applies
+				// the last, so a duplicated save silently
+				// ignored every later edit to that type (#74).
+				for (int i = into.Count - 1; i >= 0; i--)
+				{
+					if (into[i].Mod == mod && into[i].Name == name)
+						into.RemoveAt(i);
+				}
+				if (into.Count >= MaxTypeRules)
+					break;
 				into.Add(new StoredAiRule
 				{
-					Mod = entry.GetString("mod") ?? "",
+					Mod = mod,
 					Name = name,
 					Setting = setting
 				});
@@ -328,27 +373,8 @@ namespace MoonlitNeighbors.Common.Systems
 					TownSetting.Inherit);
 				FriendlyPolicy.WorldCritterAll = ValidOr(
 					tag.GetInt("aiCritterAll"), CritterSetting.Inherit);
-				if (tag.ContainsKey("aiRules"))
-				{
-					foreach (TagCompound entry in
-						tag.GetList<TagCompound>("aiRules"))
-					{
-						if (WorldHostileRules.Count >= MaxTypeRules)
-							break;
-						string name = entry.GetString("name");
-						if (string.IsNullOrEmpty(name))
-							continue;
-						int setting = entry.GetInt("setting");
-						if (!Enum.IsDefined(typeof(HostileSetting), setting))
-							continue;
-						WorldHostileRules.Add(new StoredAiRule
-						{
-							Mod = entry.GetString("mod") ?? "",
-							Name = name,
-							Setting = setting
-						});
-					}
-				}
+				LoadList(tag, "aiRules", WorldHostileRules,
+					typeof(HostileSetting));
 				LoadList(tag, "aiTownRules", WorldTownRules, typeof(TownSetting));
 				LoadList(tag, "aiCritterRules", WorldCritterRules, typeof(CritterSetting));
 				if (tag.ContainsKey("aiNumericRules"))
@@ -356,10 +382,9 @@ namespace MoonlitNeighbors.Common.Systems
 					foreach (TagCompound entry in
 						tag.GetList<TagCompound>("aiNumericRules"))
 					{
-						if (WorldNumericRules.Count >= MaxTypeRules)
-							break;
+						string mod = entry.GetString("mod") ?? "";
 						string name = entry.GetString("name");
-						if (string.IsNullOrEmpty(name))
+						if (!ValidStoredIdentity(mod, name))
 							continue;
 						NumericAiValues values = default;
 						foreach (NumericAiField field in
@@ -378,9 +403,20 @@ namespace MoonlitNeighbors.Common.Systems
 						}
 						if (values.IsEmpty)
 							continue;
+						// Duplicates: last wins, one stored rule
+						// (same validation as LoadList, #74).
+						for (int i = WorldNumericRules.Count - 1;
+							i >= 0; i--)
+						{
+							if (WorldNumericRules[i].Mod == mod &&
+								WorldNumericRules[i].Name == name)
+								WorldNumericRules.RemoveAt(i);
+						}
+						if (WorldNumericRules.Count >= MaxTypeRules)
+							break;
 						WorldNumericRules.Add(new StoredNumericAiRule
 						{
-							Mod = entry.GetString("mod") ?? "",
+							Mod = mod,
 							Name = name,
 							Values = values
 						});
