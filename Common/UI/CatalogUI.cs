@@ -274,13 +274,13 @@ namespace MoonlitNeighbors.Common.UI
 			int type = trial.Type;
 			var kind = (AiRuleKind)trial.Kind;
 			int prior = trial.PriorSetting;
-			if (!trial.Revert(CurrentTrialSetting()))
+			if (!trial.Revert(CurrentTrialSetting(), () => ApplyTrialRevert(type, kind, prior)))
 			{
-				Main.NewText("Trial ended: " + name +
-					" was changed after the trial started.");
+				Main.NewText(trial.Active
+					? "Could not restore " + name + ". Keep the current rule or free a rule slot and retry Revert."
+					: "Trial ended: " + name + " was changed after the trial started.");
 				return;
 			}
-			ApplyTrialRevert(type, kind, prior);
 			Main.NewText("Trial reverted: " + name + " back to " +
 				InspectPreview.SettingLabel(kind, prior) + ".");
 		}
@@ -309,18 +309,12 @@ namespace MoonlitNeighbors.Common.UI
 			int delta = unchecked((int)(now - lastTrialTick));
 			lastTrialTick = now;
 			string name = trialName;
-			int type = trial.Type;
 			var kind = (AiRuleKind)trial.Kind;
-			int prior = trial.PriorSetting;
 			LiveTrial.TickResult result =
 				trial.Tick(delta, CurrentTrialSetting());
 			if (result == LiveTrial.TickResult.ExpiredRevert)
 			{
-				ApplyTrialRevert(type, kind, prior);
-				Main.NewText("Trial ended: " + name +
-					" back to " +
-					InspectPreview.SettingLabel(kind, prior) +
-					".");
+				RevertTrial();
 			}
 			else if (result == LiveTrial.TickResult.Superseded)
 			{
@@ -342,10 +336,10 @@ namespace MoonlitNeighbors.Common.UI
 		// mutation path as every other edit, at session
 		// scope only: a trial never writes the world layer,
 		// which stays opt-in through the scope selector.
-		private void ApplyTrialRevert(int type, AiRuleKind kind,
+		private bool ApplyTrialRevert(int type, AiRuleKind kind,
 			int priorSetting)
 		{
-			AiMutation.Apply(new AiChangeRequest
+			MutationResult result = AiMutation.Apply(new AiChangeRequest
 			{
 				Type = type,
 				Kind = kind,
@@ -355,6 +349,7 @@ namespace MoonlitNeighbors.Common.UI
 			}, Main.myPlayer);
 			if (open)
 				state?.Refresh(true);
+			return result == MutationResult.Applied;
 		}
 
 		public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -1246,9 +1241,13 @@ namespace MoonlitNeighbors.Common.UI
 				{
 					request.Setting = prior;
 					request.ExpectedRevision = AiPolicy.Revision;
-					AiMutation.Apply(request, Main.myPlayer);
+					MutationResult restored = AiMutation.Apply(request, Main.myPlayer);
+					SetStatus(restored == MutationResult.Applied
+						? "Trial not started; previous rule restored."
+						: "Trial not started; " + InspectPreview.AckLine("Restore", restored));
 				}
-				SetStatus(InspectPreview.AckLine("Try", result));
+				else
+					SetStatus(InspectPreview.AckLine("Try", result));
 				lastRevision = -1;
 				return;
 			}
@@ -1579,7 +1578,7 @@ namespace MoonlitNeighbors.Common.UI
 				return;
 			lastLabel = text;
 			lastSeconds = seconds;
-			label?.SetText(text + "  " + seconds + "s");
+			label?.SetText(seconds == 0 ? "Restore blocked" : text + "  " + seconds + "s");
 		}
 
 		public override void Update(GameTime gameTime)

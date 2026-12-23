@@ -598,6 +598,7 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("expiry-reverts",
 					t.Tick(LiveTrial.DurationTicks, 2) ==
 						LiveTrial.TickResult.ExpiredRevert &&
+					t.Active && t.Revert(2, () => true) &&
 					!t.Active && t.Tick(60, 0) ==
 						LiveTrial.TickResult.Idle);
 				// No-op trial of the rule already in force.
@@ -613,7 +614,7 @@ namespace MoonlitNeighbors.Common.Debug
 					!t.Active);
 				// Cancel/revert now, while owning.
 				Check("revert-while-owning",
-					t.TryStart(10, 0, 0, 2) && t.Revert(2) &&
+					t.TryStart(10, 0, 0, 2) && t.Revert(2, () => true) &&
 					!t.Active);
 				// Same-type superseding edit to a different
 				// value: detected on the next tick, ends with
@@ -622,7 +623,7 @@ namespace MoonlitNeighbors.Common.Debug
 					t.TryStart(10, 0, 0, 2) &&
 					t.Tick(60, 3) ==
 						LiveTrial.TickResult.Superseded &&
-					!t.Active && !t.Revert(3));
+					!t.Active && !t.Revert(3, () => false));
 				// Explicit same-type session edit through the
 				// panel (re-apply same value, or reset) takes
 				// the rule back even though the value matches.
@@ -645,13 +646,63 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("world-boundary-clears-no-revive",
 					!t.Active && t.Tick(3600, 2) ==
 						LiveTrial.TickResult.Idle &&
-					!t.Revert(2) && !t.Keep(2));
+					!t.Revert(2, () => false) && !t.Keep(2));
 				// A fresh trial after the boundary starts from
 				// the new world's own prior rule.
 				Check("fresh-trial-after-boundary",
 					t.TryStart(12, 0, 3, 1) &&
 					t.PriorSetting == 3 &&
 					t.SecondsRemaining == 60);
+				var manual = new LiveTrial();
+				Check("manual-revert-refusal-can-keep",
+					manual.TryStart(10, 0, 1, 2) &&
+					!manual.Revert(2, () => false) && manual.Active &&
+					manual.SecondsRemaining == 0 && manual.Keep(2) && !manual.Active);
+				int staleRestoreCalls = 0;
+				Check("superseded-manual-revert-skips-write",
+					manual.TryStart(10, 0, 1, 2) &&
+					!manual.Revert(3, () => { staleRestoreCalls++; return true; }) &&
+					!manual.Active && staleRestoreCalls == 0);
+				// A trial that frees a slot cannot evict an unrelated rule
+				// when the list fills during the encounter. Keep retry explicit.
+				AiSettingsSystem.ClearSession();
+				try
+				{
+					var capTrial = new LiveTrial();
+					AiChangeRequest Req(int type, HostileSetting setting) => new AiChangeRequest
+					{
+						Type = type, Kind = AiRuleKind.Hostile, Scope = AiScope.Session,
+						Setting = (int)setting, ExpectedRevision = AiPolicy.Revision
+					};
+					int filled = 0;
+					for (int i = 1; i <= AiSettingsSystem.MaxTypeRules; ++i)
+						if (AiSettingsSystem.SetSessionTypeRule(i, HostileSetting.Cunning)) filled++;
+					int prior = AiMutation.CurrentSetting(1, AiRuleKind.Hostile, AiScope.Session);
+					bool started = filled == AiSettingsSystem.MaxTypeRules &&
+						prior == (int)HostileSetting.Cunning &&
+						AiMutation.ApplyValidated(Req(1, HostileSetting.Inherit), 0) == MutationResult.Applied &&
+						capTrial.TryStart(1, (int)AiRuleKind.Hostile, prior, (int)HostileSetting.Inherit);
+					bool unrelatedEdit = AiMutation.ApplyValidated(Req(600, HostileSetting.Cunning), 0) == MutationResult.Applied;
+					int Current() => AiMutation.CurrentSetting(1, AiRuleKind.Hostile, AiScope.Session);
+					int attempts = 0;
+					bool Restore()
+					{
+						attempts++;
+						return AiMutation.ApplyValidated(Req(1, HostileSetting.Cunning), 0) == MutationResult.Applied;
+					}
+					Check("capacity-expiry-revert-blocked-retains-trial", started && unrelatedEdit &&
+						capTrial.Tick(LiveTrial.DurationTicks, Current()) == LiveTrial.TickResult.ExpiredRevert &&
+						!capTrial.Revert(Current(), Restore) && capTrial.Active && capTrial.SecondsRemaining == 0 &&
+						Current() == (int)HostileSetting.Inherit &&
+						AiMutation.CurrentSetting(600, AiRuleKind.Hostile, AiScope.Session) == (int)HostileSetting.Cunning);
+					Check("capacity-blocked-no-automatic-retry", capTrial.Tick(600, Current()) == LiveTrial.TickResult.Running &&
+						attempts == 1 && capTrial.Active);
+					Check("capacity-retry-restores-after-slot-freed",
+						AiMutation.ApplyValidated(Req(600, HostileSetting.Inherit), 0) == MutationResult.Applied &&
+						capTrial.Revert(Current(), Restore) && !capTrial.Active && attempts == 2 &&
+						Current() == (int)HostileSetting.Cunning);
+				}
+				finally { AiSettingsSystem.ClearSession(); AiMutation.ClearAllUndo(); }
 			}
 			catch (Exception e)
 			{

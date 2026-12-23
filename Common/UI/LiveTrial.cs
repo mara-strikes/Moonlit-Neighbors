@@ -94,13 +94,10 @@ namespace MoonlitNeighbors.Common.UI
 				End();
 				return TickResult.Superseded;
 			}
-			if (simTicksDelta <= 0)
+			if (simTicksDelta <= 0 || TicksRemaining == 0)
 				return TickResult.Running;
-			TicksRemaining -= simTicksDelta;
-			if (TicksRemaining > 0)
-				return TickResult.Running;
-			End();
-			return TickResult.ExpiredRevert;
+			TicksRemaining = System.Math.Max(0, TicksRemaining - simTicksDelta);
+			return TicksRemaining > 0 ? TickResult.Running : TickResult.ExpiredRevert;
 		}
 
 		// Keep for session: the rule stays, the timer goes.
@@ -116,17 +113,25 @@ namespace MoonlitNeighbors.Common.UI
 			return owns;
 		}
 
-		// Cancel now. True only when the caller still owes
-		// a revert of PriorSetting through the validator;
-		// a superseded trial ends silently and the current
-		// rule is left exactly as the player set it.
-		public bool Revert(int currentSessionSetting)
+		// An expired or cancelled trial keeps its prior rule until the
+		// validated restore succeeds. Failure pauses the countdown for
+		// an explicit retry or Keep; never retries or erases other edits.
+		public bool Revert(int currentSessionSetting, System.Func<bool> restore)
 		{
 			if (!Active)
 				return false;
-			bool owns = Owns(currentSessionSetting);
+			if (!Owns(currentSessionSetting))
+			{
+				End();
+				return false;
+			}
+			if (!restore())
+			{
+				TicksRemaining = 0;
+				return false;
+			}
 			End();
-			return owns;
+			return true;
 		}
 
 		// An explicit panel edit (apply, reset or paste) at
