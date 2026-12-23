@@ -3056,7 +3056,134 @@ namespace MoonlitNeighbors.Common.Debug
 			Log($"retreat72 D RESULT pass={passD} active={sky.active} moved={Vector2.Distance(sky.Center, skyPos):F1} solidAtStart={SolidAt(skyPos)}");
 			sky.active = false;
 
-			Log($"retreat72 OVERALL pass={passA && passB && passC && passD} A={passA} B={passB} C={passC} D={passD}");
+			// E: settlement. A-D prove movement and cleanup but
+			// never arm a raid, so NoteLeaderEscaped is a no-op
+			// there and survivor credit is unasserted (#72 asks
+			// for one settlement and correct survivor credit).
+			// Arm raid state by reflection (the raidnight
+			// fixture's pattern), trap a leader + follower like
+			// A, let the retreat timeout clean both up, then run
+			// EndRaid once: escape pending must be recorded
+			// before settlement, consumed by it, credit the
+			// leader exactly once, and not re-arm afterwards.
+			// Every touched field is restored in finally.
+			bool passE = false;
+			var raidE = ModContent.GetInstance<RaidSystem>();
+			var ledgerE = ThreatLedger.Instance;
+			if (raidE != null && ledgerE != null)
+			{
+				const System.Reflection.BindingFlags privE =
+					System.Reflection.BindingFlags.NonPublic |
+					System.Reflection.BindingFlags.Instance;
+				var rtE = typeof(RaidSystem);
+				object GetE(string name) => rtE.GetField(name, privE).GetValue(raidE);
+				void SetE(string name, object value) =>
+					rtE.GetField(name, privE).SetValue(raidE, value);
+				void SetStaticE(string name, object value) =>
+					rtE.GetProperty(name).GetSetMethod(true).Invoke(null, new[] { value });
+				var memE = ledgerE.Of(Faction.Wilds);
+				var squadE = (System.Collections.Generic.List<NPC>)GetE("squad");
+				var squadBeforeE = new System.Collections.Generic.List<NPC>(squadE);
+				object raidActiveBeforeE = GetE("raidActive");
+				object pendingBeforeE = GetE("leaderEscapedPending");
+				object leaderNpcBeforeE = GetE("leaderNpc");
+				object factionBeforeE = GetE("activeFaction");
+				object anchorBeforeE = GetE("anchor");
+				object spawnedBeforeE = GetE("squadSpawned");
+				object killedBeforeE = GetE("squadKilled");
+				object boughtOffBeforeE = GetE("boughtOff");
+				object markedBeforeE = GetE("markedAtStart");
+				bool isActiveBeforeE = RaidSystem.IsRaidActive;
+				int lastSpawnedBeforeE = RaidSystem.LastSpawned;
+				int lastKilledBeforeE = RaidSystem.LastKilled;
+				bool lastBoughtOffBeforeE = RaidSystem.LastBoughtOff;
+				bool aliveBeforeE = memE.Leader.Alive;
+				int scarsBeforeE = memE.Leader.Scars;
+				int survivedBeforeE = memE.Leader.RaidsSurvived;
+				string grudgeBeforeE = memE.Leader.GrudgePlayerKey;
+				float attentionBeforeE = ledgerE.Attention;
+				try
+				{
+					NPC leaderE = MakeRaidNpc(
+						new Vector2(txA * 16f, tyA * 16f), anchor, true, true);
+					NPC followerE = MakeRaidNpc(
+						new Vector2((txA + 2) * 16f, tyA * 16f), anchor, true, false);
+					SetE("raidActive", true);
+					SetStaticE("IsRaidActive", true);
+					SetE("leaderEscapedPending", false);
+					SetE("activeFaction", Faction.Wilds);
+					SetE("anchor", anchor);
+					SetE("squadSpawned", 2);
+					SetE("squadKilled", 0);
+					SetE("boughtOff", false);
+					SetE("markedAtStart", false);
+					SetE("leaderNpc", leaderE);
+					squadE.Clear();
+					squadE.Add(leaderE);
+					squadE.Add(followerE);
+					float distE0 = Vector2.Distance(leaderE.Center, anchor);
+					float minDistE = distE0;
+					int leaderOffCountE = 0, followerOffCountE = 0;
+					bool leaderWasActiveE = true, followerWasActiveE = true;
+					for (int t = 1; t <= 1250; t++)
+					{
+						if (leaderE.active)
+							leaderE.GetGlobalNPC<RaidNPC>().PostAI(leaderE);
+						if (followerE.active)
+							followerE.GetGlobalNPC<RaidNPC>().PostAI(followerE);
+						if (leaderE.active)
+							minDistE = Math.Min(minDistE,
+								Vector2.Distance(leaderE.Center, anchor));
+						if (leaderWasActiveE && !leaderE.active) leaderOffCountE++;
+						if (followerWasActiveE && !followerE.active) followerOffCountE++;
+						leaderWasActiveE = leaderE.active;
+						followerWasActiveE = followerE.active;
+					}
+					bool pendingRecordedE = (bool)GetE("leaderEscapedPending");
+					rtE.GetMethod("EndRaid", privE)
+						.Invoke(raidE, new object[] { ledgerE });
+					bool pendingConsumedE = !(bool)GetE("leaderEscapedPending");
+					raidE.NoteLeaderEscaped();
+					bool noRearmE = !(bool)GetE("leaderEscapedPending");
+					passE = minDistE >= distE0 - 0.01f
+						&& leaderOffCountE == 1 && followerOffCountE == 1
+						&& pendingRecordedE && pendingConsumedE && noRearmE
+						&& !(bool)GetE("raidActive") && !RaidSystem.IsRaidActive
+						&& memE.Leader.Alive
+						&& memE.Leader.Scars == scarsBeforeE + 1
+						&& memE.Leader.RaidsSurvived == survivedBeforeE + 1
+						&& RaidSystem.LastSpawned == 2
+						&& RaidSystem.LastKilled == 0;
+					Log($"retreat72 E RESULT pass={passE} minLeaderDist={minDistE:F0} startDist={distE0:F0} leaderOffCount={leaderOffCountE} followerOffCount={followerOffCountE} pendingRecorded={pendingRecordedE} pendingConsumed={pendingConsumedE} noRearm={noRearmE} scars={scarsBeforeE}->{memE.Leader.Scars} survived={survivedBeforeE}->{memE.Leader.RaidsSurvived}");
+				}
+				finally
+				{
+					SetE("raidActive", raidActiveBeforeE);
+					SetE("leaderEscapedPending", pendingBeforeE);
+					SetE("leaderNpc", leaderNpcBeforeE);
+					SetE("activeFaction", factionBeforeE);
+					SetE("anchor", anchorBeforeE);
+					SetE("squadSpawned", spawnedBeforeE);
+					SetE("squadKilled", killedBeforeE);
+					SetE("boughtOff", boughtOffBeforeE);
+					SetE("markedAtStart", markedBeforeE);
+					SetStaticE("IsRaidActive", isActiveBeforeE);
+					SetStaticE("LastSpawned", lastSpawnedBeforeE);
+					SetStaticE("LastKilled", lastKilledBeforeE);
+					SetStaticE("LastBoughtOff", lastBoughtOffBeforeE);
+					squadE.Clear();
+					squadE.AddRange(squadBeforeE);
+					memE.Leader.Alive = aliveBeforeE;
+					memE.Leader.Scars = scarsBeforeE;
+					memE.Leader.RaidsSurvived = survivedBeforeE;
+					memE.Leader.GrudgePlayerKey = grudgeBeforeE;
+					ledgerE.AddAttention(attentionBeforeE - ledgerE.Attention);
+				}
+			}
+			else
+				Log("retreat72 E RESULT pass=False raidOrLedgerNull=True");
+
+			Log($"retreat72 OVERALL pass={passA && passB && passC && passD && passE} A={passA} B={passB} C={passC} D={passD} E={passE}");
 			Log("HARNESS DONE");
 		}
 
