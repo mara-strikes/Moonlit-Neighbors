@@ -68,6 +68,7 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_SEARCHINPUT") == "1";
 		private static bool DoorChoiceMode => Environment.GetEnvironmentVariable("HYSTEST_DOORCHOICE") == "1";
 		private static bool EventWeightMode => Environment.GetEnvironmentVariable("HYSTEST_EVENTWEIGHT") == "1";
+		private static bool LiveTrialMode => Environment.GetEnvironmentVariable("HYSTEST_LIVETRIAL") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -78,7 +79,7 @@ namespace MoonlitNeighbors.Common.Debug
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
-			SearchInputMode || DoorChoiceMode || EventWeightMode ||
+			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -545,6 +546,119 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("EVENTWEIGHTFIXTURE EXCEPTION " + e);
 			}
 			Log($"EVENTWEIGHTFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		private static void RunLiveTrialFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"LIVETRIALFIXTURE PASS {name}"); }
+				else { fail++; Log($"LIVETRIALFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// Kind/setting values are opaque ints to the
+				// pure machine: kind 0, prior Inherit 0, trial 2
+				// (e.g. Hostile Instinct), superseding 3.
+				var t = new LiveTrial();
+				Check("idle-tick", t.Tick(60, 0) ==
+					LiveTrial.TickResult.Idle && !t.Active);
+				Check("start-stores-prior-inherit",
+					t.TryStart(10, 0, 0, 2) && t.Active &&
+					t.PriorSetting == 0 && t.TrialSetting == 2 &&
+					t.SecondsRemaining == 60);
+				Check("one-trial-only",
+					!t.TryStart(11, 0, 0, 3) && t.Type == 10);
+				// Pause: zero simulation ticks consume nothing,
+				// however many UI frames pass; a counter reset
+				// (negative delta) is ignored, not a rewind.
+				Check("pause-consumes-nothing",
+					t.Tick(0, 2) == LiveTrial.TickResult.Running &&
+					t.Tick(-3600, 2) ==
+						LiveTrial.TickResult.Running &&
+					t.TicksRemaining == LiveTrial.DurationTicks);
+				// Seconds redraw value changes only per whole
+				// simulated second, rounding up.
+				bool seconds = t.Tick(59, 2) ==
+					LiveTrial.TickResult.Running &&
+					t.SecondsRemaining == 60;
+				seconds &= t.Tick(1, 2) ==
+					LiveTrial.TickResult.Running &&
+					t.SecondsRemaining == 59;
+				Check("seconds-change-per-sim-second", seconds);
+				// Death and saving are not inputs: ticking
+				// through them (respawn inside the minute)
+				// simply continues the countdown.
+				Check("death-save-no-input-continues",
+					t.Tick(600, 2) ==
+					LiveTrial.TickResult.Running && t.Active);
+				// Expiry at exactly the duration owes a revert
+				// of the stored prior rule, then idles.
+				Check("expiry-reverts",
+					t.Tick(LiveTrial.DurationTicks, 2) ==
+						LiveTrial.TickResult.ExpiredRevert &&
+					!t.Active && t.Tick(60, 0) ==
+						LiveTrial.TickResult.Idle);
+				// No-op trial of the rule already in force.
+				Check("noop-trial-refused",
+					!t.TryStart(10, 0, 2, 2) && !t.Active);
+				// Keep for session: timer ends, no revert owed,
+				// and only while the trial still owns the rule.
+				Check("keep-while-owning",
+					t.TryStart(10, 0, 1, 2) && t.Keep(2) &&
+					!t.Active);
+				Check("keep-after-supersede-refused",
+					t.TryStart(10, 0, 1, 2) && !t.Keep(3) &&
+					!t.Active);
+				// Cancel/revert now, while owning.
+				Check("revert-while-owning",
+					t.TryStart(10, 0, 0, 2) && t.Revert(2) &&
+					!t.Active);
+				// Same-type superseding edit to a different
+				// value: detected on the next tick, ends with
+				// no revert, so the edit is never erased.
+				Check("superseding-edit-no-revert",
+					t.TryStart(10, 0, 0, 2) &&
+					t.Tick(60, 3) ==
+						LiveTrial.TickResult.Superseded &&
+					!t.Active && !t.Revert(3));
+				// Explicit same-type session edit through the
+				// panel (re-apply same value, or reset) takes
+				// the rule back even though the value matches.
+				Check("explicit-same-type-edit-supersedes",
+					t.TryStart(10, 0, 0, 2) &&
+					t.NoteEdit(10, 0, true) && !t.Active);
+				// Unrelated edits never end the trial: another
+				// type, another kind, or the world scope (world
+				// writes stay opt-in and separate).
+				bool unrelated = t.TryStart(10, 0, 0, 2);
+				unrelated &= !t.NoteEdit(11, 0, true);
+				unrelated &= !t.NoteEdit(10, 1, true);
+				unrelated &= !t.NoteEdit(10, 0, false);
+				unrelated &= t.Active && t.Tick(60, 2) ==
+					LiveTrial.TickResult.Running;
+				Check("unrelated-edits-continue", unrelated);
+				// World switch / reload: cleared whole, never
+				// revived, no revert owed afterwards.
+				t.ClearWorldBoundary();
+				Check("world-boundary-clears-no-revive",
+					!t.Active && t.Tick(3600, 2) ==
+						LiveTrial.TickResult.Idle &&
+					!t.Revert(2) && !t.Keep(2));
+				// A fresh trial after the boundary starts from
+				// the new world's own prior rule.
+				Check("fresh-trial-after-boundary",
+					t.TryStart(12, 0, 3, 1) &&
+					t.PriorSetting == 3 &&
+					t.SecondsRemaining == 60);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("LIVETRIALFIXTURE EXCEPTION " + e);
+			}
+			Log($"LIVETRIALFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void RunMiningNoiseFixtures()
@@ -5331,6 +5445,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (IdleLightMode) { RunIdleLightFixtures(); return; }
 			if (DoorChoiceMode) { RunDoorChoiceFixtures(); return; }
 			if (EventWeightMode) { RunEventWeightFixtures(); return; }
+			if (LiveTrialMode) { RunLiveTrialFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

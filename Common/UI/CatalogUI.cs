@@ -25,6 +25,18 @@ namespace MoonlitNeighbors.Common.UI
 		private UserInterface userInterface;
 		private CatalogUIState state;
 		private bool open;
+		// Live tuning trial (#106): one session rule on a
+		// 60-second simulation-tick countdown, with its own
+		// discreet bar so Keep/Revert stay reachable while
+		// the catalog panel is closed and the encounter is
+		// running. Nothing here polls while no trial is
+		// active: UpdateUI and the draw layer test the one
+		// Active flag and otherwise do nothing.
+		private readonly LiveTrial trial = new LiveTrial();
+		private UserInterface trialInterface;
+		private TrialBarState trialBar;
+		private uint lastTrialTick;
+		private string trialName = "";
 		// Escape is edge-triggered (#150): fed every frame so
 		// one press is consumed once -- first press leaves
 		// text entry, holding does nothing, second closes.
@@ -41,6 +53,10 @@ namespace MoonlitNeighbors.Common.UI
 			userInterface = new UserInterface();
 			state = new CatalogUIState();
 			state.Activate();
+			trialInterface = new UserInterface();
+			trialBar = new TrialBarState();
+			trialBar.Activate();
+			trialInterface.SetState(trialBar);
 		}
 
 		public override void Unload()
@@ -50,6 +66,9 @@ namespace MoonlitNeighbors.Common.UI
 			Terraria.GameInput.PlayerInput.WritingText = false;
 			userInterface = null;
 			state = null;
+			trial.ClearWorldBoundary();
+			trialInterface = null;
+			trialBar = null;
 			open = false;
 		}
 
@@ -61,6 +80,11 @@ namespace MoonlitNeighbors.Common.UI
 				open = false;
 			}
 			// World-exit reset: catalog state is intentionally cleared on world unload
+			// A trial never survives a world boundary and
+			// is never revived by a reload (#106): the
+			// session layer it wrote is cleared with the
+			// world, so no revert is owed here.
+			trial.ClearWorldBoundary();
 			state?.ResetWorldBoundary();
 			Terraria.GameInput.PlayerInput.WritingText = false;
 			CatalogClipboard.Clear();
@@ -124,6 +148,11 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (Main.netMode == NetmodeID.Server)
 				return;
+			if (trial.Active)
+			{
+				TickTrial();
+				trialInterface?.Update(gameTime);
+			}
 			bool wasOpen = open;
 			bool searchFocused = CatalogSearchInput.OwnsTextEntry(
 				open, state != null && state.SearchFocused);
@@ -198,12 +227,152 @@ namespace MoonlitNeighbors.Common.UI
 				best.aiStyle);
 		}
 
+		public bool TrialActive => trial.Active;
+
+		public int TrialSecondsRemaining =>
+			trial.SecondsRemaining;
+
+		// Start the one trial (#106). The panel has already
+		// applied the trial setting at session scope through
+		// AiMutation; this only arms the countdown and the
+		// bar. False when a trial is already running.
+		public bool StartTrial(int type, AiRuleKind kind,
+			int priorSetting, int trialSetting, string name)
+		{
+			if (!trial.TryStart(type, (int)kind, priorSetting,
+					trialSetting))
+				return false;
+			trialName = name;
+			lastTrialTick = (uint)Main.GameUpdateCount;
+			trialBar?.SetCountdown(name,
+				InspectPreview.SettingLabel(kind, trialSetting),
+				trial.SecondsRemaining);
+			return true;
+		}
+
+		// Keep for session: the rule stays exactly as tried,
+		// only the countdown ends.
+		public void KeepTrial()
+		{
+			if (!trial.Active)
+				return;
+			string name = trialName;
+			bool kept = trial.Keep(CurrentTrialSetting());
+			Main.NewText(kept
+				? "Trial kept for this session: " + name + "."
+				: "Trial ended: " + name +
+					" was changed after the trial started.");
+		}
+
+		// Revert now, but only while the trial still owns
+		// the rule: a superseding edit is never erased.
+		public void RevertTrial()
+		{
+			if (!trial.Active)
+				return;
+			string name = trialName;
+			int type = trial.Type;
+			var kind = (AiRuleKind)trial.Kind;
+			int prior = trial.PriorSetting;
+			if (!trial.Revert(CurrentTrialSetting()))
+			{
+				Main.NewText("Trial ended: " + name +
+					" was changed after the trial started.");
+				return;
+			}
+			ApplyTrialRevert(type, kind, prior);
+			Main.NewText("Trial reverted: " + name + " back to " +
+				InspectPreview.SettingLabel(kind, prior) + ".");
+		}
+
+		// An explicit panel edit supersedes the trial only
+		// when it touches the trial's own type/kind at
+		// session scope; anything else is unrelated and
+		// leaves the countdown running.
+		public void NoteTrialEdit(int type, AiRuleKind kind,
+			AiScope scope) =>
+			trial.NoteEdit(type, (int)kind,
+				scope == AiScope.Session);
+
+		private int CurrentTrialSetting() =>
+			AiMutation.CurrentSetting(trial.Type,
+				(AiRuleKind)trial.Kind, AiScope.Session);
+
+		private void TickTrial()
+		{
+			uint now = (uint)Main.GameUpdateCount;
+			// Simulation ticks only: GameUpdateCount does
+			// not advance while the game is paused, so a
+			// paused minute consumes no trial time. Death
+			// and saving are not inputs at all -- the
+			// countdown simply runs on simulation ticks.
+			int delta = unchecked((int)(now - lastTrialTick));
+			lastTrialTick = now;
+			string name = trialName;
+			int type = trial.Type;
+			var kind = (AiRuleKind)trial.Kind;
+			int prior = trial.PriorSetting;
+			LiveTrial.TickResult result =
+				trial.Tick(delta, CurrentTrialSetting());
+			if (result == LiveTrial.TickResult.ExpiredRevert)
+			{
+				ApplyTrialRevert(type, kind, prior);
+				Main.NewText("Trial ended: " + name +
+					" back to " +
+					InspectPreview.SettingLabel(kind, prior) +
+					".");
+			}
+			else if (result == LiveTrial.TickResult.Superseded)
+			{
+				Main.NewText("Trial ended: " + name +
+					" was changed after the trial started.");
+			}
+			else if (result == LiveTrial.TickResult.Running)
+			{
+				// Redraw the seconds only when the displayed
+				// second actually changes.
+				trialBar?.SetCountdown(name,
+					InspectPreview.SettingLabel(kind,
+						trial.TrialSetting),
+					trial.SecondsRemaining);
+			}
+		}
+
+		// The revert goes through the same validated
+		// mutation path as every other edit, at session
+		// scope only: a trial never writes the world layer,
+		// which stays opt-in through the scope selector.
+		private void ApplyTrialRevert(int type, AiRuleKind kind,
+			int priorSetting)
+		{
+			AiMutation.Apply(new AiChangeRequest
+			{
+				Type = type,
+				Kind = kind,
+				Scope = AiScope.Session,
+				Setting = priorSetting,
+				ExpectedRevision = AiPolicy.Revision
+			}, Main.myPlayer);
+			if (open)
+				state?.Refresh(true);
+		}
+
 		public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
 		{
 			int index = layers.FindIndex(l =>
 				l.Name.Equals("Vanilla: Mouse Text"));
 			if (index < 0)
 				return;
+			layers.Insert(index, new LegacyGameInterfaceLayer(
+				"MoonlitNeighbors: Live Trial",
+				() =>
+				{
+					if (trial.Active)
+						trialInterface.Draw(Main.spriteBatch,
+							new GameTime());
+					return true;
+				},
+				InterfaceScaleType.UI));
 			layers.Insert(index, new LegacyGameInterfaceLayer(
 				"MoonlitNeighbors: Creature Browser",
 				() =>
@@ -233,6 +402,7 @@ namespace MoonlitNeighbors.Common.UI
 			new UITextPanel<string>[5];
 		private UITextPanel<string> scopeButton;
 		private UITextPanel<string> applyButton;
+		private UITextPanel<string> tryButton;
 		private UITextPanel<string> undoButton;
 		private UITextPanel<string> resetButton;
 		private UITextPanel<string> copyButton;
@@ -504,6 +674,11 @@ namespace MoonlitNeighbors.Common.UI
 				RefreshDetail();
 			});
 			applyButton = MakeButton(346f + 66f, "Apply", (evt, el) => ApplyPending());
+			// Try for 60 seconds (#106), beside Apply: the
+			// same pending choice, applied at session scope
+			// only and reverted on expiry unless kept.
+			tryButton = MakeButton(346f + 132f, "Try 60s",
+				(evt, el) => TryPending());
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
 				if (Main.netMode == NetmodeID.SinglePlayer)
@@ -540,6 +715,7 @@ namespace MoonlitNeighbors.Common.UI
 				b.Top.Set(452f, 0f);
 			scopeButton.Top.Set(452f, 0f);
 			applyButton.Top.Set(452f, 0f);
+			tryButton.Top.Set(452f, 0f);
 
 			status = new UIText("", 0.8f);
 			status.Left.Set(12f, 0f);
@@ -977,6 +1153,12 @@ namespace MoonlitNeighbors.Common.UI
 				MutationResult result = operation == "Reset"
 					? AiMutation.Reset(request, Main.myPlayer)
 					: AiMutation.Apply(request, Main.myPlayer);
+				// An explicit apply/reset of the trial's own
+				// rule takes it back from the trial (#106);
+				// unrelated edits leave the trial running.
+				if (result == MutationResult.Applied)
+					CatalogUISystem.Instance?.NoteTrialEdit(
+						selectedType, kind, scope);
 				SetStatus(InspectPreview.AckLine(operation, result));
 			}
 			else
@@ -990,6 +1172,90 @@ namespace MoonlitNeighbors.Common.UI
 				SetStatus(operation +
 					" sent; waiting for host acknowledgement...");
 			}
+			lastRevision = -1;
+		}
+
+		// Try the pending choice for one encounter (#106).
+		// Single-player only to start, and session scope
+		// only whatever the scope selector says: world
+		// writes stay opt-in through Apply at World scope,
+		// and no second permissions path is created. The
+		// prior explicit session rule (Inherit included) is
+		// stored before the trial setting is applied, and
+		// both writes go through AiMutation validation.
+		private void TryPending()
+		{
+			if (!hasSelection)
+				return;
+			if (Main.netMode != NetmodeID.SinglePlayer)
+			{
+				SetStatus("Trials are single-player only for now.");
+				return;
+			}
+			var system = CatalogUISystem.Instance;
+			if (system != null && system.TrialActive)
+			{
+				SetStatus("A trial is already running (" +
+					system.TrialSecondsRemaining +
+					"s left). Keep or revert it first.");
+				return;
+			}
+			if (EntryOf(selectedType, out CatalogEntry entry))
+			{
+				string restriction = ControlRestriction(entry);
+				if (restriction != null &&
+					(restriction.StartsWith("Protected:",
+						StringComparison.Ordinal) ||
+					 restriction.StartsWith("Limited:",
+						StringComparison.Ordinal)))
+				{
+					SetStatus(restriction);
+					return;
+				}
+			}
+			AiRuleKind kind = KindOf(selectedType);
+			int prior = AiMutation.CurrentSetting(selectedType,
+				kind, AiScope.Session);
+			if (pendingSetting == prior)
+			{
+				SetStatus("No session change to try: " +
+					InspectPreview.SettingLabel(kind, prior) +
+					" already set.");
+				return;
+			}
+			var request = new AiChangeRequest
+			{
+				Type = selectedType,
+				Kind = kind,
+				Scope = AiScope.Session,
+				Setting = pendingSetting,
+				ExpectedRevision =
+					AiMutationSystem.ExpectedRevisionForUi
+			};
+			MutationResult result =
+				AiMutation.Apply(request, Main.myPlayer);
+			if (result != MutationResult.Applied || system == null ||
+				!system.StartTrial(selectedType, kind, prior,
+					pendingSetting, NameOf(selectedType)))
+			{
+				// Applied but unarmed (unreachable after the
+				// checks above, kept honest anyway): put the
+				// prior rule back rather than leaving a
+				// permanent change the player only tried.
+				if (result == MutationResult.Applied)
+				{
+					request.Setting = prior;
+					request.ExpectedRevision = AiPolicy.Revision;
+					AiMutation.Apply(request, Main.myPlayer);
+				}
+				SetStatus(InspectPreview.AckLine("Try", result));
+				lastRevision = -1;
+				return;
+			}
+			SetStatus("Trying " +
+				InspectPreview.SettingLabel(kind, pendingSetting) +
+				" for 60s (session only, world unchanged). " +
+				"Keep or revert in the trial bar.");
 			lastRevision = -1;
 		}
 
@@ -1157,6 +1423,13 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.netMode == NetmodeID.SinglePlayer)
 			{
 				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);
+				if (result == MutationResult.Applied)
+				{
+					var system = CatalogUISystem.Instance;
+					foreach (AiChangeRequest change in batch)
+						system?.NoteTrialEdit(change.Type,
+							change.Kind, change.Scope);
+				}
 				SetStatus(InspectPreview.AckLine("Paste", result));
 			}
 			else
@@ -1245,6 +1518,79 @@ namespace MoonlitNeighbors.Common.UI
 					: new Color(30, 34, 48, 180);
 				base.Draw(spriteBatch);
 			}
+		}
+	}
+
+	// The one discreet trial countdown (#106): a small bar
+	// shown only while a trial runs, so Keep/Revert stay one
+	// click away with the catalog closed and the encounter
+	// live. The seconds text is rewritten only when the
+	// displayed second changes; while no trial is active
+	// the system neither updates nor draws this state.
+	public class TrialBarState : UIState
+	{
+		private UIPanel panel;
+		private UIText label;
+		private string lastLabel = "";
+		private int lastSeconds = -1;
+
+		public override void OnInitialize()
+		{
+			panel = new UIPanel();
+			panel.Width.Set(430f, 0f);
+			panel.Height.Set(36f, 0f);
+			panel.HAlign = 0.5f;
+			panel.Top.Set(64f, 0f);
+			Append(panel);
+
+			label = new UIText("", 0.8f);
+			label.Left.Set(10f, 0f);
+			label.Top.Set(9f, 0f);
+			label.Width.Set(200f, 0f);
+			panel.Append(label);
+
+			var keep = new UITextPanel<string>(
+				"Keep for session", 0.8f);
+			keep.Left.Set(214f, 0f);
+			keep.Top.Set(5f, 0f);
+			keep.Width.Set(128f, 0f);
+			keep.Height.Set(26f, 0f);
+			keep.OnLeftClick += (evt, el) =>
+				CatalogUISystem.Instance?.KeepTrial();
+			panel.Append(keep);
+
+			var revert = new UITextPanel<string>("Revert", 0.8f);
+			revert.Left.Set(348f, 0f);
+			revert.Top.Set(5f, 0f);
+			revert.Width.Set(72f, 0f);
+			revert.Height.Set(26f, 0f);
+			revert.OnLeftClick += (evt, el) =>
+				CatalogUISystem.Instance?.RevertTrial();
+			panel.Append(revert);
+		}
+
+		public void SetCountdown(string name, string setting,
+			int seconds)
+		{
+			string shown = name.Length > 18
+				? name.Substring(0, 17) + ".." : name;
+			string text = "Trying " + setting + ": " + shown;
+			if (text == lastLabel && seconds == lastSeconds)
+				return;
+			lastLabel = text;
+			lastSeconds = seconds;
+			label?.SetText(text + "  " + seconds + "s");
+		}
+
+		public override void Update(GameTime gameTime)
+		{
+			base.Update(gameTime);
+			// Clicks on the bar are UI clicks, not weapon
+			// swings; everywhere else the game keeps the
+			// mouse, so fighting through the trial works.
+			if (panel != null && panel.IsMouseHovering &&
+				Main.LocalPlayer != null)
+				Main.LocalPlayer.mouseInterface = true;
 		}
 	}
 }
