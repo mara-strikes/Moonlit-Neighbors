@@ -104,6 +104,10 @@ Mods: {
 					Label: Raids
 					Tooltip: The raid system. Turn off to stop raids and rewards completely; does not affect probes or other systems. On by default.
 				}
+				ProbeRaidRewardsNarrationEnabled: {
+					Label: Probe/raid rewards and narration
+					Tooltip: Coin payouts and chat lines for probes and raids. Turn off and scouts and raids still happen, but they pay no coins and announce nothing. On by default.
+				}
 				ProbesEnabled: {
 					Label: Probes
 					Tooltip: A scout watches the town before a raid. Kill it and the raid comes in blind. Let it escape and the raid knows the way in. Off means raids arrive unannounced by scouts.

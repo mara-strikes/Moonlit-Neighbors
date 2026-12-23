@@ -231,7 +231,8 @@ namespace MoonlitNeighbors.Common.Systems
 							bool clean = completedObservation && npc != null
 								&& npc.life >= npc.lifeMax;
 							ledger.RecordSparedScout(faction, key, clean);
-							if (!wasTruce && ledger.Of(faction).IsAtTruce(key))
+							if (!wasTruce && ledger.Of(faction).IsAtTruce(key)
+								&& ProbeRaidLayer.Enabled)
 								Announcer.Announce(Loc.M("ScoutTruce"), Microsoft.Xna.Framework.Color.LightGreen);
 						}
 					}
