@@ -176,7 +176,13 @@ reassigned NPC type IDs after a mod reload.
 In-engine assertions against the real `MoonlitNeighbors.Call` entry
 point live in `RunModCallFixtures` in
 [`Common/Debug/TestHarness.cs`](../Common/Debug/TestHarness.cs)
-(`HYSTEST_ENABLED=1 HYSTEST_MODCALL=1`, also chained from the policy
-fixture run). Running the tModLoader build and dedicated-server fixture
-requires an installed tModLoader environment; public CI runs static
-lexical, localization, and formatting checks only.
+(`HYSTEST_MODCALL=1`, also chained from the policy fixture run). The
+fixture runs the example's registration sequence with fake type ids
+(no real registration is touched), captures the returned values and
+effective classification for valid and rejected registrations, and
+exercises the absent-dependency and wrong-version guards plus
+idempotent re-registration as on reload. Building the exact snippet
+above in an isolated fixture mod, a full unload/reload cycle, and the
+dedicated-server fixture run still require an installed tModLoader
+environment; public CI runs static lexical, localization, and
+formatting checks only.
