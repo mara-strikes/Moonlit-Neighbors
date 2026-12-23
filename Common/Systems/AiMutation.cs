@@ -57,6 +57,9 @@ namespace MoonlitNeighbors.Common.Systems
 	// viewers are read-only by default.
 	public static class AiMutation
 	{
+		// Batch cap (#80/#178): one atomic batch, one undo.
+		public const int MaxBatchChanges = 64;
+
 		private struct UndoEntry
 		{
 			// One change, or one atomic batch (#80): parallel
@@ -123,7 +126,7 @@ namespace MoonlitNeighbors.Common.Systems
 			AiChangeRequest[] requests, int sender)
 		{
 			if (requests == null || requests.Length == 0 ||
-				requests.Length > 64)
+				requests.Length > MaxBatchChanges)
 				return MutationResult.Invalid;
 			for (int i = 0; i < requests.Length; i++)
 			{
@@ -237,7 +240,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public static void ClearAllUndo() => UndoBySender.Clear();
 
-		internal static bool SettingInRange(AiRuleKind kind, int setting) =>
+		public static bool SettingInRange(AiRuleKind kind, int setting) =>
 			kind switch
 			{
 				AiRuleKind.Hostile =>

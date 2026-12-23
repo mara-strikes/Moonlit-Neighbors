@@ -1151,6 +1151,134 @@ namespace MoonlitNeighbors.Common.Debug
 					AiPolicy.Revision == revisionBeforeApply + 2 &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit &&
 					AiPolicy.Session.ForType(harpy) == HostileSetting.Inherit);
+
+				// Named tweak set (#178): a slow pursuer and a
+				// skittish critter saved by stable name, plus a
+				// missing-mod entry; round trip, preview with
+				// skip reasons, cancel, stale, denied gate,
+				// oversized/conflict refusal, apply + exact undo.
+				// Zombie still holds the concurrent-edit Cunning
+				// session rule, so the preview must flag the
+				// overwrite and undo must restore Cunning.
+				int bunny = Terraria.ID.NPCID.Bunny;
+				var tweakSet = new TweakSet("calm nights");
+				Check("tweak-save-explicit",
+					tweakSet.AddExplicit(zombieType,
+						AiRuleKind.Hostile,
+						(int)HostileSetting.Instinct) ==
+						TweakSet.AddResult.Added &&
+					tweakSet.AddExplicit(bunny,
+						AiRuleKind.Critter,
+						(int)CritterSetting.WarningsOnly) ==
+						TweakSet.AddResult.Added &&
+					tweakSet.AddEntry("gone-mod", "Ghost",
+						AiRuleKind.Hostile,
+						(int)HostileSetting.Vanilla) ==
+						TweakSet.AddResult.Added);
+				Check("tweak-conflict-refused",
+					tweakSet.AddExplicit(zombieType,
+						AiRuleKind.Hostile,
+						(int)HostileSetting.Vanilla) ==
+						TweakSet.AddResult.Conflict &&
+					tweakSet.Count == 3);
+				string tweakText = tweakSet.Serialize();
+				Check("tweak-stable-names-only",
+					tweakText.Contains("Zombie") && tweakText.Contains("Bunny") &&
+					TweakSet.TryDeserialize(tweakText,
+						out TweakSet loaded, out _) &&
+					loaded.Name == "calm nights" &&
+					loaded.Count == 3 &&
+					loaded.Serialize() == tweakText);
+				int revisionBeforeTweak = AiPolicy.Revision;
+				TweakSet.Plan tweakPlan =
+					loaded.BuildPlan(AiPolicy.Revision);
+				Check("tweak-plan-session-default",
+					tweakPlan.Scope == AiScope.Session &&
+					tweakPlan.Batch.Length == 2 &&
+					tweakPlan.Batch[0].Type == zombieType &&
+					tweakPlan.Batch[1].Type == bunny);
+				Check("tweak-plan-missing-mod-skip",
+					tweakPlan.Skips.Length == 1 &&
+					tweakPlan.Skips[0].Reason ==
+						TweakSet.SkipReason.MissingMod &&
+					tweakPlan.FormatPreview()
+						.Contains("gone-mod/Ghost") &&
+					tweakPlan.FormatPreview()
+						.Contains("mod not loaded"));
+				Check("tweak-preview-before-after",
+					tweakPlan.Preview.Length == 2 &&
+					tweakPlan.Preview[0].Current ==
+						(int)HostileSetting.Cunning &&
+					tweakPlan.Preview[0].Setting ==
+						(int)HostileSetting.Instinct &&
+					tweakPlan.Overwrites == 1 &&
+					tweakPlan.FormatPreview()
+						.Contains("(Session)"));
+				// Cancel: discarding the plan is the whole
+				// cancel path; nothing moved.
+				Check("tweak-cancel-no-change",
+					AiPolicy.Revision == revisionBeforeTweak &&
+					AiPolicy.Session.ForType(zombieType) ==
+						HostileSetting.Cunning &&
+					FriendlyPolicy.CritterTypeRule(2, bunny) ==
+						CritterSetting.Inherit);
+				// Denied gate: where the sender may not edit,
+				// Apply is Denied and writes nothing (on a
+				// single-player rig CanEdit is true by design,
+				// so the validated form carries the apply).
+				Check("tweak-denied-gate",
+					AiMutation.CanEdit(5) ||
+					(tweakPlan.Apply(5) ==
+						MutationResult.Denied &&
+					AiPolicy.Revision == revisionBeforeTweak));
+				// Oversized stored set: rejected whole.
+				var bigText = new System.Text.StringBuilder(
+					"moonlit-tweakset/1\tbig");
+				for (int i = 0; i <= TweakSet.MaxEntries; i++)
+					bigText.Append("\n\tCreature").Append(i)
+						.Append("\tHostile\t1");
+				Check("tweak-oversized-rejected",
+					!TweakSet.TryDeserialize(
+						bigText.ToString(), out _, out string bigError) &&
+					bigError.StartsWith("oversized"));
+				// Stale preview: a concurrent edit rejects the
+				// whole batch, targets untouched.
+				Check("tweak-concurrent-edit",
+					AiMutation.ApplyValidated(new AiChangeRequest
+					{
+						Type = harpy,
+						Kind = AiRuleKind.Hostile,
+						Scope = AiScope.Session,
+						Setting = (int)HostileSetting.Cunning,
+						ExpectedRevision = AiPolicy.Revision
+					}, 5) == MutationResult.Applied);
+				Check("tweak-stale-rejected",
+					tweakPlan.ApplyValidated(5) ==
+						MutationResult.StaleRevision &&
+					AiPolicy.Session.ForType(zombieType) ==
+						HostileSetting.Cunning &&
+					FriendlyPolicy.CritterTypeRule(2, bunny) ==
+						CritterSetting.Inherit);
+				// Fresh plan applies at Session only, one undo
+				// restores the exact previous settings.
+				TweakSet.Plan freshPlan =
+					loaded.BuildPlan(AiPolicy.Revision);
+				Check("tweak-apply-session",
+					freshPlan.ApplyValidated(5) ==
+						MutationResult.Applied &&
+					AiPolicy.Session.ForType(zombieType) ==
+						HostileSetting.Instinct &&
+					FriendlyPolicy.CritterTypeRule(2, bunny) ==
+						CritterSetting.WarningsOnly &&
+					AiSettingsSystem.WorldTypeRule(zombieType) ==
+						HostileSetting.Inherit);
+				Check("tweak-undo-exact",
+					AiMutation.UndoValidated(5) ==
+						MutationResult.Applied &&
+					AiPolicy.Session.ForType(zombieType) ==
+						HostileSetting.Cunning &&
+					FriendlyPolicy.CritterTypeRule(2, bunny) ==
+						CritterSetting.Inherit);
 				AiSettingsSystem.ClearSession();
 				CatalogClipboard.Clear();
 			}
