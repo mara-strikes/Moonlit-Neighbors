@@ -293,8 +293,7 @@ namespace MoonlitNeighbors.Common.Ledger
 
 		// Recent-encounter recording (#79): local player only,
 		// at event time, from the damage source itself. A direct
-		// NPC source is verified against the live slot right
-		// now (same slot, same type, active); anything else,
+		// NPC source is the verified causing entity; anything else,
 		// including projectiles whose owner cannot be proven,
 		// is recorded as an honest unknown.
 		public override void ModifyHurt(ref Player.HurtModifiers modifiers) =>
@@ -306,16 +305,19 @@ namespace MoonlitNeighbors.Common.Ledger
 				Player.whoAmI != Main.myPlayer)
 				return;
 			int tick = (int)Main.GameUpdateCount;
+			// Verified causing entity at event time (#79):
+			// the entity object itself, never a slot index
+			// re-read later, so a reused slot cannot rewrite
+			// who hit you. A projectile (or anything else)
+			// whose NPC owner is not proven stays an honest
+			// unknown instead of a guess.
 			PlayerDeathReason source = info.DamageSource;
-			int npcIndex = source?.SourceNPCIndex ?? -1;
-			if (npcIndex >= 0 && npcIndex < Main.maxNPCs)
+			if (source != null &&
+				source.TryGetCausingEntity(out Entity causing) &&
+				causing is NPC npc)
 			{
-				NPC npc = Main.npc[npcIndex];
-				if (npc != null && npc.active && npc.life > 0)
-				{
-					RecentCreatures.Record(npc.type, true, tick);
-					return;
-				}
+				RecentCreatures.Record(npc.type, true, tick);
+				return;
 			}
 			RecentCreatures.Record(0, false, tick);
 		}

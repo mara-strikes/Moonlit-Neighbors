@@ -610,6 +610,66 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("recent-unknown-kept", !RecentCreatures.At(0).Known);
 				RecentCreatures.Clear();
 
+				// Inspect preview (#79): scope blast radius,
+				// old -> new at that scope (pinning an
+				// inherited value is a change), reset wording,
+				// guest permission, pending role cleanup, ack
+				// verdicts, and the hidden-NPC inspect guard.
+				Check("inspect-scope-session",
+					InspectPreview.ScopeLabel(AiScope.Session)
+						.Contains("this visit only"));
+				Check("inspect-scope-world",
+					InspectPreview.ScopeLabel(AiScope.World)
+						.Contains("saved with the world"));
+				Check("inspect-change-old-new",
+					InspectPreview.ChangeLine(AiRuleKind.Hostile,
+						AiScope.Session, (int)HostileSetting.Inherit,
+						(int)HostileSetting.Vanilla) ==
+					"Session change: Inherit -> Vanilla.");
+				Check("inspect-change-noop",
+					InspectPreview.ChangeLine(AiRuleKind.Hostile,
+						AiScope.World, (int)HostileSetting.Vanilla,
+						(int)HostileSetting.Vanilla)
+						.Contains("No World change"));
+				Check("inspect-change-reset",
+					InspectPreview.ChangeLine(AiRuleKind.Town,
+						AiScope.Session, (int)TownSetting.ShelterOnly,
+						(int)TownSetting.Inherit)
+						.Contains("reset to inherited"));
+				Check("inspect-permission-guest",
+					InspectPreview.PermissionLine(false)
+						.Contains("Read-only guest"));
+				Check("inspect-permission-single",
+					InspectPreview.PermissionLine(true)
+						.Contains("You can edit"));
+				Check("inspect-role-cleanup-pending",
+					InspectPreview.RoleCleanupLine(AiRuleKind.Hostile,
+						(int)HostileSetting.Vanilla, false)
+						.Contains("ends live raid/probe roles"));
+				Check("inspect-role-cleanup-none",
+					InspectPreview.RoleCleanupLine(AiRuleKind.Hostile,
+						(int)HostileSetting.Cunning, false) == "" &&
+					InspectPreview.RoleCleanupLine(AiRuleKind.Town,
+						(int)TownSetting.Vanilla, false) == "");
+				Check("inspect-ack-applied",
+					InspectPreview.AckLine("Undo",
+						MutationResult.Applied)
+						.Contains("acknowledged: applied"));
+				Check("inspect-ack-stale",
+					InspectPreview.AckLine("Apply",
+						MutationResult.StaleRevision)
+						.Contains("settings changed first"));
+				Check("inspect-ack-denied",
+					InspectPreview.AckLine("Apply",
+						MutationResult.Denied)
+						.Contains("only the host"));
+				Check("inspect-visible-only",
+					InspectPreview.IsInspectable(true, false, 0, true) &&
+					!InspectPreview.IsInspectable(true, true, 0, true) &&
+					!InspectPreview.IsInspectable(true, false, 255, true) &&
+					!InspectPreview.IsInspectable(false, false, 0, true) &&
+					!InspectPreview.IsInspectable(true, false, 0, false));
+
 				// Copy/paste: two hostile types, one atomic batch,
 				// cross-role target skipped, batch undo restores.
 				int bat = Terraria.ID.NPCID.CaveBat;
