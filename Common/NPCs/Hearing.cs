@@ -26,12 +26,23 @@ namespace MoonlitNeighbors.Common.NPCs
 	// tactics, flee, raid orders and scent all outrank or preempt it.
 	// Cost: a 26-tick staggered think per NPC, reading a 32-event ring.
 
+	// What made the noise. Mining (#147) is separable so a creature
+	// type can be opted out of investigating completed mining while
+	// still hearing swings and gunfire, and so mining events can be
+	// coalesced and capped without touching the generic lane.
+	public enum NoiseKind
+	{
+		Generic,
+		Mining
+	}
+
 	public struct NoiseEvent
 	{
 		public Vector2 CoarsePos; // snapped, never the exact player spot
 		public float Loudness;   // 0..~1.6 (swing < pick work < gunfire)
 		public int PlayerIndex;
 		public int Tick;
+		public NoiseKind Kind;
 	}
 
 	public static class Hearing
@@ -56,17 +67,82 @@ namespace MoonlitNeighbors.Common.NPCs
 			(float)(Math.Floor(pos.X / CoarseCell) * CoarseCell + CoarseCell * 0.5),
 			(float)(Math.Floor(pos.Y / CoarseCell) * CoarseCell + CoarseCell * 0.5));
 
-		public static void Raise(Vector2 pos, float loudness, int playerIndex)
+		public static void Raise(Vector2 pos, float loudness, int playerIndex) =>
+			RaiseAt(pos, loudness, playerIndex, NoiseKind.Generic,
+				(int)Main.GameUpdateCount);
+
+		// Tick-explicit raise, so fixtures can replay a buffer
+		// without waiting out real time.
+		public static void RaiseAt(Vector2 pos, float loudness,
+			int playerIndex, NoiseKind kind, int now)
 		{
 			if (float.IsNaN(pos.X) || float.IsNaN(pos.Y) || loudness <= 0f) return;
 			Ring[ringNext] = new NoiseEvent {
 				CoarsePos = Coarsen(pos),
 				Loudness = MathHelper.Clamp(loudness, 0.05f, 1.6f),
 				PlayerIndex = playerIndex,
-				Tick = (int)Main.GameUpdateCount,
+				Tick = now,
+				Kind = kind,
 			};
 			ringNext = (ringNext + 1) % RingSize;
 			ringCount = Math.Min(RingSize, ringCount + 1);
+		}
+
+		// Mining coalescing (#147): repeated completed breaks in
+		// the same coarse cell refresh one event instead of filling
+		// the ring, whoever swung the pick. Fresh mining events are
+		// capped well below ring size, and a mining break never
+		// evicts a fresh generic event from a full buffer: a miner
+		// cannot drown out gunfire, and investigations stay bounded
+		// however fast tiles fall. Returns whether an event was
+		// added or refreshed.
+		public const int MiningCoalesceTicks = 180;
+		public const int MaxFreshMiningEvents = 8;
+		public const float MiningLoudnessCap = 1.1f;
+
+		public static bool RaiseMining(Vector2 pos, int playerIndex, int now)
+		{
+			if (float.IsNaN(pos.X) || float.IsNaN(pos.Y)) return false;
+			Vector2 coarse = Coarsen(pos);
+			int freshTotal = 0, freshMining = 0;
+			for (int i = 0; i < ringCount; i++)
+			{
+				NoiseEvent e = Ring[i];
+				int age = now - e.Tick;
+				if (age < 0 || age > NoiseTicks) continue;
+				freshTotal++;
+				if (e.Kind != NoiseKind.Mining) continue;
+				freshMining++;
+				if (e.CoarsePos == coarse && age <= MiningCoalesceTicks)
+				{
+					Ring[i].Tick = now;
+					Ring[i].Loudness = Math.Min(MiningLoudnessCap,
+						e.Loudness + 0.05f);
+					Ring[i].PlayerIndex = playerIndex;
+					return true;
+				}
+			}
+			if (freshMining >= MaxFreshMiningEvents) return false;
+			if (freshTotal >= RingSize) return false; // buffer occupied
+			RaiseAt(pos, MiningNoise.BreakLoudness, playerIndex,
+				NoiseKind.Mining, now);
+			return true;
+		}
+
+		// Fresh mining events currently in the ring (fixture /
+		// bounded-investigation evidence).
+		public static int FreshMiningCount(int now)
+		{
+			int count = 0;
+			for (int i = 0; i < ringCount; i++)
+			{
+				NoiseEvent e = Ring[i];
+				int age = now - e.Tick;
+				if (e.Kind == NoiseKind.Mining &&
+					age >= 0 && age <= NoiseTicks)
+					count++;
+			}
+			return count;
 		}
 
 		public static int Count => ringCount;
@@ -116,7 +192,14 @@ namespace MoonlitNeighbors.Common.NPCs
 		// Loudest fresh noise this listener can actually hear, or null.
 		// Pure selection only: no perception state is touched here.
 		public static bool TryGetHeardNoise(NPC npc, float tierEar, int now,
-			out NoiseEvent noise)
+			out NoiseEvent noise) =>
+			TryGetHeardNoise(npc, tierEar, now, true, out noise);
+
+		// includeMining=false is the per-type mining opt-out: the
+		// listener still hears generic noise, mining events are
+		// simply not candidates for it.
+		public static bool TryGetHeardNoise(NPC npc, float tierEar, int now,
+			bool includeMining, out NoiseEvent noise)
 		{
 		noise = default;
 		bool raining = Main.raining;
@@ -125,6 +208,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		for (int i = 0; i < ringCount; i++)
 		{
 			NoiseEvent e = Ring[i];
+			if (!includeMining && e.Kind == NoiseKind.Mining) continue;
 			if (now - e.Tick < 0 || now - e.Tick > NoiseTicks) continue;
 			float dist = Vector2.Distance(npc.Center, e.CoarsePos);
 			float range = EffectiveRange(e.Loudness, tierEar, raining,
@@ -162,11 +246,21 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		private void Think(NPC npc, int now)
 		{
-			if (!Enabled || !npc.active || npc.life <= 0 || Hearing.Count == 0)
+			if (!npc.active || npc.life <= 0) return;
+			if (!Enabled || Hearing.Count == 0)
+			{
+				// Disabled (or world cleared): owned steer clears
+				// now, not whenever its duration happens to lapse.
+				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Hearing);
 				return;
+			}
 		var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 		float strength = MathHelper.Clamp(config.HearingStrength, 0f, 2f);
-		if (strength <= 0f || PerfSystem.Degraded) return;
+		if (strength <= 0f || PerfSystem.Degraded)
+		{
+			SteerGlobalNPC.ClearSteer(npc, SteerOwner.Hearing);
+			return;
+		}
 		EnemyTraits traits = TraitClassifier.Classify(npc);
 		if (traits.Handling == Handling.Exempt || traits.IsSegment ||
 			traits.IsEventEnemy || traits.IsBoss || traits.IsFriendly ||
@@ -188,7 +282,12 @@ namespace MoonlitNeighbors.Common.NPCs
 		if (verdict.State == PerceptionState.Perceived &&
 			Perception.CachedFresh(verdict))
 			return;
-		if (!Hearing.TryGetHeardNoise(npc, ear, now, out NoiseEvent noise))
+		// Per-type mining opt-out (#147): Inherit follows the
+		// all-types choice; a Disabled type ignores completed
+		// mining but still hears everything else.
+		bool includeMining = config.AllowsMiningNoise(npc.type);
+		if (!Hearing.TryGetHeardNoise(npc, ear, now, includeMining,
+				out NoiseEvent noise))
 			return;
 		float dist = Vector2.Distance(npc.Center, noise.CoarsePos);
 		if (dist < 160f)
