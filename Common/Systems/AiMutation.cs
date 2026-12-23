@@ -317,7 +317,9 @@ namespace MoonlitNeighbors.Common.Systems
 	//     revision per accepted action.
 	//  12 Snapshot (server -> requester): complete world+
 	//     session replacement: six global defaults, rule
-	//     count, (type,kind,scope,setting) quads, revision.
+	//     count, (type,kind,scope,setting) quads, numeric
+	//     count, (type,scope,field-mask,floats) entries,
+	//     revision.
 	//     The reader validates the whole packet into temp
 	//     storage and swaps once, or applies nothing.
 	// Packets are sent only on an explicit Apply/Undo/Reset
@@ -784,6 +786,24 @@ namespace MoonlitNeighbors.Common.Systems
 				packet.Write((byte)r.Scope);
 				packet.Write((byte)r.Setting);
 			}
+			packet.Write((short)snapshot.NumericRules.Count);
+			for (int i = 0; i < snapshot.NumericRules.Count; i++)
+			{
+				AiSnapshotNumericRule r = snapshot.NumericRules[i];
+				byte mask = 0;
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+					if (r.Values.For((NumericAiField)f).IsSet)
+						mask |= (byte)(1 << f);
+				packet.Write(r.Type);
+				packet.Write((byte)r.Scope);
+				packet.Write(mask);
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+				{
+					NumericAiValue v = r.Values.For((NumericAiField)f);
+					if (v.IsSet)
+						packet.Write(v.Value);
+				}
+			}
 			packet.Write(AiPolicy.Revision);
 			packet.Send(toWho);
 		}
@@ -839,6 +859,46 @@ namespace MoonlitNeighbors.Common.Systems
 					Setting = reader.ReadByte()
 				});
 			}
+			if (reader.BaseStream.Length - reader.BaseStream.Position < 6)
+				return; // numeric count + revision minimum
+			int numericCount = reader.ReadInt16();
+			if (numericCount < 0 ||
+				numericCount > AiSettingsSystem.MaxSnapshotNumericRules)
+				return;
+			for (int i = 0; i < numericCount; i++)
+			{
+				if (reader.BaseStream.Length -
+					reader.BaseStream.Position < 6)
+					return;
+				int type = reader.ReadInt32();
+				var scope = (AiScope)reader.ReadByte();
+				byte mask = reader.ReadByte();
+				// Exactly the four known fields, at least one set:
+				// anything else is malformed, not a partial rule.
+				if (mask == 0 || (mask & ~0x0F) != 0)
+					return;
+				int fields = 0;
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+					if ((mask & (1 << f)) != 0)
+						fields++;
+				if (reader.BaseStream.Length -
+					reader.BaseStream.Position < fields * 4)
+					return;
+				var values = default(NumericAiValues);
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+					if ((mask & (1 << f)) != 0)
+						values.Set((NumericAiField)f, new NumericAiValue
+						{
+							IsSet = true,
+							Value = reader.ReadSingle()
+						});
+				snapshot.NumericRules.Add(new AiSnapshotNumericRule
+				{
+					Type = type, Scope = scope, Values = values
+				});
+			}
+			if (reader.BaseStream.Length - reader.BaseStream.Position != 4)
+				return; // revision only; trailing bytes are malformed
 			int revision = reader.ReadInt32();
 			ApplySnapshot(snapshot, revision);
 		}
