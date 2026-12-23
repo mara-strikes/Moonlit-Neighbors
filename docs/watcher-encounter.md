@@ -129,23 +129,26 @@ clears a live order on the next AI update after a policy revision.
 Guard order in `SauceGlobalNPC.PostAI` decides which ending you get,
 so read it top-down:
 
-1. **Phase expiry is checked first.** Watch/orbit/feint expiry flips
-   to Withdraw for 4 seconds and falls through to the cancel checks
-   below in the same think. Withdraw expiry completes the encounter:
-   `ReportEscape()` runs, the phase clears, the Sauce steer is
-   cleared, and the think returns, before the player-validity and
-   config checks. A watcher that finishes withdrawing credits its
-   report even if the player logged off or Calm was flipped on that
-   tick.
+1. **Eligibility is revalidated on the final update (#154).**
+   Watch/orbit/feint expiry flips to Withdraw for 4 seconds and
+   falls through to the eligibility gate in the same think.
+   Withdraw expiry only completes the encounter if
+   `WatchExpiry.Evaluate` still passes every condition on that
+   final scheduled update; only then does `ReportEscape()` run,
+   exactly once. An eligibility change between scheduled checks
+   (player logged off, Calm flipped on, Vanilla release, ...)
+   cancels instead of crediting.
 2. **Cancels credit nothing.** If the target player is gone, dead,
-   or no longer the same player key; if the NPC stops being
-   `Usable`; if morale has it fleeing; or if the config is now Calm
-   or `PresenceEnabled` is off, the phase clears and the Sauce
-   steer is cleared with `ClearSteer(npc, SteerOwner.Sauce)`
-   ([SteerGlobalNPC.cs:199](../Common/NPCs/SteerGlobalNPC.cs#L199)),
-   which by design cannot cancel another system's order. No report
-   is credited on any cancel path, and because the phase is `None`
-   the report can never land later.
+   or no longer the same player key (slot reuse included); if the
+   NPC stops being active/`Usable`; if morale has it fleeing; if
+   the config is now Calm or `PresenceEnabled` is off; or if the
+   type was released to Vanilla or is exempt, `EndEncounter`
+   clears only watcher-owned state (phase, target, perception,
+   pending report) and the Sauce steer with
+   `ClearSteer(npc, SteerOwner.Sauce)`, which by design cannot
+   cancel another system's order. The assignment cooldown
+   survives. No report is credited on any cancel path, and
+   because the phase is `None` the report can never land later.
 3. **Being noticed ends Watch early.** Closing inside 520px, or
    facing the watcher inside 700px with a snapshot older than 60
    ticks, flips Watch to Withdraw. See the open issues below before
@@ -197,10 +200,13 @@ set its policy rule to Vanilla: `AiPolicy.Resolve` then returns
 
 ## 7. Reproducing one encounter by hand
 
-There is no watcher fixture in `Common/Debug/TestHarness.cs` (no
-sauce/watcher case exists there at the verified SHA), so this is a
-manual recipe derived from the assignment gates, not a tested
-script:
+`WATCHEXPIRYFIXTURE` in `Common/Debug/TestHarness.cs`
+(`HYSTEST_WATCHEXPIRY=1`) covers the expiry gate (#154): each
+eligibility condition flipped just before the final update,
+attention and `ArcDeaths` checked separately, player slot reuse,
+zero changes for canceled encounters, exactly one report for an
+uninterrupted escape, repeated after an extra update. The live
+encounter below is still a manual recipe:
 
 1. Server config: level Stirring or higher, `PresenceEnabled` on,
    `PresenceFrequency` at 2 (maximum; it is still a roll).

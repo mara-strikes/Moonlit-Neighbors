@@ -56,6 +56,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_PRESSURE") == "1";
 		private static bool WoundMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WOUND") == "1";
+		private static bool WatchExpiryMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_WATCHEXPIRY") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -65,6 +67,7 @@ namespace MoonlitNeighbors.Common.Debug
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || IdleLightMode || PressureMode || WoundMode ||
+			WatchExpiryMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -1762,6 +1765,7 @@ namespace MoonlitNeighbors.Common.Debug
 			RunRewardsNarrationFixtures();
 			RunPassiveDefenceRewardsFixtures();
 			RunCalmRaidFixtures();
+			RunWatchExpiryFixtures();
 		}
 
 		// #124 fixtures: a per-creature row replaces only its
@@ -2199,6 +2203,102 @@ namespace MoonlitNeighbors.Common.Debug
 				config.CalmEndsActiveRaid = priorToggle;
 			}
 			Log($"CALMRAIDFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #154 fixtures: each eligibility condition flips just
+		// before the final scheduled update; canceled encounters
+		// change neither attention nor ArcDeaths, an
+		// uninterrupted escape credits exactly once, and an
+		// extra update after completion credits nothing more.
+		// The ledger here mirrors ReportEscape's two credits
+		// (attention +0.8 hardmode, ArcDeaths -0.5 floored -2)
+		// so both are checked separately without a live world.
+		private static void RunWatchExpiryFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"WATCHEXPIRYFIXTURE PASS {name}"); }
+				else { fail++; Log($"WATCHEXPIRYFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// One simulated final update. Defaults are the
+				// uninterrupted escape; each case flips one
+				// condition. Returns reports credited.
+				int FinalUpdate(ref float attention, ref float arcDeaths,
+					ref bool reported, bool completing = true,
+					bool samePlayer = true, bool usable = true,
+					bool fleeing = false, bool calm = false,
+					bool presence = true, bool vanilla = false,
+					bool exempt = false)
+				{
+					WatchExpiryOutcome outcome = WatchExpiry.Evaluate(
+						completing, reported, samePlayer, usable,
+						fleeing, calm, presence, vanilla, exempt);
+					if (outcome != WatchExpiryOutcome.Credit)
+						return 0;
+					reported = true;
+					attention += 0.8f;
+					arcDeaths = Math.Max(-2f, arcDeaths - 0.5f);
+					return 1;
+				}
+				void Canceled(string name)
+				{
+					float attention = 3f, arcDeaths = 1f;
+					bool reported = false;
+					int reports = FinalUpdate(ref attention,
+						ref arcDeaths, ref reported,
+						samePlayer: name != "slot-reuse" &&
+							name != "player-gone-or-dead",
+						usable: name != "npc-inactive-or-unusable",
+						fleeing: name == "fleeing",
+						calm: name == "calm",
+						presence: name != "presence-off",
+						vanilla: name == "vanilla-released",
+						exempt: name == "exempt");
+					Check(name + "-no-report", reports == 0);
+					Check(name + "-attention-unchanged",
+						attention == 3f);
+					Check(name + "-arcdeaths-unchanged",
+						arcDeaths == 1f);
+				}
+				// Uninterrupted escape: exactly one report, both
+				// credits land, extra update adds nothing.
+				float att = 3f, arc = 1f; bool rep = false;
+				Check("uninterrupted-one-report",
+					FinalUpdate(ref att, ref arc, ref rep) == 1 && rep);
+				Check("uninterrupted-attention",
+					Math.Abs(att - 3.8f) < 0.0001f);
+				Check("uninterrupted-arcdeaths", arc == 0.5f);
+				Check("extra-update-no-second-report",
+					FinalUpdate(ref att, ref arc, ref rep) == 0
+					&& Math.Abs(att - 3.8f) < 0.0001f && arc == 0.5f);
+				// Not yet completing: continue, no credit.
+				float att2 = 3f, arc2 = 1f; bool rep2 = false;
+				Check("not-completing-continues",
+					WatchExpiry.Evaluate(false, false, true, true,
+						false, false, true, false, false)
+						== WatchExpiryOutcome.Continue
+					&& FinalUpdate(ref att2, ref arc2, ref rep2,
+						completing: false) == 0
+					&& att2 == 3f && arc2 == 1f && !rep2);
+				// Each eligibility flip just before expiry.
+				// slot-reuse: same player slot, different key.
+				foreach (string name in new[]
+				{
+					"slot-reuse", "player-gone-or-dead",
+					"npc-inactive-or-unusable", "fleeing", "calm",
+					"presence-off", "vanilla-released", "exempt"
+				})
+					Canceled(name);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("WATCHEXPIRYFIXTURE EXCEPTION: " + e);
+			}
+			Log($"WATCHEXPIRYFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// Passive defence rewards fixtures: on = current
@@ -4167,6 +4267,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
 			if (WoundMode) { RunWoundFixtures(); return; }
+			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

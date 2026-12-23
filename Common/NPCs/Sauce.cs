@@ -78,6 +78,33 @@ namespace MoonlitNeighbors.Common.NPCs
 		}
 	}
 
+	// Expiry revalidation (#154): the escape report is credited
+	// only if every eligibility condition still holds on the
+	// final scheduled update, not merely when Withdraw began.
+	// Pure so WatchExpiryFixture can flip each condition just
+	// before expiry. Cancel clears the encounter with no
+	// credit; Credit is the one uninterrupted completion.
+	internal enum WatchExpiryOutcome { Continue, Cancel, Credit }
+
+	internal static class WatchExpiry
+	{
+		internal static WatchExpiryOutcome Evaluate(
+			bool completingWithdrawal, bool alreadyReported,
+			bool samePlayer, bool npcActiveAndUsable,
+			bool fleeing, bool calm, bool presenceEnabled,
+			bool vanillaReleased, bool exempt)
+		{
+			if (!samePlayer || !npcActiveAndUsable || fleeing ||
+				calm || !presenceEnabled || vanillaReleased || exempt)
+				return WatchExpiryOutcome.Cancel;
+			if (!completingWithdrawal)
+				return WatchExpiryOutcome.Continue;
+			return alreadyReported
+				? WatchExpiryOutcome.Cancel
+				: WatchExpiryOutcome.Credit;
+		}
+	}
+
 	public class SauceGlobalNPC : GlobalNPC
 	{
 		public override bool InstancePerEntity => true;
@@ -120,6 +147,27 @@ namespace MoonlitNeighbors.Common.NPCs
 			reportFaction = Faction.Wilds;
 			reportArc = EntryArc.West;
 			reported = true;
+		}
+
+		// End an encounter (cancel or credited completion):
+		// clear only watcher-owned steering and pending report
+		// state. Cooldown survives so the picker cannot
+		// immediately reassign this NPC; other systems' steers
+		// are untouched (ClearSteer is owner-scoped).
+		private void EndEncounter(NPC npc)
+		{
+			phase = SaucePhase.None;
+			reported = true;
+			targetPlayer = -1;
+			targetKey = "";
+			perception = default;
+			watchFacingDwellUntilTick = 0;
+			watchFacingWasAway = false;
+			step = default;
+			observedFacing = 0;
+			reportFaction = Faction.Wilds;
+			reportArc = EntryArc.West;
+			SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -243,49 +291,36 @@ namespace MoonlitNeighbors.Common.NPCs
 
 			Player player = targetPlayer >= 0 && targetPlayer < Main.maxPlayers
 				? Main.player[targetPlayer] : null;
-			bool playerValid = player != null && player.active && !player.dead &&
+			// Identity, not slot: a reused player slot with a
+			// different key (or an empty recorded key) is a
+			// different target and cancels with no credit.
+			bool samePlayer = player != null && player.active &&
+				!player.dead && targetKey.Length > 0 &&
 				player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey == targetKey;
-			if (!playerValid || !BehaviourSystem.Usable(npc) ||
-				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
-			{
-				phase = SaucePhase.None;
-				reported = true;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
-				return;
-			}
-
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config != null && (config.Level == MoonlitNeighborsLevel.Calm ||
-				!config.PresenceEnabled))
+			// Missing config cannot revalidate Calm/Presence, so
+			// it fails closed (treated as Calm) rather than
+			// crediting on unverified eligibility.
+			WatchExpiryOutcome outcome = WatchExpiry.Evaluate(
+				completingWithdrawal, reported, samePlayer,
+				BehaviourSystem.Usable(npc),
+				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing,
+				config == null ||
+					config.Level == MoonlitNeighborsLevel.Calm,
+				config != null && config.PresenceEnabled,
+				AiPolicy.TypeSetToVanilla(npc.type),
+				TraitClassifier.Classify(npc).Handling == Handling.Exempt);
+			if (outcome == WatchExpiryOutcome.Cancel)
 			{
-				phase = SaucePhase.None;
-				reported = true;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				EndEncounter(npc);
 				return;
 			}
-
-			if (!npc.active ||
-				AiPolicy.TypeSetToVanilla(npc.type) ||
-				TraitClassifier.Classify(npc).Handling == Handling.Exempt)
+			if (outcome == WatchExpiryOutcome.Credit)
 			{
-				phase = SaucePhase.None;
-				reported = true;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
-				return;
-			}
-
-			if (completingWithdrawal)
-			{
-				// Withdraw completed alive: it got away and the
-				// report lands. Eligibility was revalidated above;
-				// death or cancellation never reaches this point.
+				// Withdraw completed alive and eligibility was
+				// revalidated above on this final update.
 				ReportEscape();
-				phase = SaucePhase.None;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				EndEncounter(npc);
 				return;
 			}
 
