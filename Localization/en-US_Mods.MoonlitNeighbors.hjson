@@ -193,6 +193,14 @@ Mods: {
 					Label: Hearing strength
 					Tooltip: How strongly nearby noise draws unperceiving enemies to investigate. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while hearing is on.
 				}
+				MiningNoiseEnabled: {
+					Label: Mining noise
+					Tooltip: Experimental. When on, only successfully completed mining is loud: nearby creatures that have not seen you investigate the neighbourhood of a broken tile or wall, coalesced so fast digging stays one sound. Failed swings and placing blocks stay quiet. Needs Hearing on. Off by default; off keeps the usual swing noise.
+				}
+				MiningNoiseAll: {
+					Label: Mining noise (all)
+					Tooltip: Whether every creature type may investigate completed mining. Inherit allows it while mining noise is on; Disabled stops all types except any with their own Enabled rule below.
+				}
 				IdleLightSeekingEnabled: {
 					Label: Idle light seeking
 					Tooltip: Calm residents drift toward their preferred light band when idle, using only already-cached light samples. Yields to threat, territory and retreat; Calm level and Ecology off stand it down. Optional experimental, off by default; off leaves the core game intact.

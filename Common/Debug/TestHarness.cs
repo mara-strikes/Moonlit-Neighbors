@@ -50,6 +50,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		private static bool HearingMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_HEARING") == "1";
+		private static bool MiningNoiseMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_MININGNOISE") == "1";
 		private static bool IdleLightMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_IDLE") == "1";
 		private static bool PressureMode =>
@@ -72,7 +74,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || IdleLightMode || PressureMode || WoundMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode ||
 			SoakStage.Length > 0;
@@ -201,6 +203,227 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 			catch (Exception e) { fail++; Log($"HEARINGFIXTURE EXCEPTION {e}"); }
 			Log($"HEARINGFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+
+		// #147 mining-noise fixtures: replay accepted and rejected
+		// breaks against the pure evaluator, then the coalescing /
+		// cap / occupied-buffer behaviour of the hearing ring.
+		// No live fight: a break is a watched cell going absent,
+		// everything else must stay quiet.
+		private static void RunMiningNoiseFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"MININGNOISEFIXTURE PASS {name}"); }
+				else { fail++; Log($"MININGNOISEFIXTURE FAIL {name}"); }
+			}
+			// Player at tile (100,100), pick aimed at (102,100).
+			MiningObservation Obs(int now) => new MiningObservation {
+				Now = now, Server = true, Enabled = true,
+				PlayerActive = true, Tool = MiningTool.Pick,
+				UsingTool = true,
+				PlayerCenter = new Vector2(100 * 16f, 100 * 16f),
+				TargetX = 102, TargetY = 100,
+				TargetTilePresent = true, TargetTileType = 1,
+				WatchPresent = true, WatchType = 1,
+			};
+			try
+			{
+				// Accepted: watched present, then absent, once only.
+				var watch = default(MiningWatch);
+				Check("arm-on-present",
+					!MiningNoise.Evaluate(ref watch, Obs(0), out _) &&
+					watch.Active);
+				var gone = Obs(5);
+				gone.TargetTilePresent = false; gone.WatchPresent = false;
+				Check("completed-break-accepted",
+					MiningNoise.Evaluate(ref watch, gone, out Vector2 at) &&
+					at == new Vector2(102 * 16f + 8f, 100 * 16f + 8f) &&
+					!watch.Active);
+				Check("break-fires-once",
+					!MiningNoise.Evaluate(ref watch, gone, out _));
+
+				// Failed swings: cell stays present, never a break.
+				watch = default;
+				bool anyBreak = false;
+				for (int i = 0; i < 20; i++)
+					anyBreak |= MiningNoise.Evaluate(ref watch, Obs(i), out _);
+				Check("failed-swings-quiet", !anyBreak && watch.Active);
+
+				// Placement: not a mining tool; a cell gaining a
+				// tile is not a break either.
+				var place = Obs(30);
+				place.Tool = MiningTool.None;
+				place.TargetTilePresent = false; place.WatchPresent = false;
+				Check("placement-quiet",
+					!MiningNoise.Evaluate(ref watch, place, out _) &&
+					!watch.Active);
+				watch = default;
+				MiningNoise.Evaluate(ref watch, Obs(40), out _);
+				var replaced = Obs(45);
+				replaced.WatchType = 2; replaced.TargetTileType = 2;
+				Check("replaced-cell-not-break",
+					!MiningNoise.Evaluate(ref watch, replaced, out _));
+
+				// Terrain generation / mass changes: unwatched
+				// cells going absent mean nothing, however many.
+				watch = default;
+				anyBreak = false;
+				for (int i = 0; i < 50; i++)
+				{
+					var mass = Obs(100 + i);
+					mass.TargetX = 90 + i % 10;
+					mass.TargetTilePresent = false;
+					mass.WatchPresent = false;
+					anyBreak |= MiningNoise.Evaluate(ref watch, mass, out _);
+				}
+				Check("mass-unwatched-quiet", !anyBreak);
+
+				// Distant target never arms a watch.
+				watch = default;
+				var far = Obs(200); far.TargetX = 200;
+				MiningNoise.Evaluate(ref watch, far, out _);
+				var farGone = Obs(205);
+				farGone.TargetX = 200;
+				farGone.TargetTilePresent = false;
+				farGone.WatchPresent = false;
+				Check("distant-quiet", !watch.Active &&
+					!MiningNoise.Evaluate(ref watch, farGone, out _));
+
+				// Off / Calm / client / dead: no break, watch clears.
+				foreach (string gate in new[] { "off", "calm", "client", "dead" })
+				{
+					watch = default;
+					MiningNoise.Evaluate(ref watch, Obs(300), out _);
+					var gated = Obs(305);
+					gated.TargetTilePresent = false;
+					gated.WatchPresent = false;
+					if (gate == "off") gated.Enabled = false;
+					if (gate == "calm") gated.Calm = true;
+					if (gate == "client") gated.Server = false;
+					if (gate == "dead") gated.PlayerDead = true;
+					Check($"gate-{gate}",
+						!MiningNoise.Evaluate(ref watch, gated, out _) &&
+						!watch.Active);
+				}
+
+				// Release grace and stale watch.
+				watch = default;
+				MiningNoise.Evaluate(ref watch, Obs(400), out _);
+				var released = Obs(410);
+				released.UsingTool = false;
+				released.TargetTilePresent = false;
+				released.WatchPresent = false;
+				Check("release-grace-accepted",
+					MiningNoise.Evaluate(ref watch, released, out _));
+				watch = default;
+				MiningNoise.Evaluate(ref watch, Obs(500), out _);
+				var stale = Obs(500 + MiningNoise.BreakWindowTicks + 1);
+				stale.TargetTilePresent = false; stale.WatchPresent = false;
+				Check("stale-watch-rejected",
+					!MiningNoise.Evaluate(ref watch, stale, out _));
+
+				// Hammer breaks walls; a pick aimed at a wall-only
+				// cell arms nothing.
+				watch = default;
+				var hammer = Obs(600);
+				hammer.Tool = MiningTool.Hammer;
+				hammer.TargetTilePresent = false;
+				hammer.TargetWallPresent = true;
+				hammer.TargetWallType = 1;
+				MiningNoise.Evaluate(ref watch, hammer, out _);
+				var wallGone = hammer;
+				wallGone.Now = 605;
+				wallGone.TargetWallPresent = false;
+				wallGone.WatchPresent = false;
+				Check("hammer-wall-break",
+					MiningNoise.Evaluate(ref watch, wallGone, out _));
+				watch = default;
+				var pickWall = Obs(700);
+				pickWall.TargetTilePresent = false;
+				pickWall.TargetWallPresent = true;
+				MiningNoise.Evaluate(ref watch, pickWall, out _);
+				Check("pick-wall-no-arm", !watch.Active);
+
+				// Simultaneous miners: independent watches, both
+				// breaks accepted, one coalesced ring event.
+				Hearing.Clear();
+				var watchA = default(MiningWatch);
+				var watchB = default(MiningWatch);
+				MiningNoise.Evaluate(ref watchA, Obs(800), out _);
+				MiningNoise.Evaluate(ref watchB, Obs(800), out _);
+				var bothGone = Obs(805);
+				bothGone.TargetTilePresent = false;
+				bothGone.WatchPresent = false;
+				bool a = MiningNoise.Evaluate(ref watchA, bothGone,
+					out Vector2 atA);
+				bool b = MiningNoise.Evaluate(ref watchB, bothGone,
+					out Vector2 atB);
+				Hearing.RaiseMining(atA, 0, 805);
+				Hearing.RaiseMining(atB, 1, 806);
+				Check("simultaneous-coalesced", a && b &&
+					Hearing.FreshMiningCount(806) == 1);
+
+				// Repeated breaks in one cell stay one event;
+				// distinct cells are capped.
+				for (int i = 0; i < 20; i++)
+					Hearing.RaiseMining(atA, 0, 810 + i);
+				Check("repeat-breaks-one-event",
+					Hearing.FreshMiningCount(830) == 1);
+				for (int i = 0; i < 20; i++)
+					Hearing.RaiseMining(
+						new Vector2(10000f + i * 1000f, 10000f), 0, 840);
+				Check("mining-events-capped",
+					Hearing.FreshMiningCount(840) ==
+						Hearing.MaxFreshMiningEvents);
+
+				// Occupied buffer: mining never evicts fresh
+				// generic noise, but stale slots are reusable.
+				Hearing.Clear();
+				for (int i = 0; i < 32; i++)
+					Hearing.RaiseAt(new Vector2(20000f + i * 1000f, 0f),
+						1.15f, 0, NoiseKind.Generic, 900);
+				Check("occupied-buffer-drops-mining",
+					!Hearing.RaiseMining(atA, 0, 901) &&
+					Hearing.FreshMiningCount(901) == 0);
+				Check("stale-slots-reusable",
+					Hearing.RaiseMining(atA, 0,
+						900 + Hearing.NoiseTicks + 1));
+
+				// Per-type resolution: one type's exception affects
+				// just that type; the kill switch beats everything.
+				Check("all-inherit-allows", MiningNoise.Allows(true,
+					OverrideTriState.Inherit, OverrideTriState.Inherit));
+				Check("type-disabled-opts-out", !MiningNoise.Allows(true,
+					OverrideTriState.Inherit, OverrideTriState.Disabled));
+				Check("type-enabled-exception", MiningNoise.Allows(true,
+					OverrideTriState.Disabled, OverrideTriState.Enabled));
+				Check("all-disabled-inherit-off", !MiningNoise.Allows(true,
+					OverrideTriState.Disabled, OverrideTriState.Inherit));
+				Check("kill-switch-beats-exception",
+					!MiningNoise.Allows(false,
+						OverrideTriState.Enabled, OverrideTriState.Enabled));
+				var rule = new MiningNoiseTypeRule {
+					Npc = new Terraria.ModLoader.Config.NPCDefinition(
+						NPCID.Zombie),
+					Setting = OverrideTriState.Disabled,
+				};
+				Check("rule-matches-one-type",
+					rule.Matches(new Terraria.ModLoader.Config.NPCDefinition(
+						NPCID.Zombie)) &&
+					!rule.Matches(new Terraria.ModLoader.Config.NPCDefinition(
+						NPCID.CaveBat)));
+				Hearing.Clear();
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"MININGNOISEFIXTURE EXCEPTION {e}");
+			}
+			Log($"MININGNOISEFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -4761,6 +4984,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (!Enabled) return;
 			if (RaidGateMode) return;
 			if (HearingMode) { RunHearingFixtures(); return; }
+			if (MiningNoiseMode) { RunMiningNoiseFixtures(); return; }
 			if (ModCallMode) { RunModCallFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
