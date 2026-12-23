@@ -1524,6 +1524,19 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				AiChangeRequest[] batch = pendingPaste;
 				ClearPendingPaste();
+				// Fully unchanged preview confirms as a true
+				// no-op (#103): no batch apply, so no revision
+				// bump and no undo entry for a paste that
+				// changed nothing. Recomputed now, not cached
+				// from preview time, so a destination edited
+				// during the preview still applies (and is
+				// stale-rejected) instead of being waved off.
+				if (CatalogClipboard.PreviewIsNoOp(batch))
+				{
+					SetStatus("Paste confirmed: copied settings already in force; nothing changed.");
+					RefreshDetail();
+					return;
+				}
 				ApplyPasteBatch(batch);
 				RefreshDetail();
 				return;
