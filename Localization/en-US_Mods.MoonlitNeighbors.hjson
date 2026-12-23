@@ -173,6 +173,18 @@ Mods: {
 					Label: Siege door choice (all)
 					Tooltip: Whether every creature type prefers or avoids barricaded doors while siege door choice is on. Inherit keeps current behaviour; a per-type rule below is the one-type exception.
 				}
+				EventWeightEnabled: {
+					Label: Blood Moon approach weight
+					Tooltip: Experimental. When on, creature types with an event weight below stalk more or less strongly during a Blood Moon. The event value replaces the ordinary approach weight; 1 is normal, 0 opts a type out, 2 is strongest. Inherit keeps current behaviour. Spawning, doors and raids are unchanged. Off by default.
+				}
+				EventWeightAll: {
+					Label: Blood Moon approach weight (all)
+					Tooltip: Whether every creature type uses the all-types event weight below during a Blood Moon while the experiment is on. Inherit keeps current behaviour; a per-type rule is the one-type exception, and Disabled there opts just that type out.
+				}
+				EventWeightAllWeight: {
+					Label: Blood Moon approach weight (all value)
+					Tooltip: The all-types Blood Moon approach weight. 1 is normal, 0 opts out of the voluntary stalk approach during the event, 2 is the strongest response. Only matters while the experiment and the all-types choice above are on.
+				}
 				AffinitiesEnabled: {
 					Label: Affinities
 					Tooltip: Enemies have tastes. Hallow things love light, dungeon things hate it, ocean things want water, underworld things shrug at lava. They drift toward what they like and out of what they hate. Dumb enemies barely care. Off means no environmental taste at all. Optional experimental, on by default; off leaves the core enemy AI game intact.

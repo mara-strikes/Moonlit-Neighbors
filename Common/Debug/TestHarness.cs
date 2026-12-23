@@ -67,6 +67,7 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool SearchInputMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_SEARCHINPUT") == "1";
 		private static bool DoorChoiceMode => Environment.GetEnvironmentVariable("HYSTEST_DOORCHOICE") == "1";
+		private static bool EventWeightMode => Environment.GetEnvironmentVariable("HYSTEST_EVENTWEIGHT") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -77,7 +78,7 @@ namespace MoonlitNeighbors.Common.Debug
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
-			SearchInputMode || DoorChoiceMode ||
+			SearchInputMode || DoorChoiceMode || EventWeightMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -390,6 +391,160 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("DOORCHOICEFIXTURE EXCEPTION " + e);
 			}
 			Log($"DOORCHOICEFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		private static void RunEventWeightFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"EVENTWEIGHTFIXTURE PASS {name}"); }
+				else { fail++; Log($"EVENTWEIGHTFIXTURE FAIL {name}"); }
+			}
+			bool Near(float a, float b) => Math.Abs(a - b) < 0.0001f;
+			try
+			{
+				// Ordinary night: no event, exact ordinary
+				// (phase) weight, override present or not.
+				Check("ordinary-night",
+					Near(EventWeight.Effective(true, false, 0.6f,
+						true, 1.8f), 0.6f));
+				// Active event: explicit value replaces the
+				// ordinary phase value whole, never multiplied
+				// (0.6 * 1.8 would be 1.08, not 1.8).
+				Check("active-event-replaces",
+					Near(EventWeight.Effective(true, true, 0.6f,
+						true, 1.8f), 1.8f));
+				// Event ending before dawn: the same inputs
+				// with the flag cleared restore ordinary at
+				// once; no state is held between evaluations.
+				Check("event-end-restores",
+					Near(EventWeight.Effective(true, true, 0.6f,
+						true, 1.8f), 1.8f)
+					&& Near(EventWeight.Effective(true, false, 0.6f,
+						true, 1.8f), 0.6f));
+				// Late join / reload: a first evaluation made
+				// mid-event resolves the same as one that saw
+				// the event start, because nothing is cached.
+				Check("late-join-same",
+					Near(EventWeight.Effective(true, true, 1f,
+						true, 0.25f), 0.25f));
+				// No override (Inherit): ordinary falls through
+				// even mid-event.
+				Check("inherit-falls-through",
+					Near(EventWeight.Effective(true, true, 0.6f,
+						false, 1.8f), 0.6f));
+				// Disabled experiment: ordinary exactly, the
+				// off-path comparison against pre-#133.
+				Check("disabled-identical",
+					Near(EventWeight.Effective(false, true, 1f,
+						true, 2f), 1f)
+					&& Near(EventWeight.Apply(0.28f,
+						EventWeight.Effective(false, true, 1f,
+							true, 2f), 0.35f), 0.28f));
+				// Bounds and invalid values.
+				Check("clamped",
+					Near(EventWeight.Effective(true, true, 1f,
+						true, 99f), 2f)
+					&& Near(EventWeight.Effective(true, true, 1f,
+						true, -1f), 0f)
+					&& Near(EventWeight.Effective(true, true,
+						float.NaN, false, 1f), 1f)
+					&& Near(EventWeight.Effective(true, true, 0.6f,
+						true, float.NaN), 0.6f));
+				// Apply: neutral parity, scaled, capped, zero.
+				Check("apply-neutral-parity",
+					Near(EventWeight.Apply(0.20f, 1f, 0.35f), 0.20f));
+				Check("apply-scaled-and-capped",
+					Near(EventWeight.Apply(0.20f, 1.5f, 0.35f), 0.30f)
+					&& Near(EventWeight.Apply(0.28f, 2f, 0.35f), 0.35f)
+					&& Near(EventWeight.Apply(0.28f, 0f, 0.35f), 0f));
+
+				// Layer resolution: all-types default, one-type
+				// exception, one-type opt-out, both Inherit.
+				Check("all-types-default",
+					EventWeight.TryOverride(OverrideTriState.Enabled,
+						1.4f, OverrideTriState.Inherit, 1f,
+						out float allW) && Near(allW, 1.4f));
+				Check("one-type-exception",
+					EventWeight.TryOverride(OverrideTriState.Enabled,
+						1.4f, OverrideTriState.Enabled, 0.5f,
+						out float oneW) && Near(oneW, 0.5f)
+					&& EventWeight.TryOverride(
+						OverrideTriState.Enabled, 1.4f,
+						OverrideTriState.Inherit, 1f,
+						out float otherW) && Near(otherW, 1.4f));
+				Check("one-type-opt-out",
+					!EventWeight.TryOverride(OverrideTriState.Enabled,
+						1.4f, OverrideTriState.Disabled, 1f, out _));
+				Check("both-inherit-none",
+					!EventWeight.TryOverride(OverrideTriState.Inherit,
+						1.4f, OverrideTriState.Inherit, 0.5f, out _));
+				Check("invalid-setting-inherit",
+					!EventWeight.TryOverride((OverrideTriState)99,
+						1.4f, (OverrideTriState)99, 0.5f, out _));
+
+				// Config surface: off by default resolves the
+				// ordinary weight even with rules present; on,
+				// a per-type rule touches just that type, an
+				// opt-out type keeps ordinary mid-event, and a
+				// type with no rule follows the all-types value.
+				var config =
+					ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				bool priorEnabled = config.EventWeightEnabled;
+				var priorAll = config.EventWeightAll;
+				float priorAllWeight = config.EventWeightAllWeight;
+				var priorRules = config.EventWeightTypeRules;
+				try
+				{
+					config.EventWeightEnabled = false;
+					config.EventWeightAll = OverrideTriState.Enabled;
+					config.EventWeightAllWeight = 1.4f;
+					config.EventWeightTypeRules =
+						new System.Collections.Generic.List<
+							EventWeightTypeRule> {
+							new EventWeightTypeRule {
+								Npc = new Terraria.ModLoader.Config
+									.NPCDefinition(NPCID.Zombie),
+								Setting = OverrideTriState.Enabled,
+								Weight = 0.5f
+							},
+							new EventWeightTypeRule {
+								Npc = new Terraria.ModLoader.Config
+									.NPCDefinition(NPCID.DemonEye),
+								Setting = OverrideTriState.Disabled,
+								Weight = 2f
+							}
+						};
+					Check("config-off-identical",
+						Near(config.EventWeightFor(NPCID.Zombie,
+							true, 1f), 1f));
+					config.EventWeightEnabled = true;
+					Check("config-one-type-exception",
+						Near(config.EventWeightFor(NPCID.Zombie,
+							true, 0.6f), 0.5f)
+						&& Near(config.EventWeightFor(NPCID.Skeleton,
+							true, 0.6f), 1.4f));
+					Check("config-opt-out-and-no-event",
+						Near(config.EventWeightFor(NPCID.DemonEye,
+							true, 0.6f), 0.6f)
+						&& Near(config.EventWeightFor(NPCID.Zombie,
+							false, 0.6f), 0.6f));
+				}
+				finally
+				{
+					config.EventWeightEnabled = priorEnabled;
+					config.EventWeightAll = priorAll;
+					config.EventWeightAllWeight = priorAllWeight;
+					config.EventWeightTypeRules = priorRules;
+				}
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("EVENTWEIGHTFIXTURE EXCEPTION " + e);
+			}
+			Log($"EVENTWEIGHTFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		private static void RunMiningNoiseFixtures()
@@ -5175,6 +5330,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (SearchInputMode) { RunSearchInputFixtures(); return; }
 			if (IdleLightMode) { RunIdleLightFixtures(); return; }
 			if (DoorChoiceMode) { RunDoorChoiceFixtures(); return; }
+			if (EventWeightMode) { RunEventWeightFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
