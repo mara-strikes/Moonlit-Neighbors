@@ -41,7 +41,14 @@ namespace MoonlitNeighbors.Common.NPCs
 		// gets when every policy layer inherits (#73). Kept as
 		// the resolver's fallback so empty rules reproduce the
 		// pre-#73 behaviour exactly.
-		public static Intelligence NativeTierFor(NPC npc, EnemyTraits traits)
+		public static Intelligence NativeTierFor(NPC npc, EnemyTraits traits) =>
+			NativeTierFor(npc.aiStyle, traits);
+
+		// Pure core (aiStyle only): catalog previews and
+		// fixtures resolve the same native tier without an
+		// NPC instance to probe (#172).
+		public static Intelligence NativeTierFor(int aiStyle,
+			EnemyTraits traits)
 		{
 			if (traits.Handling == Handling.Exempt ||
 				traits.Attack == AttackStyle.Passive)
@@ -57,7 +64,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Slime-family and tiny low-threat bodies stay dumb even
 			// though we understand them. They throw themselves at you.
 			// That is their job and it is funny.
-			if (npc.aiStyle == 1 || traits.LifeMax < 40)
+			if (aiStyle == 1 || traits.LifeMax < 40)
 				return Intelligence.Dumb;
 
 			if (traits.Attack == AttackStyle.Caster && traits.Humanoid)

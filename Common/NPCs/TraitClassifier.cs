@@ -49,6 +49,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		public bool IsSegment;
 		public bool IsModded;
 		public bool IsRegistered; // another mod told us what this is via Mod.Call
+		public bool IsOptedOut; // author OptOut via Mod.Call (#172)
 		public bool Humanoid;
 		public int LifeMax;
 		public int Damage;
@@ -223,7 +224,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			traits.Defense = npc.defense;
 			traits.KnockbackResist = npc.knockBackResist;
 			traits.SizeTiles = Math.Max(npc.width, npc.height) / 16f;
-			if (OptedOutTypes.Contains(npc.type))
+			traits.IsOptedOut = OptedOutTypes.Contains(npc.type);
+			if (traits.IsOptedOut)
 			{
 				traits.Handling = Handling.Exempt;
 			}

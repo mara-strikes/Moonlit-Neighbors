@@ -89,6 +89,16 @@ namespace MoonlitNeighbors.Common.UI
 			state?.FocusInspect(type);
 		}
 
+		// Inspected live instance (#172): carry a traits
+		// snapshot so the detail can say live instance, not
+		// type preview, without holding the NPC slot.
+		public void OpenForType(int type, EnemyTraits liveTraits,
+			int liveAiStyle)
+		{
+			Open();
+			state?.FocusInspect(type, liveTraits, liveAiStyle);
+		}
+
 		public void Close()
 		{
 			userInterface.SetState(null);
@@ -158,7 +168,8 @@ namespace MoonlitNeighbors.Common.UI
 			if (best == null)
 				return;
 			RecentCreatures.Record(best.type, true, (int)Main.GameUpdateCount);
-			OpenForType(best.type);
+			OpenForType(best.type, TraitClassifier.Classify(best),
+				best.aiStyle);
 		}
 
 		public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -214,6 +225,11 @@ namespace MoonlitNeighbors.Common.UI
 		private bool lastFilterModSet;
 		private int scroll;
 		private int selectedType;
+		// Inspected live-instance snapshot (#172); liveType
+		// -1 means the detail is a type preview.
+		private int liveType = -1;
+		private EnemyTraits liveTraits;
+		private int liveAiStyle;
 		private int selectedEntryIndex = -1;
 		private bool hasSelection;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
@@ -275,6 +291,7 @@ namespace MoonlitNeighbors.Common.UI
 			selectedType = 0;
 			selectedEntryIndex = -1;
 			hasSelection = false;
+			liveType = -1;
 			scope = AiScope.Session;
 			pendingSetting = 0;
 			pasteSelection.Clear();
@@ -640,6 +657,16 @@ namespace MoonlitNeighbors.Common.UI
 			SelectType(type);
 		}
 
+		public void FocusInspect(int type, EnemyTraits traits,
+			int aiStyle)
+		{
+			FocusInspect(type);
+			liveType = type;
+			liveTraits = traits;
+			liveAiStyle = aiStyle;
+			RefreshDetail();
+		}
+
 		// Consume a host ack for the last sent operation.
 		public void PollAck()
 		{
@@ -697,6 +724,7 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void SelectEntry(int entryIndex)
 		{
+			liveType = -1;
 			ClearPendingPaste();
 			CatalogEntry e = CreatureCatalog.EntryAt(entryIndex);
 			selectedType = e.Type;
@@ -725,13 +753,43 @@ namespace MoonlitNeighbors.Common.UI
 				CreatureCatalog.EntryAt(selectedEntryIndex).Type != selectedType)
 				return;
 			CatalogEntry e = CreatureCatalog.EntryAt(selectedEntryIndex);
-			string restriction = ControlRestriction(e);
+			// Compatibility reason (#172) reuses the one
+			// selected-entry probe ControlRestriction already
+			// made (or the inspected live snapshot): no new
+			// SetDefaults probing, nothing list-wide.
+			bool live = liveType == e.Type;
+			EnemyTraits traits;
+			int aiStyle;
+			if (live)
+			{
+				traits = liveTraits;
+				aiStyle = liveAiStyle;
+			}
+			else
+			{
+				var probe = new NPC();
+				probe.SetDefaults(e.Type);
+				traits = TraitClassifier.Classify(probe);
+				aiStyle = probe.aiStyle;
+			}
+			string restriction = ControlRestriction(traits);
+			string reason = "";
+			if ((e.Category & (CreatureCategory.Town |
+					CreatureCategory.Critter)) == 0)
+			{
+				EffectivePolicy policy = AiPolicy.Resolve(e.Type,
+					aiStyle, traits,
+					Behaviour.NativeTierFor(aiStyle, traits),
+					false, HostileSetting.Inherit);
+				reason = "\n" + CompatibilityReason.Describe(
+					traits, policy, live).Line;
+			}
 			AiRuleKind kind = KindOf(e.Type);
 			string cleanup = InspectPreview.RoleCleanupLine(kind,
 				pendingSetting, AiPolicy.TypeSetToVanilla(e.Type));
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) +
+				"\nNow: " + EffectiveSummary(e) + reason +
 				"   Scope: " + InspectPreview.ScopeLabel(scope) +
 				(pasteSelection.Count > 0
 					? "   Marked: " + pasteSelection.Count +
@@ -752,7 +810,12 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			var probe = new NPC();
 			probe.SetDefaults(entry.Type);
-			EnemyTraits traits = TraitClassifier.Classify(probe);
+			return ControlRestriction(
+				TraitClassifier.Classify(probe));
+		}
+
+		private string ControlRestriction(EnemyTraits traits)
+		{
 			if (traits.IsBoss)
 				return "Protected: boss AI and stats are not controlled.";
 			if (traits.IsTown)
