@@ -662,31 +662,43 @@ namespace MoonlitNeighbors.Common.Features
 
 		// Permission is supplied by the interaction owner, never inferred
 		// from the presence of a closed door. No cached target or tile writes.
+		// Scoring itself is the pure DoorChoice evaluator (#134):
+		// this method only builds validated, permitted, reachable
+		// candidates from the recorded barricades. Ordinary doors
+		// are not tracked, so every live candidate is a barricade;
+		// Avoid therefore selects nothing here and the attacker
+		// keeps its ordinary objective, Prefer and Inherit select
+		// the nearest eligible barricade exactly as before.
 		internal const int DoorProbeLimit = 8;
 
 		internal static bool DoorWindowOpen(bool enabled, bool active, int current,
 			int recorded, bool withdrawing, bool permitted) =>
 			enabled && active && current != 0 && current == recorded && !withdrawing && permitted;
 
+		// Identity of one recorded barricade snapshot. A replaced
+		// or removed door fails MatchesBarricade, so this only has
+		// to tell two live records apart, never to prove the tile.
+		private static int DoorSnapshot(BarricadedDoor door) =>
+			((door.Origin.X * 397) ^ door.Origin.Y) * 397
+			^ (door.ClosedColumn << 8) ^ door.ClosedFrameX;
+
 		internal bool TryDoorCandidate(NPC npc, Func<NPC, Point, bool> canInteract,
-			out Point candidate)
+			out Point candidate) =>
+			TryDoorCandidate(npc, canInteract, out candidate,
+				out _, out _);
+
+		internal bool TryDoorCandidate(NPC npc, Func<NPC, Point, bool> canInteract,
+			out Point candidate, out Vector2 approach,
+			out DoorObjective objective)
 		{
 			candidate = default;
+			approach = default;
+			objective = default;
 			if (Main.netMode == NetmodeID.MultiplayerClient || npc == null ||
 				!npc.active || npc.life <= 0 || npc.type != NPCID.Zombie ||
 				npc.friendly || npc.boss || npc.noTileCollide || barricadedDoors.Count == 0)
 				return false;
 			var role = npc.GetGlobalNPC<RaidNPC>();
-			// Respect door choice preference (issue #134):
-			// Inherit: current behaviour (prefer barricaded doors)
-			// Prefer: prioritize barricaded doors (current behaviour)
-			// Avoid: skip barricaded doors entirely
-			var doorChoice = role.DoorChoice;
-			if (doorChoice == DoorChoiceSetting.Avoid)
-			{
-				// Avoid barricaded doors: no door candidate
-				return false;
-			}
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (!role.IsRaid || config == null || config.Level == MoonlitNeighborsLevel.Calm ||
 				!DoorWindowOpen(TowerDefenceActive, RaidSystem.IsRaidActive, RaidSystem.RaidId,
@@ -694,29 +706,85 @@ namespace MoonlitNeighbors.Common.Features
 				NPCs.SteerGlobalNPC.IsYielded(npc) ||
 				NPCs.Behaviour.IsReleased(npc, NPCs.TraitClassifier.Classify(npc)))
 				return false;
+			DoorChoiceSetting setting = config.DoorChoiceFor(npc.type);
 
 			int count = barricadedDoors.Count;
 			int first = (int)((Main.GameUpdateCount / 120 + (ulong)npc.whoAmI) % (ulong)count);
-			float best = float.MaxValue;
-			for (int i = 0; i < Math.Min(count, DoorProbeLimit); i++)
+			int probe = Math.Min(count, DoorProbeLimit);
+			var candidates = new DoorCandidate[probe];
+			var approaches = new Vector2[probe];
+			for (int i = 0; i < probe; i++)
 			{
 				var door = barricadedDoors[(first + i) % count];
-				if (!MatchesBarricade(door)) continue;
 				Point cell = new Point(door.ClosedColumn, door.Origin.Y + 1);
 				// Aim only at a clear approach on the attacker's own side.
 				float x = cell.X * 16f + 8f;
-				Vector2 approach = new Vector2(x + (npc.Center.X < x ? -1 : 1) *
+				Vector2 at = new Vector2(x + (npc.Center.X < x ? -1 : 1) *
 					(10f + npc.width * 0.5f), (cell.Y + 2) * 16f - npc.height * 0.5f);
-				float distance = Vector2.DistanceSquared(npc.Center, approach);
-				if (distance >= best || distance > 320f * 320f ||
-					Collision.SolidCollision(approach - npc.Size * 0.5f, npc.width, npc.height) ||
-					!Collision.CanHitLine(npc.position, npc.width, npc.height,
-						approach - npc.Size * 0.5f, npc.width, npc.height) ||
-					!canInteract(npc, cell)) continue;
-				candidate = cell;
-				best = distance;
+				approaches[i] = at;
+				bool validated = MatchesBarricade(door);
+				candidates[i] = new DoorCandidate {
+					IsBarricade = true,
+					Validated = validated,
+					Permitted = validated && canInteract(npc, cell),
+					Reachable = !Collision.SolidCollision(
+							at - npc.Size * 0.5f, npc.width, npc.height)
+						&& Collision.CanHitLine(npc.position, npc.width,
+							npc.height, at - npc.Size * 0.5f,
+							npc.width, npc.height),
+					DistanceSquared = Vector2.DistanceSquared(
+						npc.Center, at),
+					CellX = cell.X,
+					CellY = cell.Y,
+					Snapshot = DoorSnapshot(door)
+				};
 			}
-			return best < float.MaxValue;
+			int pick = DoorChoice.Select(setting, candidates, probe);
+			if (pick < 0)
+				return false;
+			candidate = new Point(candidates[pick].CellX,
+				candidates[pick].CellY);
+			approach = approaches[pick];
+			objective = DoorChoice.Begin(candidates[pick],
+				RaidSystem.RaidId);
+			return true;
+		}
+
+		// Steering-only entry for the raid objective (#134): the
+		// attacker is biased toward the approach point, never
+		// interacts with the door tile, so permission is the
+		// recorded barricade still standing as recorded. No new
+		// tile edits, no protection override.
+		internal bool TryDoorApproach(NPC npc, out Vector2 approach,
+			out DoorObjective objective) =>
+			TryDoorCandidate(npc,
+				(_, cell) => DoorCellsInBounds(cell.X, cell.Y)
+					&& Main.tile[cell.X, cell.Y] != null
+					&& Main.tile[cell.X, cell.Y].HasTile
+					&& Main.tile[cell.X, cell.Y].TileType
+						== TileID.ClosedDoor,
+				out _, out approach, out objective);
+
+		// Held-objective revalidation (#134): removal, replacement
+		// and defence disable all invalidate, as does raid end.
+		// The record must still exist and still match the tiles.
+		internal bool DoorObjectiveStillValid(DoorObjective objective,
+			DoorChoiceSetting setting)
+		{
+			int currentSnapshot = 0;
+			bool validated = false;
+			foreach (BarricadedDoor door in barricadedDoors)
+			{
+				if (DoorSnapshot(door) != objective.Snapshot)
+					continue;
+				currentSnapshot = objective.Snapshot;
+				validated = MatchesBarricade(door);
+				break;
+			}
+			return DoorChoice.StillValid(objective, setting,
+				TowerDefenceActive, RaidSystem.IsRaidActive,
+				RaidSystem.RaidId, currentSnapshot, validated,
+				validated);
 		}
 
 		private static bool MatchesBarricade(BarricadedDoor door)
