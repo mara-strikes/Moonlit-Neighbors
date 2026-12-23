@@ -275,9 +275,9 @@ namespace MoonlitNeighbors.Common.Ledger
 				int tx = Player.tileTargetX, ty = Player.tileTargetY;
 				bool inBounds = tx >= 0 && ty >= 0 &&
 					tx < Main.maxTilesX && ty < Main.maxTilesY;
-				Tile target = inBounds ? Main.tile[tx, ty] : null;
-				bool tilePresent = target != null && target.HasTile;
-				bool wallPresent = target != null && target.WallType > 0;
+				Tile target = inBounds ? Main.tile[tx, ty] : default;
+				bool tilePresent = inBounds && target != null && target.HasTile;
+				bool wallPresent = inBounds && target != null && target.WallType > 0;
 				if (heldItem != null && !heldItem.IsAir &&
 					heldItem.createTile < 0 && heldItem.createWall < 0)
 				{
