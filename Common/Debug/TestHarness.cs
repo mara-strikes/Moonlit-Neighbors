@@ -62,6 +62,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHFACING") == "1";
 		private static bool CatalogResetMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_CATALOGRESET") == "1";
+		private static bool SearchInputMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_SEARCHINPUT") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -72,6 +74,7 @@ namespace MoonlitNeighbors.Common.Debug
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
 			HearingMode || IdleLightMode || PressureMode || WoundMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
+			SearchInputMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -505,6 +508,94 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("CATALOGRESETFIXTURE EXCEPTION: " + e);
 			}
 			Log($"CATALOGRESETFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #150 catalog search text entry: drive the pure gate
+		// through the acceptance frame sequences -- typing
+		// while focused (shortcut keys are text), Escape once
+		// per press (leave, hold = nothing, second = close),
+		// ownership restored on blur/close, and localized /
+		// pasted query text surviving sanitization. The live
+		// rig pass covers real keybinds, IME and paste.
+		private static void RunSearchInputFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"SEARCHINPUTFIXTURE PASS {name}"); }
+				else { fail++; Log($"SEARCHINPUTFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				var gate = new CatalogSearchInput.EscapeGate();
+				// Focused: shortcuts (incl. rebound K/L) are text.
+				Check("focused-shortcuts-are-text",
+					!CatalogSearchInput.ShortcutsAllowed(true) &&
+					CatalogSearchInput.ShortcutsAllowed(false));
+				Check("ownership-needs-open-and-focused",
+					CatalogSearchInput.OwnsTextEntry(true, true) &&
+					!CatalogSearchInput.OwnsTextEntry(false, true) &&
+					!CatalogSearchInput.OwnsTextEntry(true, false));
+				// First Escape press leaves text entry...
+				Check("first-escape-leaves-entry",
+					gate.Frame(true, true) ==
+						CatalogSearchInput.EscapeAction.LeaveTextEntry);
+				// ...holding it does nothing further, even
+				// though focus is now gone...
+				Check("held-escape-does-nothing",
+					gate.Frame(true, false) ==
+						CatalogSearchInput.EscapeAction.None &&
+					gate.Frame(true, false) ==
+						CatalogSearchInput.EscapeAction.None);
+				// ...release, second press closes...
+				Check("second-escape-closes",
+					gate.Frame(false, false) ==
+						CatalogSearchInput.EscapeAction.None &&
+					gate.Frame(true, false) ==
+						CatalogSearchInput.EscapeAction.ClosePanel);
+				// ...and holding that press cannot re-close a
+				// panel reopened under the held key.
+				Check("held-close-press-consumed",
+					gate.Frame(true, false) ==
+						CatalogSearchInput.EscapeAction.None);
+				gate.Frame(false, false);
+				// Unfocused panel: one press closes directly.
+				Check("unfocused-escape-closes",
+					gate.Frame(true, false) ==
+						CatalogSearchInput.EscapeAction.ClosePanel);
+				// Localized / IME / pasted text is preserved;
+				// control chars from a multi-line paste drop.
+				Check("localized-query-preserved",
+					CatalogSearchInput.SanitizeQuery(
+						"Squélette 骷髅") == "Squélette 骷髅");
+				Check("paste-controls-stripped",
+					CatalogSearchInput.SanitizeQuery(
+						"skele\r\nton\t") == "skeleton");
+				Check("query-capped-and-null-safe",
+					CatalogSearchInput.SanitizeQuery(
+						new string('a', 80)).Length ==
+						CatalogSearchInput.MaxQueryLength &&
+					CatalogSearchInput.SanitizeQuery(null) == "");
+				// Blur and close hand ownership back.
+				var state = new CatalogUIState();
+				typeof(CatalogUIState).GetProperty("SearchFocused")
+					.SetValue(state, true);
+				state.BlurSearch();
+				Check("blur-restores-ownership",
+					!state.SearchFocused &&
+					!Terraria.GameInput.PlayerInput.WritingText);
+				var system = new CatalogUISystem();
+				system.Close();
+				Check("close-before-load-safe", !system.IsOpen);
+				system.Unload();
+				Check("unload-before-load-safe", !system.IsOpen);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("SEARCHINPUTFIXTURE EXCEPTION: " + e);
+			}
+			Log($"SEARCHINPUTFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// Idle light seeking fixtures: not yet implemented.
@@ -4539,6 +4630,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }
+			if (SearchInputMode) { RunSearchInputFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
