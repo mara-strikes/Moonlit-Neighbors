@@ -3459,6 +3459,38 @@ namespace MoonlitNeighbors.Common.Debug
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit &&
 					AiPolicy.Session.ForType(harpy) == HostileSetting.Inherit);
 
+				// #103 acceptance: an inherited source pasted
+				// onto a customized destination changes
+				// nothing (empty copy, no batch, destination
+				// override and revision untouched), and a
+				// fully unchanged preview is a true no-op
+				// confirm (PreviewIsNoOp), so the panel skips
+				// the batch apply and creates no undo entry.
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Vanilla);
+				int revisionBeforeNoOp = AiPolicy.Revision;
+				Check("paste-inherited-onto-customized",
+					!CatalogClipboard.CopyFrom(skeleton,
+						CreatureCategory.Hostile) &&
+					CatalogClipboard.BuildPaste(
+						new[] { eye },
+						new[] { CreatureCategory.Hostile },
+						AiScope.Session, AiPolicy.Revision,
+						skipped) == null &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Vanilla &&
+					AiPolicy.Revision == revisionBeforeNoOp);
+				CatalogClipboard.CopyFrom(bat, CreatureCategory.Hostile);
+				var noopBatch = CatalogClipboard.BuildPaste(
+					new[] { eye }, new[] { CreatureCategory.Hostile },
+					AiScope.Session, AiPolicy.Revision, skipped);
+				Check("paste-unchanged-noop",
+					noopBatch != null &&
+					CatalogClipboard.PreviewIsNoOp(noopBatch) &&
+					AiPolicy.Revision == revisionBeforeNoOp);
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Cunning);
+				Check("paste-changed-destination-not-noop",
+					!CatalogClipboard.PreviewIsNoOp(noopBatch));
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Inherit);
+
 				// Named tweak set (#178): a slow pursuer and a
 				// skittish critter saved by stable name, plus a
 				// missing-mod entry; round trip, preview with
