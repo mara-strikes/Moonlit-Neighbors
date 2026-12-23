@@ -35,7 +35,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		Scent,       // pheromone gradient drift (Scent.cs)
 		Hearing,     // noise investigation, coarse anchor (Hearing.cs)
 		MoraleCower, // morale cover-seeking (MoraleSystem.cs)
-		Territory    // home-range leash (TerritorySystem.cs)
+		Territory,   // home-range leash (TerritorySystem.cs)
+		IdleLight    // idle light seeking (IdleLight.cs, #149)
 	}
 
 	public enum SteerMode
