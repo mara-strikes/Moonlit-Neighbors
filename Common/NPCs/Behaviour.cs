@@ -1788,10 +1788,38 @@ namespace MoonlitNeighbors.Common.NPCs
 					Math.Sign(target.Center.X - npc.Center.X) != target.direction;
 				Vector2 flank = target.Center +
 					new Vector2(flankSign * (playerFacingAway ? 160f : 340f), -40f);
-				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-					flank, playerFacingAway ? 0.28f : 0.20f,
-					ThinkInterval + 5, 0f,
-					SteerPriority.Normal, SteerOwner.Behaviour);
+				// Blood Moon event approach weight (#133), this
+				// one voluntary-approach decision only. Server
+				// reads the authoritative Main.bloodMoon flag
+				// each think and holds no state, so event end,
+				// reload, late join and disable all restore the
+				// ordinary weight next think; Calm and Vanilla
+				// release already returned above, and raid
+				// attackers keep the ordinary weight so raid
+				// scheduling and door eligibility are untouched.
+				// Ordinary is neutral until the daily-rhythm
+				// phase weight (#132) lands, when it is passed
+				// here instead and an event value replaces it.
+				// Off/Inherit resolves neutral, so the steer
+				// weight below is exactly the pre-#133 value.
+				float ordinaryWeight = EventWeight.Neutral;
+				float effectiveWeight = serverConfig == null
+					|| npc.GetGlobalNPC<RaidNPC>().IsRaid
+					? ordinaryWeight
+					: serverConfig.EventWeightFor(npc.type,
+						Main.bloodMoon, ordinaryWeight);
+				float stalkWeight = EventWeight.Apply(
+					playerFacingAway ? 0.28f : 0.20f,
+					effectiveWeight, SteerGlobalNPC.MaxWeight);
+				// An explicit 0 opts this type out of the
+				// voluntary approach during the event: issue
+				// no steer rather than a zero-weight order
+				// that would block other systems' steers.
+				if (stalkWeight > 0f)
+					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
+						flank, stalkWeight,
+						ThinkInterval + 5, 0f,
+						SteerPriority.Normal, SteerOwner.Behaviour);
 			}
 			else if (tier == Intelligence.Instinct && dist < 260f &&
 				Main.rand.NextFloat() < 0.25f)
