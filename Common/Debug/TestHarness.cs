@@ -630,6 +630,130 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("paste-undo-atomic",
 					AiMutation.UndoValidated(5) == MutationResult.Applied &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
+
+				// Bounded explicit selection (#80): marks are
+				// per type id (modded duplicate names stay
+				// distinct), toggle off, cap at MaxTargets, and
+				// search/filter work never touches them.
+				int harpy = Terraria.ID.NPCID.Harpy;
+				int boss = Terraria.ID.NPCID.EyeOfCthulhu;
+				var selection = new CatalogClipboard.PasteSelection();
+				CatalogClipboard.PasteTarget Mark(int type,
+					CreatureCategory category, bool excluded = false,
+					bool known = true) => new CatalogClipboard.PasteTarget
+					{
+						Type = type, Category = category,
+						Excluded = excluded, Known = known
+					};
+				Check("mark-adds",
+					selection.Toggle(Mark(eye, CreatureCategory.Hostile)) ==
+						CatalogClipboard.MarkResult.Marked &&
+					selection.Toggle(Mark(harpy, CreatureCategory.Hostile)) ==
+						CatalogClipboard.MarkResult.Marked &&
+					selection.Count == 2);
+				Check("mark-toggle-off",
+					selection.Toggle(Mark(eye, CreatureCategory.Hostile)) ==
+						CatalogClipboard.MarkResult.Unmarked &&
+					!selection.Contains(eye) && selection.Count == 1);
+				selection.Toggle(Mark(eye, CreatureCategory.Hostile));
+				var capped = new CatalogClipboard.PasteSelection();
+				for (int i = 0; i < CatalogClipboard.PasteSelection.MaxTargets; i++)
+					capped.Toggle(Mark(20000 + i, CreatureCategory.Hostile));
+				Check("mark-bounded",
+					capped.Count == CatalogClipboard.PasteSelection.MaxTargets &&
+					capped.Toggle(Mark(29999, CreatureCategory.Hostile)) ==
+						CatalogClipboard.MarkResult.Full);
+				var filterHits = new System.Collections.Generic.List<int>();
+				CreatureCatalog.FilterEntries(new[]
+				{
+					new CatalogEntry
+					{
+						Type = bat, DisplayName = "Cave Bat",
+						InternalName = "CaveBat", ModName = "",
+						SearchText = CreatureCatalog.Normalize("Cave Bat CaveBat"),
+						Category = CreatureCategory.Hostile
+					}
+				}, "zzz-no-match", CreatureCategory.None, filterHits);
+				Check("mark-survives-filter",
+					selection.Count == 2 && selection.Contains(eye) &&
+					selection.Contains(harpy));
+
+				// Plan over two vanilla flyers plus every skip
+				// class: town NPC (cross-role), immune boss
+				// (protected), absent mod content, duplicate.
+				var skipped2 = new System.Collections.Generic.List<CatalogClipboard.PasteSkip>();
+				var targets = new[]
+				{
+					Mark(eye, CreatureCategory.Hostile),
+					Mark(harpy, CreatureCategory.Hostile),
+					Mark(guide, CreatureCategory.Town),
+					Mark(boss, CreatureCategory.Hostile, excluded: true),
+					Mark(999999, CreatureCategory.Hostile, known: false),
+					Mark(eye, CreatureCategory.Hostile)
+				};
+				var batch2 = CatalogClipboard.BuildPaste(targets,
+					AiScope.Session, AiPolicy.Revision, skipped2);
+				Check("paste-plan-two-flyers",
+					batch2 != null && batch2.Length == 2);
+				Check("paste-plan-skips-named",
+					skipped2.Count == 4 &&
+					skipped2[0].Reason == CatalogClipboard.PasteSkipReason.CrossRole &&
+					skipped2[1].Reason == CatalogClipboard.PasteSkipReason.Protected &&
+					skipped2[2].Reason == CatalogClipboard.PasteSkipReason.AbsentContent &&
+					skipped2[3].Reason == CatalogClipboard.PasteSkipReason.Duplicate);
+
+				// Preview is a cancel-safe read: inherited value
+				// shown, no setting or revision change.
+				AiPolicy.Session.All = HostileSetting.Instinct;
+				int revisionBeforePreview = AiPolicy.Revision;
+				var preview = CatalogClipboard.BuildPreview(batch2);
+				Check("paste-preview-inherited",
+					preview.Length == 2 &&
+					preview[0].Current == (int)HostileSetting.Inherit &&
+					preview[0].Inherited == (int)HostileSetting.Instinct &&
+					CatalogClipboard.FormatPreviewLine(preview[0], "Demon Eye")
+						.Contains("inherits Instinct"));
+				AiPolicy.Session.All = HostileSetting.Inherit;
+				Check("paste-preview-no-change",
+					AiPolicy.Revision == revisionBeforePreview &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit &&
+					AiPolicy.Session.ForType(harpy) == HostileSetting.Inherit);
+
+				// Concurrent edit makes the previewed batch
+				// stale: rejected whole, targets untouched.
+				int zombieType = Terraria.ID.NPCID.Zombie;
+				Check("paste-concurrent-edit",
+					AiMutation.ApplyValidated(new AiChangeRequest
+					{
+						Type = zombieType, Kind = AiRuleKind.Hostile,
+						Scope = AiScope.Session,
+						Setting = (int)HostileSetting.Cunning,
+						ExpectedRevision = AiPolicy.Revision
+					}, 5) == MutationResult.Applied);
+				int revisionAfterConcurrent = AiPolicy.Revision;
+				Check("paste-stale-rejected",
+					AiMutation.ApplyBatchValidated(batch2, 5) ==
+						MutationResult.StaleRevision &&
+					AiPolicy.Revision == revisionAfterConcurrent &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit &&
+					AiPolicy.Session.ForType(harpy) == HostileSetting.Inherit);
+
+				// Fresh batch: exactly one revision on success,
+				// one on the atomic undo of the same batch.
+				var batch3 = CatalogClipboard.BuildPaste(targets,
+					AiScope.Session, AiPolicy.Revision, skipped2);
+				int revisionBeforeApply = AiPolicy.Revision;
+				Check("paste-batch-one-revision",
+					AiMutation.ApplyBatchValidated(batch3, 5) ==
+						MutationResult.Applied &&
+					AiPolicy.Revision == revisionBeforeApply + 1 &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Vanilla &&
+					AiPolicy.Session.ForType(harpy) == HostileSetting.Vanilla);
+				Check("paste-batch-undo-one-revision",
+					AiMutation.UndoValidated(5) == MutationResult.Applied &&
+					AiPolicy.Revision == revisionBeforeApply + 2 &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit &&
+					AiPolicy.Session.ForType(harpy) == HostileSetting.Inherit);
 				AiSettingsSystem.ClearSession();
 				CatalogClipboard.Clear();
 			}

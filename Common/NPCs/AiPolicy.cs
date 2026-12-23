@@ -164,7 +164,35 @@ namespace MoonlitNeighbors.Common.NPCs
 		// at the next AI update (#73/#75).
 		public static int Revision { get; private set; }
 
-		public static void BumpRevision() => Revision++;
+		// Atomic batches (#80) publish exactly one revision:
+		// setters inside a batch only mark it dirty, and the
+		// batch end bumps once on commit, or not at all when
+		// the batch rolled back to its starting state.
+		private static int revisionBatchDepth;
+		private static bool revisionBatchDirty;
+
+		public static void BumpRevision()
+		{
+			if (revisionBatchDepth > 0)
+				revisionBatchDirty = true;
+			else
+				Revision++;
+		}
+
+		public static void BeginRevisionBatch() =>
+			revisionBatchDepth++;
+
+		public static void EndRevisionBatch(bool commit)
+		{
+			if (revisionBatchDepth > 0)
+				revisionBatchDepth--;
+			if (revisionBatchDepth == 0 && revisionBatchDirty)
+			{
+				revisionBatchDirty = false;
+				if (commit)
+					Revision++;
+			}
+		}
 
 		public static AiGroup GroupFor(EnemyTraits traits)
 		{

@@ -137,6 +137,10 @@ namespace MoonlitNeighbors.Common.Systems
 					return MutationResult.StaleRevision;
 			}
 			var previous = new int[requests.Length];
+			// One revision for the whole batch on success, none
+			// on rollback (#80): the per-change setters would
+			// otherwise bump once per member.
+			AiPolicy.BeginRevisionBatch();
 			for (int i = 0; i < requests.Length; i++)
 			{
 				previous[i] = CurrentSetting(requests[i].Type,
@@ -150,9 +154,11 @@ namespace MoonlitNeighbors.Common.Systems
 					for (int j = 0; j < i; j++)
 						ApplySetting(requests[j].Type, requests[j].Kind,
 							requests[j].Scope, previous[j]);
+					AiPolicy.EndRevisionBatch(false);
 					return MutationResult.Invalid;
 				}
 			}
+			AiPolicy.EndRevisionBatch(true);
 			UndoBySender[sender] = new UndoEntry
 			{
 				Changes = requests,
@@ -186,13 +192,18 @@ namespace MoonlitNeighbors.Common.Systems
 			// state: any later accepted change makes it stale.
 			if (entry.RevisionAfter != AiPolicy.Revision)
 				return MutationResult.StaleRevision;
+			AiPolicy.BeginRevisionBatch();
 			for (int i = entry.Changes.Length - 1; i >= 0; i--)
 			{
 				AiChangeRequest change = entry.Changes[i];
 				if (!ApplySetting(change.Type, change.Kind, change.Scope,
 						entry.PreviousSettings[i]))
+				{
+					AiPolicy.EndRevisionBatch(true);
 					return MutationResult.Invalid;
+				}
 			}
+			AiPolicy.EndRevisionBatch(true);
 			UndoBySender.Remove(sender);
 			return MutationResult.Applied;
 		}
