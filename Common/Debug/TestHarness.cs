@@ -1167,7 +1167,9 @@ namespace MoonlitNeighbors.Common.Debug
 					Category = CreatureCategory.Hostile,
 					Known = true
 				});
-				CatalogClipboard.CopyFrom(0, CreatureCategory.Hostile);
+				AiSettingsSystem.SetSessionTypeRule(123,
+					HostileSetting.Vanilla);
+				CatalogClipboard.CopyFrom(123, CreatureCategory.Hostile);
 				Check("dirty-state-staged",
 					state.SearchFocused && marks.Count == 1 &&
 					CatalogClipboard.Copied.Has);
@@ -2582,6 +2584,53 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("paste-undo-atomic",
 					AiMutation.UndoValidated(5) == MutationResult.Applied &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
+
+				// #103: copying an inherited creature is an
+				// empty copy, never a paste of Inherit that
+				// silently clears the destination override.
+				int skeleton = Terraria.ID.NPCID.Skeleton;
+				Check("copy-empty-disabled",
+					!CatalogClipboard.CopyFrom(skeleton,
+						CreatureCategory.Hostile) &&
+					!CatalogClipboard.Copied.Has &&
+					CatalogClipboard.BuildPaste(
+						new[] { eye },
+						new[] { CreatureCategory.Hostile },
+						AiScope.Session, AiPolicy.Revision,
+						skipped) == null &&
+					AiPolicy.Session.ForType(bat)
+						== HostileSetting.Vanilla);
+				// Explicit fields only: a mixed-role copy with
+				// only a Hostile rule sends nothing to a Town
+				// target (no Inherit write for the Town kind).
+				CatalogClipboard.CopyFrom(bat,
+					CreatureCategory.Hostile | CreatureCategory.Town);
+				Check("paste-explicit-fields-only",
+					CatalogClipboard.Copied.Has &&
+					CatalogClipboard.BuildPaste(
+						new[] { guide },
+						new[] { CreatureCategory.Town },
+						AiScope.Session, AiPolicy.Revision,
+						skipped) == null);
+				// The copy names its source layer.
+				CatalogClipboard.CopyFrom(bat, CreatureCategory.Hostile);
+				Check("copy-names-source-layer",
+					CatalogClipboard.DescribeCopy("Cave Bat")
+						.Contains("Cave Bat: Hostile Vanilla (Session layer)"));
+				// Closing cancels a preview (#103): a staged
+				// pending paste does not survive Cancel, so
+				// the first Paste after reopening previews
+				// again instead of applying stale confirmation.
+				var pasteState = new CatalogUIState();
+				var pendingField = typeof(CatalogUIState).GetField(
+					"pendingPaste",
+					System.Reflection.BindingFlags.NonPublic
+					| System.Reflection.BindingFlags.Instance);
+				pendingField.SetValue(pasteState,
+					new AiChangeRequest[1]);
+				pasteState.CancelPendingPaste();
+				Check("paste-preview-cancelled-on-close",
+					pendingField.GetValue(pasteState) == null);
 
 				// Bounded explicit selection (#80): marks are
 				// per type id (modded duplicate names stay
