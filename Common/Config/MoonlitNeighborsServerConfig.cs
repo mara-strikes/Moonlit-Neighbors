@@ -161,6 +161,19 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool RaidsEnabled;
 
+		// What Calm does to a raid already running. Off (the
+		// default, current behaviour): the raid finishes on its
+		// own terms -- Calm only stops new schedules. On:
+		// switching the level (or applying a Calm preset such
+		// as Cozy builder) to Calm winds the active raid down
+		// through the same forced-retreat path dawn uses: no
+		// further waves, survivors pull back and despawn, the
+		// raid ends. Deliberately NOT in the preset bundle,
+		// like RaidsEnabled: applying a preset must not flip
+		// the host's choice here either way.
+		[DefaultValue(false)]
+		public bool CalmEndsActiveRaid;
+
 		// The reward-and-narration layer around probes/raids, as
 		// one switch: coin payouts (raid base, defence bonus,
 		// payout top-up, scout intercept) and the probe/raid

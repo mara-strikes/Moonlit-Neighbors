@@ -1292,6 +1292,7 @@ namespace MoonlitNeighbors.Common.Debug
 			RunSnapshotFixtures();
 			RunRewardsNarrationFixtures();
 			RunPassiveDefenceRewardsFixtures();
+			RunCalmRaidFixtures();
 		}
 
 		// #124 fixtures: a per-creature row replaces only its
@@ -1655,6 +1656,80 @@ namespace MoonlitNeighbors.Common.Debug
 				config.RaidsEnabled = priorRaids;
 			}
 			Log($"REWARDNARRATIONFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// Calm-ends-active-raid fixtures: toggle off = current
+		// behaviour (a raid running when Calm lands finishes on
+		// its own terms, the gate never fires), toggle on =
+		// Calm winds the active raid down, and no other state
+		// combination fires it. Live config is restored after.
+		private static void RunCalmRaidFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CALMRAIDFIXTURE PASS {name}"); }
+				else { fail++; Log($"CALMRAIDFIXTURE FAIL {name}"); }
+			}
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool priorToggle = config.CalmEndsActiveRaid;
+			try
+			{
+				var field = typeof(MoonlitNeighborsServerConfig)
+					.GetField(nameof(
+						MoonlitNeighborsServerConfig.CalmEndsActiveRaid));
+				var defaults = field?.GetCustomAttributes(
+					typeof(System.ComponentModel.DefaultValueAttribute),
+					false);
+				Check("default-off",
+					defaults != null && defaults.Length == 1
+					&& ((System.ComponentModel.DefaultValueAttribute)
+						defaults[0]).Value is false);
+				// Off: current behaviour whole, even mid-raid.
+				Check("off-calm-raid-finishes",
+					!RaidSystem.ShouldWindDownOnCalm(
+						calm: true, calmEndsActiveRaid: false,
+						raidActive: true, forcedRetreat: false));
+				// On: Calm winds the active raid down.
+				Check("on-calm-winds-down",
+					RaidSystem.ShouldWindDownOnCalm(
+						calm: true, calmEndsActiveRaid: true,
+						raidActive: true, forcedRetreat: false));
+				Check("on-not-calm-noop",
+					!RaidSystem.ShouldWindDownOnCalm(
+						calm: false, calmEndsActiveRaid: true,
+						raidActive: true, forcedRetreat: false));
+				Check("on-calm-no-raid-noop",
+					!RaidSystem.ShouldWindDownOnCalm(
+						calm: true, calmEndsActiveRaid: true,
+						raidActive: false, forcedRetreat: false));
+				Check("on-calm-already-forced-no-retrigger",
+					!RaidSystem.ShouldWindDownOnCalm(
+						calm: true, calmEndsActiveRaid: true,
+						raidActive: true, forcedRetreat: true));
+				config.CalmEndsActiveRaid = true;
+				Check("config-on-gate-on",
+					RaidSystem.ShouldWindDownOnCalm(
+						calm: true,
+						calmEndsActiveRaid: config.CalmEndsActiveRaid,
+						raidActive: true, forcedRetreat: false));
+				config.CalmEndsActiveRaid = false;
+				Check("config-off-gate-off",
+					!RaidSystem.ShouldWindDownOnCalm(
+						calm: true,
+						calmEndsActiveRaid: config.CalmEndsActiveRaid,
+						raidActive: true, forcedRetreat: false));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CALMRAIDFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				config.CalmEndsActiveRaid = priorToggle;
+			}
+			Log($"CALMRAIDFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// Passive defence rewards fixtures: on = current
