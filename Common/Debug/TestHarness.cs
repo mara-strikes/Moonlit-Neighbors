@@ -1739,277 +1739,277 @@ namespace MoonlitNeighbors.Common.Debug
 		// the leader floor and safety exclusions are proven without
 		// a live fight. Layers are restored afterwards.
 
-\t\t// #100 fixtures: the panel's displayed rule is the
-\t\t// runtime resolver's rule. Covers the issue conflict
-\t\t// (world All=Vanilla vs server type=Cunning), a
-\t\t// session override, a protected boss, inherited
-\t\t// friendly source, world -> session -> world with no
-\t\t// write, clearing an exception, deliberate-edit Apply
-\t\t// arming, the blank fifth choice, group/friendly-All
-\t\t// Changed detection, preview cache isolation for
-\t\t// eye/bat families, and unsupported identity ids.
-\t\tprivate static void RunWinningRuleFixtures()
-\t\t{
-\t\t\tint pass = 0, fail = 0;
-\t\t\tvoid Check(string name, bool ok)
-\t\t\t{
-\t\t\t\tif (ok) { pass++; Log($"WINNINGRULEFIXTURE PASS {name}"); }
-\t\t\t\telse { fail++; Log($"WINNINGRULEFIXTURE FAIL {name}"); }
-\t\t\t}
-\t\t\tEnemyTraits Fighter() => new EnemyTraits
-\t\t\t{
-\t\t\t\tMovement = MovementFamily.Ground,
-\t\t\t\tAttack = AttackStyle.Contact,
-\t\t\t\tHandling = Handling.Steerable,
-\t\t\t\tHumanoid = true, LifeMax = 200, Damage = 20
-\t\t\t};
-\t\t\ttry
-\t\t\t{
-\t\t\t\tAiPolicy.Server.Clear(); AiPolicy.World.Clear();
-\t\t\t\tAiPolicy.Session.Clear();
-\t\t\t\t// Issue conflict: layer walks fully before kind.
-\t\t\t\tAiPolicy.World.All = HostileSetting.Vanilla;
-\t\t\t\tAiPolicy.Server.Compile(100, new[] { 42 },
-\t\t\t\t\tnew[] { HostileSetting.Cunning });
-\t\t\t\tvar p = AiPolicy.Resolve(42, 0, Fighter(),
-\t\t\t\t\tIntelligence.Cunning, false, HostileSetting.Inherit);
-\t\t\t\tCheck("world-all-vanilla-beats-server-type",
-\t\t\t\t\tp.Released && p.Layer == PolicyLayer.World
-\t\t\t\t\t&& p.SourceKind == PolicySourceKind.All
-\t\t\t\t\t&& InspectPreview.EffectiveHostileLine(p)
-\t\t\t\t\t\t.Contains("World all rule"));
-\t\t\t\t// Session override wins over the world release.
-\t\t\t\tAiPolicy.Session.All = HostileSetting.Instinct;
-\t\t\t\tp = AiPolicy.Resolve(42, 0, Fighter(),
-\t\t\t\t\tIntelligence.Cunning, false, HostileSetting.Inherit);
-\t\t\t\tCheck("session-override",
-\t\t\t\t\t!p.Released && p.Tier == Intelligence.Instinct
-\t\t\t\t\t&& p.Layer == PolicyLayer.Session);
-\t\t\t\t// Clearing a session type exception falls back
-\t\t\t\t// to the session All rule, then to world.
-\t\t\t\tAiPolicy.Session.Compile(100, new[] { 42 },
-\t\t\t\t\tnew[] { HostileSetting.Tactician });
-\t\t\t\tp = AiPolicy.Resolve(42, 0, Fighter(),
-\t\t\t\t\tIntelligence.Cunning, false, HostileSetting.Inherit);
-\t\t\t\tbool exceptionWon = p.Tier == Intelligence.Tactician
-\t\t\t\t\t&& p.SourceKind == PolicySourceKind.Type;
-\t\t\t\tAiPolicy.Session.Compile(100, null, null);
-\t\t\t\tAiPolicy.Session.All = HostileSetting.Inherit;
-\t\t\t\tp = AiPolicy.Resolve(42, 0, Fighter(),
-\t\t\t\t\tIntelligence.Cunning, false, HostileSetting.Inherit);
-\t\t\t\tCheck("clearing-exception-restores-world",
-\t\t\t\t\texceptionWon && p.Released
-\t\t\t\t\t&& p.Layer == PolicyLayer.World);
-\t\t\t\t// Protected boss: safety clamp named separately.
-\t\t\t\tvar boss = Fighter();
-\t\t\t\tboss.Handling = Handling.Exempt; boss.IsBoss = true;
-\t\t\t\tAiPolicy.World.All = HostileSetting.Tactician;
-\t\t\t\tp = AiPolicy.Resolve(42, 0, boss,
-\t\t\t\t\tIntelligence.Cunning, true, HostileSetting.Inherit);
-\t\t\t\tCheck("protected-boss-clamp",
-\t\t\t\t\tp.Released && p.Clamp == PolicyClamp.Exempt
-\t\t\t\t\t&& InspectPreview.EffectiveHostileLine(p)
-\t\t\t\t\t\t.Contains("safety exclusion"));
-\t\t\t\tAiPolicy.World.All = HostileSetting.Inherit;
-\t\t\t\tAiPolicy.Server.Clear();
-\t\t\t\t// Inherited friendly settings name their source.
-\t\t\t\tFriendlyPolicy.WorldTownAll = TownSetting.ShelterOnly;
-\t\t\t\tTownSetting town = FriendlyPolicy.EffectiveTownFor(22,
-\t\t\t\t\tout PolicyLayer townLayer,
-\t\t\t\t\tout PolicySourceKind townKind);
-\t\t\t\tFriendlyPolicy.SessionTownAll = TownSetting.Vanilla;
-\t\t\t\tTownSetting town2 = FriendlyPolicy.EffectiveTownFor(22,
-\t\t\t\t\tout PolicyLayer townLayer2, out _);
-\t\t\t\tCheck("inherited-friendly-source",
-\t\t\t\t\ttown == TownSetting.ShelterOnly
-\t\t\t\t\t&& townLayer == PolicyLayer.World
-\t\t\t\t\t&& townKind == PolicySourceKind.All
-\t\t\t\t\t&& town2 == TownSetting.Vanilla
-\t\t\t\t\t&& townLayer2 == PolicyLayer.Session);
-\t\t\t\tFriendlyPolicy.WorldTownAll = TownSetting.Inherit;
-\t\t\t\tFriendlyPolicy.SessionTownAll = TownSetting.Inherit;
-\t\t\t\t// World -> session -> world with no write: each
-\t\t\t\t// scope reloads its own explicit rule, Apply
-\t\t\t\t// stays disarmed, revision never moves.
-\t\t\t\tint revision = AiPolicy.Revision;
-\t\t\t\tint pendingWorld = 0, pendingSession = 2;
-\t\t\t\tbool armedAfterSwitch = InspectPreview.CanApplyPending(
-\t\t\t\t\ttrue, false, pendingWorld, pendingWorld, -1,
-\t\t\t\t\tAiPolicy.Revision)
-\t\t\t\t\t|| InspectPreview.CanApplyPending(
-\t\t\t\t\t\ttrue, false, pendingSession, pendingSession,
-\t\t\t\t\t\t-1, AiPolicy.Revision);
-\t\t\t\tCheck("scope-switch-no-write",
-\t\t\t\t\t!armedAfterSwitch
-\t\t\t\t\t&& AiPolicy.Revision == revision);
-\t\t\t\t// Deliberate-edit arming matrix.
-\t\t\t\tCheck("apply-arming",
-\t\t\t\t\t!InspectPreview.CanApplyPending(true, false, 0, 2,
-\t\t\t\t\t\t-1, 7)
-\t\t\t\t\t&& InspectPreview.CanApplyPending(true, false, 0, 2,
-\t\t\t\t\t\t7, 7)
-\t\t\t\t\t&& !InspectPreview.CanApplyPending(true, false, 0, 2,
-\t\t\t\t\t\t6, 7)
-\t\t\t\t\t&& !InspectPreview.CanApplyPending(true, false, 2, 2,
-\t\t\t\t\t\t7, 7)
-\t\t\t\t\t&& !InspectPreview.CanApplyPending(true, true, 0, 2,
-\t\t\t\t\t\t7, 7));
-\t\t\t\tCheck("no-blank-fifth-choice",
-\t\t\t\t\tInspectPreview.SettingCount(AiRuleKind.Town) == 4
-\t\t\t\t\t&& InspectPreview.SettingCount(AiRuleKind.Critter) == 4
-\t\t\t\t\t&& InspectPreview.SettingCount(AiRuleKind.Hostile) == 5);
-\t\t\t\t// Real index: preview traits, alias, Changed.
-\t\t\t\tCreatureCatalog.EnsureIndex();
-\t\t\t\tbool hasEye = CreatureCatalog.TryEntry(NPCID.DemonEye,
-\t\t\t\t\tout CatalogEntry eye);
-\t\t\t\tCheck("eye-preview-flyer",
-\t\t\t\t\thasEye
-\t\t\t\t\t&& eye.PreviewTraits.Movement == MovementFamily.Fly
-\t\t\t\t\t&& AiPolicy.GroupFor(eye.PreviewTraits)
-\t\t\t\t\t\t== AiGroup.Flyer);
-\t\t\t\tAiPolicy.Session.Groups[(int)AiGroup.Flyer] =
-\t\t\t\t\tHostileSetting.Cunning;
-\t\t\t\tCheck("changed-sees-group-rule",
-\t\t\t\t\thasEye && CreatureCatalog.HasExplicitRule(
-\t\t\t\t\t\teye.Type, CreatureCategory.Hostile));
-\t\t\t\tAiPolicy.Session.Groups[(int)AiGroup.Flyer] =
-\t\t\t\t\tHostileSetting.Inherit;
-\t\t\t\tbool hasAlias = CreatureCatalog.TryEntry(
-\t\t\t\t\tNPCID.GreenSlime, out CatalogEntry alias);
-\t\t\t\tCheck("negative-alias-policy-type",
-\t\t\t\t\t!hasAlias || (alias.IsPolicyAlias
-\t\t\t\t\t\t&& alias.PolicyType > 0));
-\t\t\t\t// Preview classification never primes live cache:
-\t\t\t\t// eye/bat probes read Fly, live spawn agrees.
-\t\t\t\tTraitClassifier.ClearCache();
-\t\t\t\tvar probe = new NPC();
-\t\t\t\tprobe.SetDefaults(NPCID.CaveBat);
-\t\t\t\tEnemyTraits preview = TraitClassifier.ClassifyPreview(probe);
-\t\t\t\tprobe.noGravity = true;
-\t\t\t\tEnemyTraits live = TraitClassifier.Classify(probe);
-\t\t\t\tCheck("bat-preview-live-agree",
-\t\t\t\t\tpreview.Movement == MovementFamily.Fly
-\t\t\t\t\t&& live.Movement == MovementFamily.Fly);
-\t\t\t\t// Unsupported identities rejected, never thrown.
-\t\t\t\tCheck("identity-bounds",
-\t\t\t\t\t!AiSettingsSystem.TryIdentity(-1024, out _, out _)
-\t\t\t\t\t&& AiSettingsSystem.TryIdentity(
-\t\t\t\t\t\tNPCID.GreenSlime, out _, out _)
-\t\t\t\t\t&& !AiSettingsSystem.TryResolveType("", "id:-1024",
-\t\t\t\t\t\tout _));
-\t\t\t}
-\t\t\tcatch (Exception e)
-\t\t\t{
-\t\t\t\tfail++;
-\t\t\t\tLog("WINNINGRULEFIXTURE EXCEPTION: " + e);
-\t\t\t}
-\t\t\tfinally
-\t\t\t{
-\t\t\t\tAiPolicy.Server.Clear(); AiPolicy.World.Clear();
-\t\t\t\tAiPolicy.Session.Clear();
-\t\t\t\tFriendlyPolicy.WorldTownAll = TownSetting.Inherit;
-\t\t\t\tFriendlyPolicy.SessionTownAll = TownSetting.Inherit;
-\t\t\t\tAiPolicy.BumpRevision();
-\t\t\t}
-\t\t\tLog($"WINNINGRULEFIXTURE DONE pass={pass} fail={fail}");
-\t\t}
+		// #100 fixtures: the panel's displayed rule is the
+		// runtime resolver's rule. Covers the issue conflict
+		// (world All=Vanilla vs server type=Cunning), a
+		// session override, a protected boss, inherited
+		// friendly source, world -> session -> world with no
+		// write, clearing an exception, deliberate-edit Apply
+		// arming, the blank fifth choice, group/friendly-All
+		// Changed detection, preview cache isolation for
+		// eye/bat families, and unsupported identity ids.
+		private static void RunWinningRuleFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"WINNINGRULEFIXTURE PASS {name}"); }
+				else { fail++; Log($"WINNINGRULEFIXTURE FAIL {name}"); }
+			}
+			EnemyTraits Fighter() => new EnemyTraits
+			{
+				Movement = MovementFamily.Ground,
+				Attack = AttackStyle.Contact,
+				Handling = Handling.Steerable,
+				Humanoid = true, LifeMax = 200, Damage = 20
+			};
+			try
+			{
+				AiPolicy.Server.Clear(); AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				// Issue conflict: layer walks fully before kind.
+				AiPolicy.World.All = HostileSetting.Vanilla;
+				AiPolicy.Server.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Cunning });
+				var p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("world-all-vanilla-beats-server-type",
+					p.Released && p.Layer == PolicyLayer.World
+					&& p.SourceKind == PolicySourceKind.All
+					&& InspectPreview.EffectiveHostileLine(p)
+						.Contains("World all rule"));
+				// Session override wins over the world release.
+				AiPolicy.Session.All = HostileSetting.Instinct;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("session-override",
+					!p.Released && p.Tier == Intelligence.Instinct
+					&& p.Layer == PolicyLayer.Session);
+				// Clearing a session type exception falls back
+				// to the session All rule, then to world.
+				AiPolicy.Session.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Tactician });
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				bool exceptionWon = p.Tier == Intelligence.Tactician
+					&& p.SourceKind == PolicySourceKind.Type;
+				AiPolicy.Session.Compile(100, null, null);
+				AiPolicy.Session.All = HostileSetting.Inherit;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("clearing-exception-restores-world",
+					exceptionWon && p.Released
+					&& p.Layer == PolicyLayer.World);
+				// Protected boss: safety clamp named separately.
+				var boss = Fighter();
+				boss.Handling = Handling.Exempt; boss.IsBoss = true;
+				AiPolicy.World.All = HostileSetting.Tactician;
+				p = AiPolicy.Resolve(42, 0, boss,
+					Intelligence.Cunning, true, HostileSetting.Inherit);
+				Check("protected-boss-clamp",
+					p.Released && p.Clamp == PolicyClamp.Exempt
+					&& InspectPreview.EffectiveHostileLine(p)
+						.Contains("safety exclusion"));
+				AiPolicy.World.All = HostileSetting.Inherit;
+				AiPolicy.Server.Clear();
+				// Inherited friendly settings name their source.
+				FriendlyPolicy.WorldTownAll = TownSetting.ShelterOnly;
+				TownSetting town = FriendlyPolicy.EffectiveTownFor(22,
+					out PolicyLayer townLayer,
+					out PolicySourceKind townKind);
+				FriendlyPolicy.SessionTownAll = TownSetting.Vanilla;
+				TownSetting town2 = FriendlyPolicy.EffectiveTownFor(22,
+					out PolicyLayer townLayer2, out _);
+				Check("inherited-friendly-source",
+					town == TownSetting.ShelterOnly
+					&& townLayer == PolicyLayer.World
+					&& townKind == PolicySourceKind.All
+					&& town2 == TownSetting.Vanilla
+					&& townLayer2 == PolicyLayer.Session);
+				FriendlyPolicy.WorldTownAll = TownSetting.Inherit;
+				FriendlyPolicy.SessionTownAll = TownSetting.Inherit;
+				// World -> session -> world with no write: each
+				// scope reloads its own explicit rule, Apply
+				// stays disarmed, revision never moves.
+				int revision = AiPolicy.Revision;
+				int pendingWorld = 0, pendingSession = 2;
+				bool armedAfterSwitch = InspectPreview.CanApplyPending(
+					true, false, pendingWorld, pendingWorld, -1,
+					AiPolicy.Revision)
+					|| InspectPreview.CanApplyPending(
+						true, false, pendingSession, pendingSession,
+						-1, AiPolicy.Revision);
+				Check("scope-switch-no-write",
+					!armedAfterSwitch
+					&& AiPolicy.Revision == revision);
+				// Deliberate-edit arming matrix.
+				Check("apply-arming",
+					!InspectPreview.CanApplyPending(true, false, 0, 2,
+						-1, 7)
+					&& InspectPreview.CanApplyPending(true, false, 0, 2,
+						7, 7)
+					&& !InspectPreview.CanApplyPending(true, false, 0, 2,
+						6, 7)
+					&& !InspectPreview.CanApplyPending(true, false, 2, 2,
+						7, 7)
+					&& !InspectPreview.CanApplyPending(true, true, 0, 2,
+						7, 7));
+				Check("no-blank-fifth-choice",
+					InspectPreview.SettingCount(AiRuleKind.Town) == 4
+					&& InspectPreview.SettingCount(AiRuleKind.Critter) == 4
+					&& InspectPreview.SettingCount(AiRuleKind.Hostile) == 5);
+				// Real index: preview traits, alias, Changed.
+				CreatureCatalog.EnsureIndex();
+				bool hasEye = CreatureCatalog.TryEntry(NPCID.DemonEye,
+					out CatalogEntry eye);
+				Check("eye-preview-flyer",
+					hasEye
+					&& eye.PreviewTraits.Movement == MovementFamily.Fly
+					&& AiPolicy.GroupFor(eye.PreviewTraits)
+						== AiGroup.Flyer);
+				AiPolicy.Session.Groups[(int)AiGroup.Flyer] =
+					HostileSetting.Cunning;
+				Check("changed-sees-group-rule",
+					hasEye && CreatureCatalog.HasExplicitRule(
+						eye.Type, CreatureCategory.Hostile));
+				AiPolicy.Session.Groups[(int)AiGroup.Flyer] =
+					HostileSetting.Inherit;
+				bool hasAlias = CreatureCatalog.TryEntry(
+					NPCID.GreenSlime, out CatalogEntry alias);
+				Check("negative-alias-policy-type",
+					!hasAlias || (alias.IsPolicyAlias
+						&& alias.PolicyType > 0));
+				// Preview classification never primes live cache:
+				// eye/bat probes read Fly, live spawn agrees.
+				TraitClassifier.ClearCache();
+				var probe = new NPC();
+				probe.SetDefaults(NPCID.CaveBat);
+				EnemyTraits preview = TraitClassifier.ClassifyPreview(probe);
+				probe.noGravity = true;
+				EnemyTraits live = TraitClassifier.Classify(probe);
+				Check("bat-preview-live-agree",
+					preview.Movement == MovementFamily.Fly
+					&& live.Movement == MovementFamily.Fly);
+				// Unsupported identities rejected, never thrown.
+				Check("identity-bounds",
+					!AiSettingsSystem.TryIdentity(-1024, out _, out _)
+					&& AiSettingsSystem.TryIdentity(
+						NPCID.GreenSlime, out _, out _)
+					&& !AiSettingsSystem.TryResolveType("", "id:-1024",
+						out _));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("WINNINGRULEFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				AiPolicy.Server.Clear(); AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				FriendlyPolicy.WorldTownAll = TownSetting.Inherit;
+				FriendlyPolicy.SessionTownAll = TownSetting.Inherit;
+				AiPolicy.BumpRevision();
+			}
+			Log($"WINNINGRULEFIXTURE DONE pass={pass} fail={fail}");
+		}
 
 
-\t\t// #99 fixtures: catalog startup enumerates initialized
-\t\t// samples, never negative slots. Pure sentinel matrix,
-\t\t// then the real first-open build: row count, duplicates,
-\t\t// invalid lookups, fallback probes, warm reopen (no
-\t\t// rebuild), a valid negative variant, a missing mod.
-\t\t// Language switch is not simulated (it would mutate the
-\t\t// rig's culture); the rebuild key is count+language in
-\t\t// EnsureIndex, covered by warm-reopen revision stability.
-\t\tprivate static void RunCatalogStartFixtures()
-\t\t{
-\t\t\tint pass = 0, fail = 0;
-\t\t\tvoid Check(string name, bool ok)
-\t\t\t{
-\t\t\t\tif (ok) { pass++; Log($"CATALOGSTARTFIXTURE PASS {name}"); }
-\t\t\t\telse { fail++; Log($"CATALOGSTARTFIXTURE FAIL {name}"); }
-\t\t\t}
-\t\t\ttry
-\t\t\t{
-\t\t\t\tint cap = NPCLoader.NPCCount;
-\t\t\t\tCheck("sentinel-matrix",
-\t\t\t\t\t!CreatureCatalog.IsSupportedIdentity(-1024, 1, -1024, cap)
-\t\t\t\t\t&& !CreatureCatalog.IsSupportedIdentity(0, 0, 0, cap)
-\t\t\t\t\t&& !CreatureCatalog.IsSupportedIdentity(-3, 1, 1, cap)
-\t\t\t\t\t&& CreatureCatalog.IsSupportedIdentity(-3, 1, -3, cap)
-\t\t\t\t\t&& CreatureCatalog.IsSupportedIdentity(1, 1, 1, cap)
-\t\t\t\t\t&& !CreatureCatalog.IsSupportedIdentity(cap, cap, cap, cap)
-\t\t\t\t\t&& (cap <= NPCID.Count
-\t\t\t\t\t\t|| !CreatureCatalog.IsSupportedIdentity(
-\t\t\t\t\t\t\tNPCID.Count, NPCID.Count + 1, NPCID.Count, cap)));
-\t\t\t\tCheck("live-variant-identity",
-\t\t\t\t\tCreatureCatalog.LiveIdentity(1, NPCID.GreenSlime)
-\t\t\t\t\t\t== NPCID.GreenSlime
-\t\t\t\t\t&& CreatureCatalog.LiveIdentity(1, 1) == 1
-\t\t\t\t\t&& CreatureCatalog.LiveIdentity(1, -1024) == 1);
-\t\t\t\tCheck("missing-mod-unresolved",
-\t\t\t\t\t!AiSettingsSystem.TryResolveType(
-\t\t\t\t\t\t"NoSuchMod2290", "Nope", out _));
-\t\t\t\t// Real first open from a cold index.
-\t\t\t\tCreatureCatalog.Invalidate();
-\t\t\t\tlong allocBefore = GC.GetAllocatedBytesForCurrentThread();
-\t\t\t\tvar watch = System.Diagnostics.Stopwatch.StartNew();
-\t\t\t\tCreatureCatalog.EnsureIndex();
-\t\t\t\twatch.Stop();
-\t\t\t\tlong alloc = GC.GetAllocatedBytesForCurrentThread()
-\t\t\t\t\t- allocBefore;
-\t\t\t\tint rows = CreatureCatalog.Count;
-\t\t\t\tvar seen = new System.Collections.Generic.HashSet<int>();
-\t\t\t\tint duplicates = 0, invalid = 0, negatives = 0;
-\t\t\t\tfor (int i = 0; i < rows; i++)
-\t\t\t\t{
-\t\t\t\t\tCatalogEntry e = CreatureCatalog.EntryAt(i);
-\t\t\t\t\tif (!seen.Add(e.Type)) duplicates++;
-\t\t\t\t\tif (e.Type < 0) negatives++;
-\t\t\t\t\tif (e.Type == 0
-\t\t\t\t\t\t|| e.Type <= NPCID.NegativeIDCount
-\t\t\t\t\t\t|| !AiSettingsSystem.TryIdentity(e.Type,
-\t\t\t\t\t\t\tout string m, out string n)
-\t\t\t\t\t\t|| !AiSettingsSystem.TryResolveType(m, n,
-\t\t\t\t\t\t\tout int r) || r != e.Type)
-\t\t\t\t\t\tinvalid++;
-\t\t\t\t}
-\t\t\t\tLog($"CATALOGSTARTFIXTURE build rows={rows} negatives={negatives} duplicates={duplicates} invalid={invalid} skipped={CreatureCatalog.LastBuildSkipped} fallbackProbes={CreatureCatalog.LastBuildFallbackProbes} firstOpenMs={watch.ElapsedMilliseconds} allocBytes={alloc} capacity={cap}");
-\t\t\t\tCheck("real-index-clean",
-\t\t\t\t\trows > 0 && duplicates == 0 && invalid == 0
-\t\t\t\t\t&& negatives > 0);
-\t\t\t\tCheck("no-fallback-probes",
-\t\t\t\t\tCreatureCatalog.LastBuildFallbackProbes == 0);
-\t\t\t\tbool hasVariant = CreatureCatalog.TryEntry(
-\t\t\t\t\tNPCID.GreenSlime, out CatalogEntry variant);
-\t\t\t\tCheck("negative-variant-row",
-\t\t\t\t\thasVariant && variant.IsPolicyAlias
-\t\t\t\t\t&& variant.PolicyType > 0
-\t\t\t\t\t&& CreatureCatalog.LiveIdentity(
-\t\t\t\t\t\tvariant.PreviewRuntimeType, NPCID.GreenSlime)
-\t\t\t\t\t\t== NPCID.GreenSlime);
-\t\t\t\t// Warm reopen: same revision, no rebuild.
-\t\t\t\tint revision = CreatureCatalog.IndexRevision;
-\t\t\t\tCreatureCatalog.EnsureIndex();
-\t\t\t\tCheck("warm-reopen-no-rebuild",
-\t\t\t\t\tCreatureCatalog.IndexRevision == revision
-\t\t\t\t\t&& CreatureCatalog.Count == rows);
-\t\t\t\t// Hidden entities stay uninspectable (#99).
-\t\t\t\tCheck("inspect-ignores-hidden",
-\t\t\t\t\t!InspectPreview.IsInspectable(true, true, 0, true)
-\t\t\t\t\t&& !InspectPreview.IsInspectable(false, false, 0, true)
-\t\t\t\t\t&& !InspectPreview.IsInspectable(true, false, 255, true)
-\t\t\t\t\t&& InspectPreview.IsInspectable(true, false, 0, true));
-\t\t\t}
-\t\t\tcatch (Exception e)
-\t\t\t{
-\t\t\t\tfail++;
-\t\t\t\tLog("CATALOGSTARTFIXTURE EXCEPTION: " + e);
-\t\t\t}
-\t\t\tLog($"CATALOGSTARTFIXTURE DONE pass={pass} fail={fail}");
-\t\t}
+		// #99 fixtures: catalog startup enumerates initialized
+		// samples, never negative slots. Pure sentinel matrix,
+		// then the real first-open build: row count, duplicates,
+		// invalid lookups, fallback probes, warm reopen (no
+		// rebuild), a valid negative variant, a missing mod.
+		// Language switch is not simulated (it would mutate the
+		// rig's culture); the rebuild key is count+language in
+		// EnsureIndex, covered by warm-reopen revision stability.
+		private static void RunCatalogStartFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGSTARTFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGSTARTFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				int cap = NPCLoader.NPCCount;
+				Check("sentinel-matrix",
+					!CreatureCatalog.IsSupportedIdentity(-1024, 1, -1024, cap)
+					&& !CreatureCatalog.IsSupportedIdentity(0, 0, 0, cap)
+					&& !CreatureCatalog.IsSupportedIdentity(-3, 1, 1, cap)
+					&& CreatureCatalog.IsSupportedIdentity(-3, 1, -3, cap)
+					&& CreatureCatalog.IsSupportedIdentity(1, 1, 1, cap)
+					&& !CreatureCatalog.IsSupportedIdentity(cap, cap, cap, cap)
+					&& (cap <= NPCID.Count
+						|| !CreatureCatalog.IsSupportedIdentity(
+							NPCID.Count, NPCID.Count + 1, NPCID.Count, cap)));
+				Check("live-variant-identity",
+					CreatureCatalog.LiveIdentity(1, NPCID.GreenSlime)
+						== NPCID.GreenSlime
+					&& CreatureCatalog.LiveIdentity(1, 1) == 1
+					&& CreatureCatalog.LiveIdentity(1, -1024) == 1);
+				Check("missing-mod-unresolved",
+					!AiSettingsSystem.TryResolveType(
+						"NoSuchMod2290", "Nope", out _));
+				// Real first open from a cold index.
+				CreatureCatalog.Invalidate();
+				long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+				var watch = System.Diagnostics.Stopwatch.StartNew();
+				CreatureCatalog.EnsureIndex();
+				watch.Stop();
+				long alloc = GC.GetAllocatedBytesForCurrentThread()
+					- allocBefore;
+				int rows = CreatureCatalog.Count;
+				var seen = new System.Collections.Generic.HashSet<int>();
+				int duplicates = 0, invalid = 0, negatives = 0;
+				for (int i = 0; i < rows; i++)
+				{
+					CatalogEntry e = CreatureCatalog.EntryAt(i);
+					if (!seen.Add(e.Type)) duplicates++;
+					if (e.Type < 0) negatives++;
+					if (e.Type == 0
+						|| e.Type <= NPCID.NegativeIDCount
+						|| !AiSettingsSystem.TryIdentity(e.Type,
+							out string m, out string n)
+						|| !AiSettingsSystem.TryResolveType(m, n,
+							out int r) || r != e.Type)
+						invalid++;
+				}
+				Log($"CATALOGSTARTFIXTURE build rows={rows} negatives={negatives} duplicates={duplicates} invalid={invalid} skipped={CreatureCatalog.LastBuildSkipped} fallbackProbes={CreatureCatalog.LastBuildFallbackProbes} firstOpenMs={watch.ElapsedMilliseconds} allocBytes={alloc} capacity={cap}");
+				Check("real-index-clean",
+					rows > 0 && duplicates == 0 && invalid == 0
+					&& negatives > 0);
+				Check("no-fallback-probes",
+					CreatureCatalog.LastBuildFallbackProbes == 0);
+				bool hasVariant = CreatureCatalog.TryEntry(
+					NPCID.GreenSlime, out CatalogEntry variant);
+				Check("negative-variant-row",
+					hasVariant && variant.IsPolicyAlias
+					&& variant.PolicyType > 0
+					&& CreatureCatalog.LiveIdentity(
+						variant.PreviewRuntimeType, NPCID.GreenSlime)
+						== NPCID.GreenSlime);
+				// Warm reopen: same revision, no rebuild.
+				int revision = CreatureCatalog.IndexRevision;
+				CreatureCatalog.EnsureIndex();
+				Check("warm-reopen-no-rebuild",
+					CreatureCatalog.IndexRevision == revision
+					&& CreatureCatalog.Count == rows);
+				// Hidden entities stay uninspectable (#99).
+				Check("inspect-ignores-hidden",
+					!InspectPreview.IsInspectable(true, true, 0, true)
+					&& !InspectPreview.IsInspectable(false, false, 0, true)
+					&& !InspectPreview.IsInspectable(true, false, 255, true)
+					&& InspectPreview.IsInspectable(true, false, 0, true));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CATALOGSTARTFIXTURE EXCEPTION: " + e);
+			}
+			Log($"CATALOGSTARTFIXTURE DONE pass={pass} fail={fail}");
+		}
 
 		private static void RunPolicyFixtures()
 		{
