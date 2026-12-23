@@ -69,6 +69,7 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool DoorChoiceMode => Environment.GetEnvironmentVariable("HYSTEST_DOORCHOICE") == "1";
 		private static bool EventWeightMode => Environment.GetEnvironmentVariable("HYSTEST_EVENTWEIGHT") == "1";
 		private static bool LiveTrialMode => Environment.GetEnvironmentVariable("HYSTEST_LIVETRIAL") == "1";
+		private static bool BrowserPerfMode => Environment.GetEnvironmentVariable("HYSTEST_BROWSERPERF") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -80,6 +81,7 @@ namespace MoonlitNeighbors.Common.Debug
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
+			BrowserPerfMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -1214,8 +1216,10 @@ namespace MoonlitNeighbors.Common.Debug
 						AiMutationSystem.AckSerial);
 				Check("render-caches-invalidated",
 					Get("lastRowQuery") == null &&
-					Get("lastDetailQuery") == null &&
-					Get("lastSearchText") == null &&
+					Get("lastSearchQuery") == null &&
+					!(bool)Get("searchTextBound") &&
+					!(bool)Get("settingButtonsBound") &&
+					(int)Get("lastIndexRevision") == -1 &&
 					(int)Get("lastRowSelected") == -1 &&
 					(int)Get("lastDetailSelected") == -1);
 
@@ -1321,6 +1325,232 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("SEARCHINPUTFIXTURE EXCEPTION: " + e);
 			}
 			Log($"SEARCHINPUTFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #102 browser performance: drive the pure refresh
+		// decisions through the acceptance sequences --
+		// 600 idle frames search-focused then 600
+		// unfocused, selected last entry of 10k, requiring
+		// zero refilters, row-label rebinds, detail
+		// rebuilds or search-label regenerations -- then
+		// each real change and the unrelated changes that
+		// must not drag other surfaces along. The live rig
+		// pass measures open/search/scroll/closed cost and
+		// p99 on the built panel; this fixture proves the
+		// decision layer those measurements grade.
+		private static void RunBrowserPerfFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"BROWSERPERFFIXTURE PASS {name}"); }
+				else { fail++; Log($"BROWSERPERFFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// Scroll clamp: last full page, never blanks.
+				Check("scroll-clamp-last-page",
+					CatalogRefresh.ClampScroll(9999, 10000, 12) == 9988 &&
+					CatalogRefresh.ClampScroll(9988, 10000, 12) == 9988 &&
+					CatalogRefresh.ClampScroll(5, 13, 12) == 1 &&
+					CatalogRefresh.ClampScroll(5, 12, 12) == 0 &&
+					CatalogRefresh.ClampScroll(5, 5, 12) == 0 &&
+					CatalogRefresh.ClampScroll(5, 0, 12) == 0 &&
+					CatalogRefresh.ClampScroll(-3, 10000, 12) == 0);
+
+				// Idle simulation, lasts mirroring Refresh.
+				string query = "zombie";
+				int policy = 7, recent = 3, index = 2;
+				int scroll = CatalogRefresh.ClampScroll(
+					9999, 10000, 12);
+				int selected = 9999, selectionVersion = 1;
+				string lastQuery = query, lastRowQuery = query;
+				string lastSearchQuery = query;
+				int lastPolicy = policy, lastRecent = recent;
+				int lastIndex = index, lastScroll = scroll;
+				int lastRowPolicy = policy, lastDetailPolicy = policy;
+				int lastSelectionVersion = selectionVersion;
+				int lastSelected = selected;
+				bool lastSearchFocused = true, searchBound = true;
+				int filters = 0, rowLabels = 0, details = 0;
+				int searchTexts = 0;
+				for (int frame = 0; frame < 1200; frame++)
+				{
+					bool focused = frame < 600;
+					// The one real change: focus drops at
+					// frame 600, costing one search label.
+					bool filter = CatalogRefresh.NeedsFilter(
+						false, false, lastQuery, query, true,
+						null, null, false, lastPolicy, policy,
+						false, lastRecent, recent, lastIndex,
+						index);
+					if (filter)
+					{
+						filters++;
+						lastQuery = query;
+						lastPolicy = policy;
+						lastRecent = recent;
+					}
+					if (CatalogRefresh.NeedsRowLabels(false,
+						filter, lastScroll, scroll,
+						lastRowPolicy, policy, lastRowQuery,
+						query, lastSelectionVersion,
+						selectionVersion, lastIndex, index))
+					{
+						rowLabels++;
+						lastScroll = scroll;
+						lastRowPolicy = policy;
+						lastRowQuery = query;
+						lastSelectionVersion = selectionVersion;
+					}
+					if (CatalogRefresh.NeedsDetail(false,
+						lastSelected, selected,
+						lastDetailPolicy, policy, 0, 0, true,
+						false, false, lastIndex, index))
+					{
+						details++;
+						lastSelected = selected;
+						lastDetailPolicy = policy;
+					}
+					if (CatalogRefresh.NeedsSearchText(
+						lastSearchQuery, lastSearchFocused,
+						query, focused, searchBound))
+					{
+						searchTexts++;
+						lastSearchQuery = query;
+						lastSearchFocused = focused;
+						searchBound = true;
+					}
+					lastIndex = index;
+				}
+				Check("idle-1200-zero-refilter-rebind-detail",
+					filters == 0 && rowLabels == 0 && details == 0);
+				Check("idle-focus-drop-one-search-label",
+					searchTexts == 1);
+
+				// Typing: refilter + rows + search label,
+				// but the selected detail is not rebuilt.
+				Check("typing-skips-detail",
+					CatalogRefresh.NeedsFilter(false, false,
+						query, "zomb", true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					!CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index) &&
+					CatalogRefresh.NeedsSearchText(query, true,
+						"zomb", true, true));
+				// Focus toggle alone: search label only.
+				Check("focus-toggle-search-only",
+					CatalogRefresh.NeedsSearchText(query, false,
+						query, true, true) &&
+					!CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					!CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index));
+				// Selection alone: detail yes, row labels no
+				// (highlight flags flip on recycled rows).
+				Check("selection-only-no-row-labels",
+					!CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll, policy, policy, query,
+						query, selectionVersion,
+						selectionVersion, index, index) &&
+					CatalogRefresh.NeedsDetail(false, selected,
+						42, policy, policy, 0, 0, true, false,
+						false, index, index));
+				// Scroll alone: row labels yes, detail no.
+				Check("scroll-rows-only",
+					CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll - 1, policy, policy,
+						query, query, selectionVersion,
+						selectionVersion, index, index) &&
+					!CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index));
+				// History outside Recent: no refilter.
+				// Inside Recent: refilter.
+				Check("recent-revision-gated-by-filter",
+					!CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent,
+						recent + 1, index, index) &&
+					CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, true, recent,
+						recent + 1, index, index));
+				// Policy outside Changed: no refilter, but
+				// row summaries and detail rebind. Inside
+				// Changed: refilter too.
+				Check("policy-revision-gated-by-filter",
+					!CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy + 1, false, recent,
+						recent, index, index) &&
+					CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, true,
+						policy, policy + 1, false, recent,
+						recent, index, index) &&
+					CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll, policy, policy + 1,
+						query, query, selectionVersion,
+						selectionVersion, index, index) &&
+					CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy + 1, 0, 0,
+						true, false, false, index, index));
+				// Content/language index rebuild: all three.
+				Check("index-rebuild-rebinds-all",
+					CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index + 1) &&
+					CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll, policy, policy, query,
+						query, selectionVersion,
+						selectionVersion, index, index + 1) &&
+					CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index + 1));
+				// No selection: detail follows only the
+				// empty/non-empty flip, not the query.
+				Check("unselected-detail-empty-flip-only",
+					CatalogRefresh.NeedsDetail(false, -1, -1,
+						policy, policy, 0, 0, false, false,
+						true, index, index) &&
+					!CatalogRefresh.NeedsDetail(false, -1, -1,
+						policy, policy, 0, 0, false, true,
+						true, index, index));
+				// Force and explicit invalidation still win;
+				// first search bind always happens.
+				Check("force-and-invalidation-win",
+					CatalogRefresh.NeedsFilter(true, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					CatalogRefresh.NeedsFilter(false, true,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					CatalogRefresh.NeedsSearchText(query, true,
+						query, true, false));
+				// Type index: unknown recent type is absent,
+				// never a scan fallback.
+				Check("type-index-unknown-absent",
+					!CreatureCatalog.TryEntry(-1,
+						out CatalogEntry unknown) &&
+					unknown.Type == 0 &&
+					!CreatureCatalog.TryEntryIndex(-1,
+						out int unknownIndex) &&
+					unknownIndex == -1);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("BROWSERPERFFIXTURE EXCEPTION: " + e);
+			}
+			Log($"BROWSERPERFFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// Idle light seeking fixtures (#149): pure IdleLight
@@ -5573,6 +5803,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (DoorChoiceMode) { RunDoorChoiceFixtures(); return; }
 			if (EventWeightMode) { RunEventWeightFixtures(); return; }
 			if (LiveTrialMode) { RunLiveTrialFixtures(); return; }
+			if (BrowserPerfMode) { RunBrowserPerfFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

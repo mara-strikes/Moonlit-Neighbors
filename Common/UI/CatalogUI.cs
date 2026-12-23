@@ -475,9 +475,18 @@ namespace MoonlitNeighbors.Common.UI
 		private int lastDetailSelected = -1;
 		private int lastDetailRevision = -1;
 		private AiScope lastDetailScope = AiScope.Session;
-		private string lastDetailQuery;
-		private bool lastDetailSearchFocused;
-		private string lastSearchText;
+		private bool lastDetailEmpty;
+		private int lastIndexRevision = -1;
+		private string lastSearchQuery;
+		private bool lastSearchFocused;
+		private bool searchTextBound;
+		// Setting-button labels last bound (#102): the
+		// static label sets only change with category or
+		// protected/limited state, so RefreshDetail does
+		// not rewrite them on every detail rebuild.
+		private CreatureCategory lastSettingCategory;
+		private bool lastSettingBlocked;
+		private bool settingButtonsBound;
 		// Host acknowledgement tracking (#79): the operation
 		// awaiting an ack, and the last ack serial consumed,
 		// so "sent" is replaced by the host's actual verdict.
@@ -543,9 +552,12 @@ namespace MoonlitNeighbors.Common.UI
 			lastDetailSelected = -1;
 			lastDetailRevision = -1;
 			lastDetailScope = AiScope.Session;
-			lastDetailQuery = null;
-			lastDetailSearchFocused = false;
-			lastSearchText = null;
+			lastDetailEmpty = false;
+			lastIndexRevision = -1;
+			lastSearchQuery = null;
+			lastSearchFocused = false;
+			searchTextBound = false;
+			settingButtonsBound = false;
 			foreach (RowElement row in rows)
 			{
 				if (row == null)
@@ -798,10 +810,25 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (!CreatureCatalog.IsBuilt)
 				return;
-			bool dirty = force || lastRevision != AiPolicy.Revision ||
-				lastQuery != query ||
-				!lastFilterModSet || lastFilterMod != filterMod ||
-				lastRecentRevision != RecentCreatures.Revision;
+			// Content/language rebuild check (#102): two
+			// field compares inside EnsureIndex; a rebuild
+			// bumps IndexRevision, which is what rebinds
+			// rows/detail below. Idle frames rebuild
+			// nothing and allocate nothing here.
+			CreatureCatalog.EnsureIndex();
+			int indexRevision = CreatureCatalog.IndexRevision;
+			if (indexRevision != lastIndexRevision &&
+				hasSelection &&
+				CreatureCatalog.TryEntryIndex(selectedType,
+					out int reindexed))
+				selectedEntryIndex = reindexed;
+			bool dirty = CatalogRefresh.NeedsFilter(force,
+				lastRevision < 0, lastQuery, query,
+				lastFilterModSet, lastFilterMod, filterMod,
+				filterChanged, lastRevision,
+				AiPolicy.Revision, filterRecent,
+				lastRecentRevision, RecentCreatures.Revision,
+				lastIndexRevision, indexRevision);
 			if (dirty)
 			{
 				CreatureCatalog.Filter(query, filterCategory,
@@ -814,18 +841,17 @@ namespace MoonlitNeighbors.Common.UI
 				lastFilterModSet = true;
 				lastRecentRevision = RecentCreatures.Revision;
 			}
-			if (scroll > Math.Max(0, results.Count - 1))
-				scroll = Math.Max(0, results.Count - 1);
+			scroll = CatalogRefresh.ClampScroll(scroll,
+				results.Count, VisibleRows);
 
 			int renderedSelected = hasSelection ? selectedType : -1;
-			bool rowDirty = force ||
-				lastRowScroll != scroll ||
-				lastRowSelected != renderedSelected ||
-				lastRowRevision != AiPolicy.Revision ||
-				lastRowQuery != query ||
-				lastRowSelectionVersion != selectionVersion ||
-				dirty;
-			if (rowDirty)
+			bool rowLabels = CatalogRefresh.NeedsRowLabels(
+				force, dirty, lastRowScroll, scroll,
+				lastRowRevision, AiPolicy.Revision,
+				lastRowQuery, query,
+				lastRowSelectionVersion, selectionVersion,
+				lastIndexRevision, indexRevision);
+			if (rowLabels)
 			{
 				for (int i = 0; i < VisibleRows; i++)
 				{
@@ -845,40 +871,65 @@ namespace MoonlitNeighbors.Common.UI
 						rows[i].Selected = hasSelection && e.Type == selectedType;
 					}
 					else if (i == 0 && results.Count == 0)
+					{
 						rows[i].SetEntry(-1,
 							"No creatures match - clear search or filters.");
+						rows[i].Selected = false;
+					}
 					else
+					{
 						rows[i].SetEntry(-1, "");
+						rows[i].Selected = false;
+					}
 				}
 				lastRowScroll = scroll;
-				lastRowSelected = renderedSelected;
 				lastRowRevision = AiPolicy.Revision;
 				lastRowQuery = query;
 				lastRowSelectionVersion = selectionVersion;
 			}
-
-			string searchText = "Search: " + query + (SearchFocused ? "|" : "");
-			if (lastSearchText != searchText)
+			else if (lastRowSelected != renderedSelected)
 			{
-				lastSearchText = searchText;
-				searchBox.SetText(searchText);
+				// Selection-only change (#102): flip the
+				// highlight flags on the recycled rows;
+				// no label string is rebuilt.
+				for (int i = 0; i < VisibleRows; i++)
+				{
+					int entryIndex = rows[i].EntryIndex;
+					rows[i].Selected = hasSelection &&
+						entryIndex >= 0 &&
+						entryIndex < CreatureCatalog.Count &&
+						CreatureCatalog.EntryAt(entryIndex).Type ==
+							selectedType;
+				}
+			}
+			lastRowSelected = renderedSelected;
+
+			if (CatalogRefresh.NeedsSearchText(lastSearchQuery,
+				lastSearchFocused, query, SearchFocused,
+				searchTextBound))
+			{
+				lastSearchQuery = query;
+				lastSearchFocused = SearchFocused;
+				searchTextBound = true;
+				searchBox.SetText("Search: " + query +
+					(SearchFocused ? "|" : ""));
 			}
 
-			bool detailDirty = force ||
-				lastDetailSelected != renderedSelected ||
-				lastDetailRevision != AiPolicy.Revision ||
-				lastDetailScope != scope ||
-				lastDetailQuery != query ||
-				lastDetailSearchFocused != SearchFocused;
+			bool detailDirty = CatalogRefresh.NeedsDetail(
+				force, lastDetailSelected, renderedSelected,
+				lastDetailRevision, AiPolicy.Revision,
+				(int)lastDetailScope, (int)scope, hasSelection,
+				lastDetailEmpty, results.Count == 0,
+				lastIndexRevision, indexRevision);
 			if (detailDirty)
 			{
 				lastDetailSelected = renderedSelected;
 				lastDetailRevision = AiPolicy.Revision;
 				lastDetailScope = scope;
-				lastDetailQuery = query;
-				lastDetailSearchFocused = SearchFocused;
+				lastDetailEmpty = results.Count == 0;
 				RefreshDetail();
 			}
+			lastIndexRevision = indexRevision;
 		}
 
 		private string EffectiveSummary(CatalogEntry e)
@@ -909,16 +960,12 @@ namespace MoonlitNeighbors.Common.UI
 			return AiPolicy.Server.All;
 		}
 
-		private CreatureCategory CategoryOf(int type)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry e = CreatureCatalog.EntryAt(i);
-				if (e.Type == type)
-					return e.Category;
-			}
-			return CreatureCategory.None;
-		}
+		// O(1) through the type index (#102), never a
+		// catalog scan: this runs inside RefreshDetail
+		// and every edit path.
+		private CreatureCategory CategoryOf(int type) =>
+			CreatureCatalog.TryEntry(type, out CatalogEntry e)
+				? e.Category : CreatureCategory.None;
 
 		// Focused inspection (#79): every inspect starts at
 		// the safe Session scope, whatever scope a previous
@@ -975,26 +1022,14 @@ namespace MoonlitNeighbors.Common.UI
 
 		public void SelectType(int type)
 		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				if (CreatureCatalog.EntryAt(i).Type == type)
-				{
-					SelectEntry(i);
-					return;
-				}
-			}
+			if (CreatureCatalog.TryEntryIndex(type,
+				out int entryIndex))
+				SelectEntry(entryIndex);
 		}
 
-		private string NameOf(int type)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry e = CreatureCatalog.EntryAt(i);
-				if (e.Type == type)
-					return e.DisplayName;
-			}
-			return "";
-		}
+		private string NameOf(int type) =>
+			CreatureCatalog.TryEntry(type, out CatalogEntry e)
+				? e.DisplayName : "";
 
 		private void SelectEntry(int entryIndex)
 		{
@@ -1012,6 +1047,19 @@ namespace MoonlitNeighbors.Common.UI
 			RefreshDetail();
 		}
 
+		// Click paths call RefreshDetail directly; sync
+		// the Refresh-side cache so the next frame does
+		// not rebuild the same detail a second time
+		// (#102). The mismatch early-return below does
+		// not sync: that detail was never rendered.
+		private void SyncDetailCache()
+		{
+			lastDetailSelected = hasSelection ? selectedType : -1;
+			lastDetailRevision = AiPolicy.Revision;
+			lastDetailScope = scope;
+			lastDetailEmpty = results.Count == 0;
+		}
+
 		private void RefreshDetail()
 		{
 			if (!hasSelection)
@@ -1020,6 +1068,7 @@ namespace MoonlitNeighbors.Common.UI
 					? "No creatures match. Try clearing the search or filter."
 					: "Select a creature to see and change its behaviour.");
 				SetSettingButtons(CreatureCategory.None, null);
+				SyncDetailCache();
 				return;
 			}
 			if (selectedEntryIndex < 0 ||
@@ -1078,6 +1127,7 @@ namespace MoonlitNeighbors.Common.UI
 				(restriction == null ? "" : "\n" + restriction));
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
 			SetSettingButtons(e.Category, restriction);
+			SyncDetailCache();
 		}
 
 		private string ControlRestriction(CatalogEntry entry)
@@ -1107,9 +1157,25 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void SetSettingButtons(CreatureCategory category, string restriction)
 		{
-			if (restriction != null &&
+			bool blocked = restriction != null &&
 				(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
-				 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+				 restriction.StartsWith("Limited:", StringComparison.Ordinal));
+			// Static label sets (#102): rewrite only when
+			// the category/blocked pair actually changes.
+			// Never cache a bind against uninitialized
+			// (null) buttons, or the first real panel
+			// would keep its blank labels.
+			if (settingButtonsBound &&
+				lastSettingCategory == category &&
+				lastSettingBlocked == blocked)
+				return;
+			if (settingButtons[0] != null)
+			{
+				settingButtonsBound = true;
+				lastSettingCategory = category;
+				lastSettingBlocked = blocked;
+			}
+			if (blocked)
 			{
 				for (int i = 0; i < settingButtons.Length; i++)
 					settingButtons[i]?.SetText("");
@@ -1130,19 +1196,8 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (!hasSelection)
 				return;
-			CatalogEntry entry = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
-				if (candidate.Type == selectedType)
-				{
-					entry = candidate;
-					found = true;
-					break;
-				}
-			}
-			if (found)
+			if (CreatureCatalog.TryEntry(selectedType,
+				out CatalogEntry entry))
 			{
 				string restriction = ControlRestriction(entry);
 				if (restriction != null &&
@@ -1279,20 +1334,8 @@ namespace MoonlitNeighbors.Common.UI
 			lastRevision = -1;
 		}
 
-		private bool EntryOf(int type, out CatalogEntry entry)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
-				if (candidate.Type == type)
-				{
-					entry = candidate;
-					return true;
-				}
-			}
-			entry = default;
-			return false;
-		}
+		private bool EntryOf(int type, out CatalogEntry entry) =>
+			CreatureCatalog.TryEntry(type, out entry);
 
 		// Mark/unmark the selected creature as a paste
 		// target (#80). Marks are explicit and bounded;
@@ -1528,6 +1571,7 @@ namespace MoonlitNeighbors.Common.UI
 			public int EntryIndex = -1;
 			public bool Selected;
 			private readonly UIText label;
+			private string boundText;
 
 			public RowElement()
 			{
@@ -1539,7 +1583,14 @@ namespace MoonlitNeighbors.Common.UI
 
 			public void SetEntry(int entryIndex, string text)
 			{
+				// Identical rebind is a no-op (#102): a
+				// forced refresh does not rewrite labels
+				// that already show this entry and text.
+				if (EntryIndex == entryIndex &&
+					boundText == text)
+					return;
 				EntryIndex = entryIndex;
+				boundText = text;
 				label.SetText(text);
 			}
 
