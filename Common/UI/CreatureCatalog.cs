@@ -48,6 +48,12 @@ namespace MoonlitNeighbors.Common.UI
 			new Dictionary<int, int>();
 		private static int unknownRecentIndex = -1;
 		private static string[] sourceMods = new string[0];
+		// Bumped on every index rebuild (content count or
+		// language change, unknown-recent row added or
+		// dropped) so the browser can rebind exactly when
+		// the rows it shows may have been renamed or
+		// renumbered, and never on an idle frame (#102).
+		private static int indexRevision;
 
 		// Distinct non-vanilla source mods in the built index,
 		// sorted; rebuilt with the index, never per keystroke.
@@ -56,7 +62,36 @@ namespace MoonlitNeighbors.Common.UI
 
 		public static bool IsBuilt => builtForCount >= 0;
 		public static int Count => entries.Length;
+		public static int IndexRevision => indexRevision;
 		public static CatalogEntry EntryAt(int index) => entries[index];
+
+		// Type-to-entry index (#102): selection, category
+		// and name lookups are O(1) dictionary reads, not
+		// linear scans that cost more the later the
+		// selected entry sits. The synthetic unknown
+		// recent row (type -1) is deliberately absent.
+		public static bool TryEntryIndex(int type,
+			out int entryIndex)
+		{
+			if (TypeIndex.TryGetValue(type, out entryIndex) &&
+				entryIndex >= 0 && entryIndex < entries.Length &&
+				entries[entryIndex].Type == type)
+				return true;
+			entryIndex = -1;
+			return false;
+		}
+
+		public static bool TryEntry(int type,
+			out CatalogEntry entry)
+		{
+			if (TryEntryIndex(type, out int entryIndex))
+			{
+				entry = entries[entryIndex];
+				return true;
+			}
+			entry = default;
+			return false;
+		}
 
 		public static void Invalidate() => builtForCount = -1;
 
@@ -95,6 +130,7 @@ namespace MoonlitNeighbors.Common.UI
 					Category = CreatureCategory.None
 				};
 				entries = expanded;
+				indexRevision++;
 			}
 			else if (!hasUnknown && unknownRecentIndex >= 0)
 			{
@@ -145,6 +181,7 @@ namespace MoonlitNeighbors.Common.UI
 				? distinct[1..] : distinct;
 			builtForCount = capacity;
 			builtForLanguage = language;
+			indexRevision++;
 		}
 
 		// Lowercase and strip diacritics so a plain-ASCII query
