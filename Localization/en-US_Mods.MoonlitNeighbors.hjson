@@ -259,7 +259,7 @@ Mods: {
 				}
 				WoundResponseEnabled: {
 					Label: Wound response choices
-					Tooltip: Experimental. When on, each creature type can be told how to react when badly wounded: inherit the designed behaviour, off, hold ground, flee, or berserk after a visible brace. Retreat orders always win. Off by default; off preserves existing behaviour exactly.
+					Tooltip: Experimental. When on, each creature type can be told how to react when badly wounded: inherit the designed behaviour, off, hold ground, flee, berserk after a visible brace, make a last stand (longer brace, one committed lunge, longer recovery; grounded types only), or fall back exhausted with a shortened pursuit. Retreat orders always win. Off by default; off preserves existing behaviour exactly.
 				}
 				WoundResponseAll: {
 					Label: Wound response (all)

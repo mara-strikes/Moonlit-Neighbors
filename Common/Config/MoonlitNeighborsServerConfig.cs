@@ -610,8 +610,9 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CombatRestraintEnabled;
 
-		// Wound response experiment (#157): per-type injury
-		// choice (Inherit / Off / Hold ground / Flee / Berserk)
+		// Wound response experiment (#157/#188): per-type injury
+		// choice (Inherit / Off / Hold ground / Flee / Berserk /
+		// Last stand / Exhausted)
 		// on a downward HP-threshold crossing. Ships disabled;
 		// disabled (and Inherit) preserves the existing wound
 		// brace and normal morale exactly.

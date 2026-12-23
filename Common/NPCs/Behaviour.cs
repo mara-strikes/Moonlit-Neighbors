@@ -920,8 +920,13 @@ namespace MoonlitNeighbors.Common.NPCs
 		// the active restraint phase came from an explicit
 		// per-type choice (live disable cleans it up); woundHold
 		// means brace-then-hold, never the tired step back.
+		// #188: woundLastStand lengthens brace and recovery
+		// around the one lunge; woundExhausted gives ground
+		// longer instead of lunging.
 		private bool woundPhase;
 		private bool woundHold;
+		private bool woundLastStand;
+		private bool woundExhausted;
 		private int chargeArmedTick;
 		private int chargeDir;
 		private int contactTick;
@@ -963,6 +968,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastHpFrac = 1f;
 			woundPhase = false;
 			woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 			chargeArmedTick = 0;
 			chargeDir = 0;
 			contactTick = 0;
@@ -1357,6 +1364,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				chargeArmedTick = 0;
 				woundPhase = false;
 				woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 				lastHpFrac = hpFrac;
 				return;
 			}
@@ -1368,6 +1377,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				restraintPhase = 0;
 				woundPhase = false;
 				woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Behaviour);
 				lastHpFrac = hpFrac;
 				return;
@@ -1402,30 +1413,44 @@ namespace MoonlitNeighbors.Common.NPCs
 				if (restraintPhase == 1 && target != null)
 				{
 					// Brace over: lunge at the last seen point
-					// (anchor frozen at brace start), or, for
-					// the exhausted, give ground instead.
+					// (anchor frozen at brace start, so a
+					// sidestep during the brace works), or,
+					// for the exhausted, give ground instead
+					// for longer (#188 shortened pursuit).
 					bool lunge = restraintAnchor != Vector2.Zero;
+					int commitTicks = lunge
+						? WoundResponse.CommitTicksFor(woundLastStand
+							? WoundAction.LastStand
+							: WoundAction.Berserk)
+						: woundExhausted
+							? WoundResponse.ExhaustedGiveGroundTicks
+							: 55;
 					restraintPhase = lunge ? 2 : 3;
-					restraintUntilTick = now + (lunge ? 35 : 55);
+					restraintUntilTick = now + commitTicks;
 					if (lunge)
 						SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-							restraintAnchor, SteerGlobalNPC.MaxWeight, 35,
-							0f, SteerPriority.High, SteerOwner.Behaviour);
+							restraintAnchor, SteerGlobalNPC.MaxWeight,
+							commitTicks, 0f, SteerPriority.High,
+							SteerOwner.Behaviour);
 					else
 						SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-							target.Center, 0.30f, 55, 0f,
+							target.Center, 0.30f, commitTicks, 0f,
 							SteerPriority.High, SteerOwner.Behaviour);
 					npc.netUpdate = true;
 					return;
 				}
-				// Lunge/recovery spent: longer recovery after a
-				// lunge is the punish window (#188).
+				// Lunge spent: recovery is the punish window,
+				// longest after a last-stand lunge (#188).
 				if (restraintPhase == 2 && target != null)
 				{
+					int recoveryTicks = WoundResponse.RecoveryTicksFor(
+						woundLastStand
+							? WoundAction.LastStand
+							: WoundAction.Berserk);
 					restraintPhase = 3;
-					restraintUntilTick = now + 60;
+					restraintUntilTick = now + recoveryTicks;
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-						target.Center, 0.28f, 60, 0f,
+						target.Center, 0.28f, recoveryTicks, 0f,
 						SteerPriority.High, SteerOwner.Behaviour);
 					npc.netUpdate = true;
 					return;
@@ -1433,6 +1458,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				restraintPhase = 0;
 				woundPhase = false;
 				woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 				restraintCooldownUntilTick =
 					Math.Max(restraintCooldownUntilTick, now + 180);
 			}
@@ -1453,7 +1480,9 @@ namespace MoonlitNeighbors.Common.NPCs
 					lastHpFrac, hpFrac, woundEpisodeDone,
 					mandatoryRetreat: false, leaderDied: false,
 					perceivedTarget: target != null,
-					safetyActive: false);
+					safetyActive: false,
+					grounded: traits.Movement ==
+						MovementFamily.Ground);
 				if (action == WoundAction.None)
 				{
 					// Off, or Flee/Berserk with no perceived
@@ -1492,17 +1521,25 @@ namespace MoonlitNeighbors.Common.NPCs
 					}
 					else
 					{
-						// Berserk braces, then commits toward
-						// the perceived point frozen here;
-						// Hold braces, then holds range.
+						// Berserk / LastStand brace, then commit
+						// toward the perceived point frozen here
+						// (sidestepping the brace works); Hold
+						// braces, then holds range; Exhausted
+						// braces with no anchor, then gives
+						// ground. LastStand's brace is longer.
 						woundPhase = true;
 						woundHold =
 							action == WoundAction.HoldGround;
-						restraintAnchor = woundHold
+						woundLastStand =
+							action == WoundAction.LastStand;
+						woundExhausted =
+							action == WoundAction.Exhausted;
+						restraintAnchor = woundHold || woundExhausted
 							? Vector2.Zero : target.Center;
+						int braceTicks =
+							WoundResponse.BraceTicksFor(action);
 						restraintPhase = 1;
-						restraintUntilTick =
-							now + WoundResponse.BraceTicks;
+						restraintUntilTick = now + braceTicks;
 						float braceDist = target != null
 							? Vector2.Distance(npc.Center, target.Center)
 							: 90f;
@@ -1510,7 +1547,7 @@ namespace MoonlitNeighbors.Common.NPCs
 							SteerGlobalNPC.SetSteer(npc,
 								SteerMode.HoldRange, target.Center,
 								SteerGlobalNPC.MaxWeight,
-								WoundResponse.BraceTicks,
+								braceTicks,
 								Math.Max(braceDist, 90f),
 								SteerPriority.High,
 								SteerOwner.Behaviour);
