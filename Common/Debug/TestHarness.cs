@@ -2825,21 +2825,23 @@ namespace MoonlitNeighbors.Common.Debug
 						oversize, deltaRevision + 2));
 
 				// Ack carries the current value + authoritative
-				// revision (#77), through the real packet reader
-				// (op 10; the dispatcher already consumed the
-				// packet id). Malformed acks are ignored whole.
+				// revision (#77), through the real ack reader.
+				// HandlePacket gates OpAck to multiplayer
+				// clients (#97), so the rig uses the reader
+				// seam; a forged ack through the dispatcher is
+				// ignored on this dedicated server.
+				// Malformed acks are ignored whole.
 				int ackSerialBefore = AiMutationSystem.AckSerial;
 				using (var ms = new System.IO.MemoryStream())
 				using (var bw = new System.IO.BinaryWriter(ms))
 				{
-					bw.Write((byte)10);
 					bw.Write((byte)MutationResult.StaleRevision);
 					bw.Write(deltaRevision + 50);
 					bw.Write((byte)HostileSetting.Cunning);
 					bw.Flush();
 					ms.Position = 0;
 					using var br = new System.IO.BinaryReader(ms);
-					AiMutationSystem.HandlePacket(br, 0);
+					AiMutationSystem.TryReadAckForTest(br);
 				}
 				Check("ack-current-value",
 					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
@@ -2852,19 +2854,72 @@ namespace MoonlitNeighbors.Common.Debug
 				using (var ms = new System.IO.MemoryStream())
 				using (var bw = new System.IO.BinaryWriter(ms))
 				{
-					bw.Write((byte)10);
 					bw.Write((byte)99); // undefined result
 					bw.Write(deltaRevision + 60);
 					bw.Write((byte)0);
 					bw.Flush();
 					ms.Position = 0;
 					using var br = new System.IO.BinaryReader(ms);
-					AiMutationSystem.HandlePacket(br, 0);
+					AiMutationSystem.TryReadAckForTest(br);
 				}
 				Check("ack-malformed-ignored",
 					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
 					AiMutationSystem.AuthoritativeRevision ==
 						deltaRevision + 50);
+				// Out-of-range current setting / negative
+				// revision acks are malformed too (#97).
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)MutationResult.Applied);
+					bw.Write(deltaRevision + 70);
+					bw.Write((byte)99); // no such setting
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.TryReadAckForTest(br);
+				}
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)MutationResult.Applied);
+					bw.Write(-1); // negative revision
+					bw.Write((byte)0);
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.TryReadAckForTest(br);
+				}
+				Check("ack-out-of-range-ignored",
+					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
+					AiMutationSystem.AuthoritativeRevision ==
+						deltaRevision + 50);
+				// A client-forged OpAck through the dispatcher
+				// is ignored off-client (#97): this rig is a
+				// dedicated server, never an ack recipient.
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)10); // OpAck
+					bw.Write((byte)MutationResult.Applied);
+					bw.Write(deltaRevision + 80);
+					bw.Write((byte)0);
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.HandlePacket(br, 3);
+				}
+				Check("ack-forged-ignored-off-client",
+					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
+					AiMutationSystem.AuthoritativeRevision ==
+						deltaRevision + 50);
+				// Dedicated server is never a local authority
+				// and a sent edit is denied, not silently
+				// dropped (#97 host-and-play counterpart).
+				Check("dedicated-not-local-authority",
+					!AiMutationSystem.LocalAuthority &&
+					AiMutationSystem.SendUndo() ==
+						MutationResult.Denied);
 				AiSettingsSystem.ClearSession();
 				Check("cleared",
 					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);

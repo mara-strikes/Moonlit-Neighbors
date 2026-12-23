@@ -550,6 +550,7 @@ namespace MoonlitNeighbors.Common.UI
 			// the previous world (or previous server role)
 			// is never replayed as this world's verdict.
 			lastAckSerial = AiMutationSystem.AckSerial;
+			ShowEditAccessNotice();
 			previousKeys = new KeyboardState();
 			// Render caches describe the previous world's
 			// rows/detail/search text. Invalidate them so
@@ -714,17 +715,15 @@ namespace MoonlitNeighbors.Common.UI
 				(evt, el) => TryPending());
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
-				if (Main.netMode == NetmodeID.SinglePlayer)
-				{
-					SetStatus(InspectPreview.AckLine("Undo",
-						AiMutation.Undo(Main.myPlayer)));
-				}
-				else
-				{
-					lastSentOperation = "Undo";
-					AiMutationSystem.SendUndo();
-					SetStatus("Undo sent; waiting for host acknowledgement...");
-				}
+				// Same verdict line in single-player,
+				// host-and-play and as a guest (#97): local
+				// authorities get it now, guests when the
+				// host's ack lands (PollAck).
+				lastSentOperation = "Undo";
+				MutationResult? local = AiMutationSystem.SendUndo();
+				SetStatus(local.HasValue
+					? InspectPreview.AckLine("Undo", local.Value)
+					: "Undo sent; waiting for host acknowledgement...");
 				lastRevision = -1;
 			});
 			resetButton = MakeButton(78f, "Reset", (evt, el) =>
@@ -1015,6 +1014,19 @@ namespace MoonlitNeighbors.Common.UI
 			liveTraits = traits;
 			liveAiStyle = aiStyle;
 			RefreshDetail();
+		}
+
+		// Read-only guests see why up front (#97), not only
+		// after a denied edit: browsing stays open, editing
+		// belongs to the host, and a sent edit still gets
+		// the host's authoritative verdict via PollAck.
+		private void ShowEditAccessNotice()
+		{
+			if (status != null &&
+				Main.netMode == NetmodeID.MultiplayerClient)
+				SetStatus("Read-only: only the host can edit " +
+					"these settings. You can browse; edits " +
+					"you send will be denied.");
 		}
 
 		// Consume a host ack for the last sent operation.
@@ -1344,27 +1356,24 @@ namespace MoonlitNeighbors.Common.UI
 				// not this client's local compile counter.
 				ExpectedRevision = AiMutationSystem.ExpectedRevisionForUi
 			};
-			if (Main.netMode == NetmodeID.SinglePlayer)
+			lastSentOperation = operation;
+			lastSentKind = kind;
+			MutationResult? localResult = operation == "Reset"
+				? AiMutationSystem.SendReset(request)
+				: AiMutationSystem.SendApply(request);
+			if (localResult.HasValue)
 			{
-				MutationResult result = operation == "Reset"
-					? AiMutation.Reset(request, Main.myPlayer)
-					: AiMutation.Apply(request, Main.myPlayer);
 				// An explicit apply/reset of the trial's own
 				// rule takes it back from the trial (#106);
 				// unrelated edits leave the trial running.
-				if (result == MutationResult.Applied)
+				if (localResult.Value == MutationResult.Applied)
 					CatalogUISystem.Instance?.NoteTrialEdit(
 						policyType, kind, scope);
-				SetStatus(InspectPreview.AckLine(operation, result));
+				SetStatus(InspectPreview.AckLine(operation,
+					localResult.Value));
 			}
 			else
 			{
-				lastSentOperation = operation;
-				lastSentKind = kind;
-				if (operation == "Reset")
-					AiMutationSystem.SendReset(request);
-				else
-					AiMutationSystem.SendApply(request);
 				SetStatus(operation +
 					" sent; waiting for host acknowledgement...");
 			}
@@ -1617,15 +1626,21 @@ namespace MoonlitNeighbors.Common.UI
 
 		private void ApplyPasteBatch(AiChangeRequest[] batch)
 		{
-			if (Main.netMode == NetmodeID.SinglePlayer)
+			if (AiMutationSystem.LocalAuthority)
 			{
-				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);
+				MutationResult result = AiMutation.ApplyBatch(batch,
+					Main.netMode == NetmodeID.SinglePlayer
+						? Main.myPlayer : 0);
 				if (result == MutationResult.Applied)
 				{
 					var system = CatalogUISystem.Instance;
 					foreach (AiChangeRequest change in batch)
 						system?.NoteTrialEdit(change.Type,
 							change.Kind, change.Scope);
+					// Host-and-play observers get the same
+					// coalesced delta a remote edit would
+					// publish (#97); no-op single-player.
+					AiMutationSystem.BroadcastAppliedBatch(batch);
 				}
 				SetStatus(InspectPreview.AckLine("Paste", result));
 			}
