@@ -62,6 +62,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_LASTSTAND") == "1";
 		private static bool StrikeExitMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_STRIKEEXIT") == "1";
+		private static bool ChargeMissMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_CHARGEMISS") == "1";
 		private static bool StillnessMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_STILLNESS") == "1";
 		private static bool WatchExpiryMode =>
@@ -86,7 +88,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || StillnessMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
 			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
@@ -1260,6 +1262,142 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"STRIKEEXITFIXTURE EXCEPTION {e}");
 			}
 			Log($"STRIKEEXITFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #184 missed-charge fixtures: pure ChargeMiss
+		// calls, no live fight. Traces wind-up (never
+		// armed by us), commitment (arm), then hit, miss,
+		// wall, knockback and two-target resolutions.
+		// Recovery is brake + retreat inside the cooldown,
+		// which is the counter window after a dodge.
+		private static void RunChargeMissFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CHARGEMISSFIXTURE PASS {name}"); }
+				else { fail++; Log($"CHARGEMISSFIXTURE FAIL {name}"); }
+			}
+			bool Arm(bool ground = true, bool contact = true,
+				float dx = 200f, float dy = 0f, float vx = 5f,
+				int now = 1000, int cooldown = 0) =>
+				ChargeMiss.ShouldArm(ground, contact, dx, dy,
+					vx, now, cooldown);
+			ChargeMissOutcome Eval(int armed = 1000, int dir = 1,
+				int armedTarget = 0, int target = 0,
+				int now = 1030, float dx = -80f, float dy = 0f,
+				float vx = 5f, int contactTick = 0,
+				int damageTick = 0) =>
+				ChargeMiss.Evaluate(armed, dir, armedTarget,
+					target, now, dx, dy, vx, contactTick,
+					damageTick);
+			try
+			{
+				// Commitment arms; wind-up/slow/point-blank,
+				// wrong-way, off-level and cooldown do not.
+				Check("committed-pass-arms", Arm());
+				Check("slow-or-pointblank-no-arm",
+					!Arm(vx: 3f) && !Arm(dx: 30f, vx: 5f));
+				Check("wrong-way-or-offlevel-no-arm",
+					!Arm(vx: -5f) && !Arm(dy: 140f));
+				Check("flier-or-ranged-never-arms",
+					!Arm(ground: false) && !Arm(contact: false));
+				Check("cooldown-blocks-arm",
+					!Arm(now: 1100, cooldown: 1300) &&
+					Arm(now: 1300, cooldown: 1300));
+				// Clean miss: passed the target, still fast.
+				Check("clean-miss-recovers",
+					Eval() == ChargeMissOutcome.Recover);
+				Check("still-approaching-tracks",
+					Eval(dx: 120f) == ChargeMissOutcome.Tracking);
+				Check("barely-past-tracks",
+					Eval(dx: -20f) == ChargeMissOutcome.Tracking);
+				// Wall: stalled short of the target after real
+				// commitment recovers; an instant scrape does not.
+				Check("wall-stall-recovers",
+					Eval(dx: 90f, vx: 0.4f) ==
+						ChargeMissOutcome.Recover);
+				Check("instant-scrape-tracks",
+					Eval(now: 1003, dx: 180f, vx: 0.4f) ==
+						ChargeMissOutcome.Tracking);
+				// Hit is not a miss (#185 owns it); knockback
+				// during the pass already paid the counter.
+				Check("contact-hit-disarms",
+					Eval(contactTick: 1010) ==
+						ChargeMissOutcome.Disarm);
+				Check("knockback-disarms",
+					Eval(dx: 90f, vx: -3f, damageTick: 1012) ==
+						ChargeMissOutcome.Disarm);
+				Check("old-contact-does-not-void",
+					Eval(contactTick: 900, damageTick: 900) ==
+						ChargeMissOutcome.Recover);
+				// Two targets / another level / stale window:
+				// the read is void, skip rather than guess.
+				Check("target-swap-disarms",
+					Eval(target: 1) == ChargeMissOutcome.Disarm);
+				Check("level-drop-disarms",
+					Eval(dy: 200f) == ChargeMissOutcome.Disarm);
+				Check("window-expiry-disarms",
+					Eval(now: 1000 + ChargeMiss.WindowTicks + 1,
+						dx: 120f) == ChargeMissOutcome.Disarm);
+				Check("far-pass-tracks-not-recovers",
+					Eval(dx: -500f) == ChargeMissOutcome.Tracking);
+				// Counter window: brake then retreat, both
+				// inside the cooldown; next charge arms only
+				// at cooldown end (native cooldown preserved
+				// by construction -- nothing here rewrites it).
+				int start = 2000;
+				Check("brake-then-retreat-bounded",
+					ChargeMiss.BrakeTicks > 0 &&
+					ChargeMiss.RetreatTicks > 0 &&
+					ChargeMiss.RecoveryTicks ==
+						ChargeMiss.BrakeTicks +
+						ChargeMiss.RetreatTicks &&
+					ChargeMiss.RecoveryTicks <= 90);
+				Check("counter-window-inside-cooldown",
+					start + ChargeMiss.RecoveryTicks <
+						ChargeMiss.NextLegalCharge(start) &&
+					!Arm(now: start + ChargeMiss.RecoveryTicks,
+						cooldown: ChargeMiss.NextLegalCharge(start)) &&
+					Arm(now: ChargeMiss.NextLegalCharge(start),
+						cooldown: ChargeMiss.NextLegalCharge(start)));
+				// Full trace: arm, track, miss, recover once;
+				// repeated evaluation cannot re-fire because
+				// the caller clears the armed tick and the
+				// cooldown blocks re-arming.
+				int recoveries = 0, armedTick = 0, cooldown = 0;
+				for (int now = 3000; now < 3400; now++)
+				{
+					float dx = 260f - (now - 3000) * 8f;
+					if (armedTick == 0)
+					{
+						if (Arm(dx: dx, now: now,
+							cooldown: cooldown))
+							armedTick = now;
+						continue;
+					}
+					var outcome = Eval(armed: armedTick,
+						now: now, dx: dx);
+					if (outcome == ChargeMissOutcome.Recover)
+					{
+						recoveries++;
+						armedTick = 0;
+						cooldown =
+							ChargeMiss.NextLegalCharge(now);
+					}
+					else if (outcome ==
+						ChargeMissOutcome.Disarm)
+						armedTick = 0;
+				}
+				Check("trace-one-recovery-per-charge",
+					recoveries == 1);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"CHARGEMISSFIXTURE EXCEPTION {e}");
+			}
+			Log($"CHARGEMISSFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -6702,6 +6840,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (WoundMode) { RunWoundFixtures(); return; }
 			if (LastStandMode) { RunLastStandFixtures(); return; }
 			if (StrikeExitMode) { RunStrikeExitFixtures(); return; }
+			if (ChargeMissMode) { RunChargeMissFixtures(); return; }
 			if (StillnessMode) { RunStillnessFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
