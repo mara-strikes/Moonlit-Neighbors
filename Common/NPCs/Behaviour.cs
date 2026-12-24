@@ -929,6 +929,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		private bool woundExhausted;
 		private int chargeArmedTick;
 		private int chargeDir;
+		private int chargeTarget = -1;
+		// #184 recovery stage: 0 none 1 brake 2 retreat.
+		private int chargeStage;
 		private int contactTick;
 
 		// Stillness ambush (#186): pose phase/cooldown for
@@ -982,6 +985,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			woundExhausted = false;
 			chargeArmedTick = 0;
 			chargeDir = 0;
+			chargeTarget = -1;
+			chargeStage = 0;
 			contactTick = 0;
 			stillnessPhase = StillnessPhase.None;
 			stillnessUntilTick = 0;
@@ -1325,6 +1330,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			int now = (int)Main.GameUpdateCount;
 			contactTick = now;
 			chargeArmedTick = 0;
+			chargeTarget = -1;
 			if (!RestraintEligible(npc, out EnemyTraits traits))
 				return;
 			// Probe each opening before choosing (#185): the
@@ -1436,6 +1442,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				// wound reaction (#157).
 				restraintPhase = 0;
 				chargeArmedTick = 0;
+				chargeTarget = -1;
+				chargeStage = 0;
 				woundPhase = false;
 				woundHold = false;
 			woundLastStand = false;
@@ -1468,6 +1476,22 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				if (now < restraintUntilTick)
 					return;
+				if (restraintPhase == 3 && chargeStage == 1 &&
+					target != null)
+				{
+					// Brake spent (#184): one retreat step,
+					// then ordinary AI resumes. The counter
+					// window is brake + retreat together.
+					chargeStage = 2;
+					restraintUntilTick = now +
+						ChargeMiss.RetreatTicks;
+					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
+						target.Center, SteerGlobalNPC.MaxWeight,
+						ChargeMiss.RetreatTicks, 0f,
+						SteerPriority.High, SteerOwner.Behaviour);
+					npc.netUpdate = true;
+					return;
+				}
 				if (restraintPhase == 1 && woundHold && target != null)
 				{
 					// Brace over, hold ground (#157): keep the
@@ -1530,6 +1554,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					return;
 				}
 				restraintPhase = 0;
+				chargeStage = 0;
 				woundPhase = false;
 				woundHold = false;
 			woundLastStand = false;
@@ -1662,45 +1687,57 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 			lastHpFrac = hpFrac;
 
-			// Missed charge (#184): fast committed pass at the
-			// target, no contact, then past or stalled. Brake
-			// and step back; native momentum already finished.
-			if (target == null || now < restraintCooldownUntilTick ||
-				traits.Attack != AttackStyle.Contact)
+			// Missed charge (#184): pure ChargeMiss core arms
+			// on a fast committed ground pass and resolves
+			// hit / knockback / two-target / wall / clean
+			// miss. Recovery is a visible brake (hold the
+			// missed range, desired velocity ~0) then one
+			// retreat step; native momentum already finished
+			// and no timer, defense or attack changes.
+			if (target == null)
+			{
+				chargeArmedTick = 0;
+				chargeTarget = -1;
 				return;
+			}
 			float dx = target.Center.X - npc.Center.X;
-			float distTo = Math.Abs(dx);
+			float dy = npc.Center.Y - target.Center.Y;
 			if (chargeArmedTick == 0)
 			{
-				if (distTo < 340f && distTo > 40f &&
-					Math.Sign(npc.velocity.X) == Math.Sign(dx) &&
-					Math.Abs(npc.velocity.X) > 4.2f &&
-					Math.Abs(npc.Center.Y - target.Center.Y) < 90f)
+				if (ChargeMiss.ShouldArm(
+					traits.Movement == MovementFamily.Ground,
+					traits.Attack == AttackStyle.Contact,
+					dx, dy, npc.velocity.X, now,
+					restraintCooldownUntilTick))
 				{
 					chargeArmedTick = now;
 					chargeDir = Math.Sign(dx);
+					chargeTarget = target.whoAmI;
 				}
 				return;
 			}
-			bool passed = Math.Sign(dx) != chargeDir && distTo > 30f;
-			bool stalled = Math.Abs(npc.velocity.X) < 1.2f;
-			bool contacted = now - contactTick < 45;
-			if (now - chargeArmedTick > 90 || contacted)
-			{
-				chargeArmedTick = 0;
+			ChargeMissOutcome outcome = ChargeMiss.Evaluate(
+				chargeArmedTick, chargeDir, chargeTarget,
+				target.whoAmI, now, dx, dy, npc.velocity.X,
+				contactTick, lastAttackerTick);
+			if (outcome == ChargeMissOutcome.Tracking)
 				return;
-			}
-			if ((passed || stalled) && distTo < 380f)
-			{
-				chargeArmedTick = 0;
-				restraintPhase = 3;
-				restraintUntilTick = now + 50;
-				restraintCooldownUntilTick = now + 300;
-				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-					target.Center, SteerGlobalNPC.MaxWeight, 50, 0f,
-					SteerPriority.High, SteerOwner.Behaviour);
-				npc.netUpdate = true;
-			}
+			chargeArmedTick = 0;
+			chargeTarget = -1;
+			if (outcome != ChargeMissOutcome.Recover)
+				return;
+			restraintPhase = 3;
+			chargeStage = 1;
+			restraintUntilTick = now + ChargeMiss.BrakeTicks;
+			restraintCooldownUntilTick =
+				ChargeMiss.NextLegalCharge(now);
+			float brakeDist = Vector2.Distance(
+				npc.Center, target.Center);
+			SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+				target.Center, SteerGlobalNPC.MaxWeight,
+				ChargeMiss.BrakeTicks, Math.Max(brakeDist, 30f),
+				SteerPriority.High, SteerOwner.Behaviour);
+			npc.netUpdate = true;
 		}
 
 		// Local terrain patch for #186: a solid tile
