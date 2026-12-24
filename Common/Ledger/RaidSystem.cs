@@ -1341,6 +1341,14 @@ namespace MoonlitNeighbors.Common.Ledger
 
 			if (Retreating)
 			{
+				// Retreat withdraws the door objective on the
+				// tick seen (#134); the door block below is
+				// never reached while retreating, so without
+				// this the held objective outlived the raid
+				// role it belonged to.
+				if (doorObjective.Active)
+					Features.DoorChoice.Withdraw(
+						ref doorObjective);
 				retreatTicks++;
 				Vector2 away = npc.Center - Anchor;
 				if (away.LengthSquared() < 1f)
@@ -1378,8 +1386,9 @@ namespace MoonlitNeighbors.Common.Ledger
 			// Prefer does a barricaded door bend the advance.
 			// Selection and revalidation run on a phased 30-tick
 			// timer; withdrawal is not timed -- raid end, retreat
-			// (above) and turning the experiment off all clear
-			// the objective on the tick they are seen. Steering
+			// (above), turning the experiment off and a mid-raid
+			// switch to Calm all clear the objective on the tick
+			// they are seen. Steering
 			// is the same capped bias as the anchor advance and
 			// never touches a tile.
 			if (!doorPhased)
@@ -1397,8 +1406,10 @@ namespace MoonlitNeighbors.Common.Ledger
 				DoorChoiceSetting doorSetting = doorConfig == null
 					? DoorChoiceSetting.Inherit
 					: doorConfig.DoorChoiceFor(npc.type);
-				if (doorSetting != DoorChoiceSetting.Prefer
-					|| !RaidSystem.IsRaidActive)
+				if (Features.DoorChoice.MustWithdraw(
+					doorSetting, RaidSystem.IsRaidActive,
+					doorConfig != null && doorConfig.Level
+						== MoonlitNeighborsLevel.Calm))
 				{
 					Features.DoorChoice.Withdraw(ref doorObjective);
 				}
