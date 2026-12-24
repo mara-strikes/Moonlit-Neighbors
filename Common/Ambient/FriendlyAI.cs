@@ -2,6 +2,7 @@ using System;
 using MoonlitNeighbors.Common.Config;
 using Microsoft.Xna.Framework;
 using Terraria;
+using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.ModLoader;
 
@@ -39,6 +40,32 @@ namespace MoonlitNeighbors.Common.Ambient
 		private const int CalmReleaseTicks = 600;
 		private int _shelterLatched;
 		private int _calmTicks;
+		// Doorstep watch (#169) instance state: deadline and
+		// the critter being faced, identity-checked so slot
+		// reuse (either side) ends the watch instead of
+		// inheriting it.
+		private long _watchUntilTick;
+		private int _watchWhoAmI = -1;
+		private int _watchType;
+		private int _critterWhoAmI = -1;
+		private int _critterType;
+
+		private void ResetState()
+		{
+			_shelterLatched = 0;
+			_calmTicks = 0;
+			if (_watchWhoAmI >= 0)
+				DoorstepWatch.Release(_watchWhoAmI, _watchType,
+					(long)Main.GameUpdateCount);
+			_watchUntilTick = 0;
+			_watchWhoAmI = -1;
+			_critterWhoAmI = -1;
+		}
+
+		public override void SetDefaults(NPC npc) => ResetState();
+
+		public override void OnSpawn(NPC npc, IEntitySource source) =>
+			ResetState();
 
 		// Config instance cached once (#50), same reasoning as
 		// CritterWarnings: fields read live, instance stable.
@@ -64,6 +91,14 @@ namespace MoonlitNeighbors.Common.Ambient
 			{
 				if (_shelterLatched > 0 && TownLifeSystem.IsIndoors(npc))
 					SettleIndoors(npc);
+				// Doorstep watch yields the same tick an alert
+				// rises or the experiment is switched off live
+				// (#169); danger/player checks run on the
+				// think tick below, at most 10 ticks out.
+				if (_watchUntilTick > (long)Main.GameUpdateCount &&
+					(TownLifeSystem.IsAlert ||
+					Config == null || !Config.DoorstepWatchEnabled))
+					EndWatch(npc);
 				return;
 			}
 			var config = Config;
@@ -128,6 +163,188 @@ namespace MoonlitNeighbors.Common.Ambient
 			if (!shelterOnly && !calm && TownLifeSystem.IsAlert
 				&& _shelterLatched == 0)
 				ApplySpacing(npc);
+
+			// Doorstep watch (#169): facing only, and only
+			// when nothing above wants this NPC: no shelter,
+			// no latch, no alert, no local danger, daytime.
+			// ShelterOnly/Vanilla and Calm never reach the
+			// lookup; the pure decision re-checks every yield.
+			bool watchEligible = !shelterOnly && !calm &&
+				!wantShelter && _shelterLatched == 0 &&
+				!TownLifeSystem.IsAlert && !localDanger &&
+				Main.dayTime && config != null &&
+				config.AllowsDoorstepWatch(npc.type);
+			if (watchEligible)
+				UpdateDoorstepWatch(npc);
+			else if (_watchUntilTick > 0)
+				EndWatch(npc);
+		}
+
+		private void EndWatch(NPC npc)
+		{
+			if (_watchWhoAmI >= 0)
+				DoorstepWatch.Release(_watchWhoAmI, _watchType,
+					(long)Main.GameUpdateCount);
+			_watchUntilTick = 0;
+			_watchWhoAmI = -1;
+			_critterWhoAmI = -1;
+		}
+
+		// One think of doorstep watch. While a watch runs,
+		// re-validate the same critter (identity + range)
+		// and keep facing it; position and velocity are
+		// never written, doors are never touched, so
+		// housing, path, shop access, conversation and
+		// schedules stay vanilla's. Starting a watch needs
+		// the town-wide one-watcher gate, so a crowded
+		// town never turns in sync.
+		private void UpdateDoorstepWatch(NPC npc)
+		{
+			long now = (long)Main.GameUpdateCount;
+			bool playerNear = PlayerInteracting(npc);
+			if (_watchUntilTick > now)
+			{
+				NPC critter = _critterWhoAmI >= 0 &&
+					_critterWhoAmI < Main.maxNPCs
+					? Main.npc[_critterWhoAmI] : null;
+				bool stillThere = critter != null &&
+					critter.active &&
+					critter.type == _critterType;
+				var held = DoorstepWatch.Evaluate(
+					new DoorstepWatchInput
+					{
+						Enabled = true, Server = true,
+						Housed = !npc.homeless,
+					Idle = Math.Abs(npc.velocity.X) < 0.5f,
+						PlayerInteracting = playerNear,
+						CritterPresent = stillThere,
+						CritterDx = stillThere
+							? critter.Center.X - npc.Center.X : 0f,
+						CritterDy = stillThere
+							? critter.Center.Y - npc.Center.Y : 0f,
+						ChecksUsed = 1,
+					});
+				if (!held.Active ||
+					!DoorstepWatch.IsHolder(npc.whoAmI,
+						npc.type, now))
+				{
+					EndWatch(npc);
+					return;
+				}
+				npc.direction = held.FaceDirection;
+				npc.spriteDirection = held.FaceDirection;
+				return;
+			}
+			if (_watchUntilTick > 0)
+				EndWatch(npc); // expired: start the cooldown
+			bool idle = npc.collideY &&
+				Math.Abs(npc.velocity.X) < 0.5f &&
+				Math.Abs(npc.velocity.Y) < 0.5f;
+			int checksUsed = 0;
+			NPC found = idle && !npc.homeless && !playerNear
+				? NearestDoorstepCritter(npc, out checksUsed)
+				: null;
+			var decision = DoorstepWatch.Evaluate(
+				new DoorstepWatchInput
+				{
+					Enabled = true, Server = true,
+					Housed = !npc.homeless, Idle = idle,
+					PlayerInteracting = playerNear,
+					CritterPresent = found != null,
+					CritterDx = found != null
+						? found.Center.X - npc.Center.X : 0f,
+					CritterDy = found != null
+						? found.Center.Y - npc.Center.Y : 0f,
+					ChecksUsed = checksUsed,
+				});
+			if (!decision.Active ||
+				!DoorstepWatch.TryBegin(npc.whoAmI, npc.type,
+					now, decision.DurationTicks))
+				return;
+			_watchUntilTick = now + decision.DurationTicks;
+			_watchWhoAmI = npc.whoAmI;
+			_watchType = npc.type;
+			_critterWhoAmI = found.whoAmI;
+			_critterType = found.type;
+			npc.direction = decision.FaceDirection;
+			npc.spriteDirection = decision.FaceDirection;
+		}
+
+		// A player at the NPC is interacting with it: shop,
+		// conversation or just standing in the doorway. Any
+		// of those preempts the watch whole. Bounded by the
+		// player list, early-out on the first near player.
+		private static bool PlayerInteracting(NPC npc)
+		{
+			const float rangeSq = 6f * 16f * 6f * 16f;
+			for (int i = 0; i < Main.maxPlayers; i++)
+			{
+				Player player = Main.player[i];
+				if (player == null || !player.active || player.dead)
+					continue;
+				if (Vector2.DistanceSquared(player.Center,
+					npc.Center) < rangeSq)
+					return true;
+			}
+			return false;
+		}
+
+		// Capped critter lookup: at most DoorstepWatch.
+		// MaxChecks slots examined per think, starting from
+		// a rotating offset so no fixed slice of the NPC
+		// list is privileged and no think ever walks the
+		// whole population. Ground critters only (grazing
+		// or passing at the door); unknown/modded types,
+		// town pets and statue-spawned decor are left
+		// alone, matching CritterWarnings' allowlist rule.
+		private static NPC NearestDoorstepCritter(NPC npc,
+			out int checksUsed)
+		{
+			checksUsed = 0;
+			NPC best = null;
+			float bestSq = float.MaxValue;
+			int start = (int)(((long)Main.GameUpdateCount / 10 +
+				npc.whoAmI * 31L) % Main.maxNPCs);
+			for (int n = 0; n < DoorstepWatch.MaxChecks; n++)
+			{
+				NPC other = Main.npc[(start + n) % Main.maxNPCs];
+				checksUsed++;
+				if (!other.active || other.townNPC ||
+					other.life <= 0 || !IsDoorstepCritter(other.type))
+					continue;
+				float dx = other.Center.X - npc.Center.X;
+				float dy = other.Center.Y - npc.Center.Y;
+				if (Math.Abs(dx) > DoorstepWatch.MaxDxPx ||
+					Math.Abs(dy) > DoorstepWatch.MaxDyPx)
+					continue;
+				float distSq = dx * dx + dy * dy;
+				if (distSq < bestSq)
+				{
+					bestSq = distSq;
+					best = other;
+				}
+			}
+			return best;
+		}
+
+		private static bool IsDoorstepCritter(int type)
+		{
+			switch (type)
+			{
+				case NPCID.Bunny:
+				case NPCID.Squirrel:
+				case NPCID.Mouse:
+				case NPCID.Frog:
+				case NPCID.Duck:
+				case NPCID.Penguin:
+				case NPCID.Crab:
+				case NPCID.Grasshopper:
+				case NPCID.LadyBug:
+				case NPCID.Turtle:
+					return true;
+				default:
+					return false;
+			}
 		}
 
 		// Nearest hostile close enough to be this NPC's problem.
