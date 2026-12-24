@@ -1,6 +1,7 @@
 using System;
 using Microsoft.Xna.Framework;
 using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Features;
 using Terraria;
 using Terraria.DataStructures;
 using Terraria.ID;

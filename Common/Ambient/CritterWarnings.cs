@@ -394,7 +394,7 @@ namespace MoonlitNeighbors.Common.Ambient
 			out int tileX, out int tileY)
 		{
 			tileX = (int)(npc.Center.X / 16f);
-			tileY = (int)((npc.Bottom + 1f) / 16f);
+			tileY = (int)((npc.Bottom.Y + 1f) / 16f);
 			if (tileX < 0 || tileY < 0 ||
 				tileX >= Main.maxTilesX || tileY >= Main.maxTilesY)
 				return GrazeSurface.None;
