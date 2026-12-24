@@ -286,6 +286,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				Array.Clear(FarClaimed, 0, FarClaimed.Length);
 			farStartSlot = 0;
 			ResetPackAlarm();
+			RushGap.Clear(); // #189 reservations die with the world
 		}
 
 		private static void ResetPackAlarm()
@@ -933,6 +934,19 @@ namespace MoonlitNeighbors.Common.NPCs
 		// #184 recovery stage: 0 none 1 brake 2 retreat.
 		private int chargeStage;
 		private int contactTick;
+		// Extra-rush reservation (#189): a lunge-bound brace
+		// first reserves the target through RushGap. Held
+		// from brace start to lunge end; pending while
+		// queued (ordinary behaviour meanwhile, polled per
+		// tick). rushTarget is the reserved player, kept
+		// across a target swap so release always finds the
+		// right slot; cleared on invalidation/slot reuse.
+		private bool rushPending;
+		private bool rushHeld;
+		private int rushTarget = -1;
+		private int rushPendingSince;
+		private WoundAction rushAction;
+		private bool rushWoundPhase;
 
 		// Stillness ambush (#186): pose phase/cooldown for
 		// the pure Stillness core. Per-NPC instance state,
@@ -988,6 +1002,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			chargeTarget = -1;
 			chargeStage = 0;
 			contactTick = 0;
+			rushPending = false;
+			rushHeld = false;
+			rushTarget = -1;
+			rushPendingSince = 0;
+			rushWoundPhase = false;
 			stillnessPhase = StillnessPhase.None;
 			stillnessUntilTick = 0;
 			stillnessCooldownUntilTick = 0;
@@ -996,9 +1015,17 @@ namespace MoonlitNeighbors.Common.NPCs
 			stillnessAnchor = Vector2.Zero;
 		}
 
-		public override void SetDefaults(NPC npc) => ResetState();
+		public override void SetDefaults(NPC npc)
+		{
+			ReleaseRush(npc, (int)Main.GameUpdateCount);
+			ResetState();
+		}
 
-		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
+		public override void OnSpawn(NPC npc, IEntitySource source)
+		{
+			ReleaseRush(npc, (int)Main.GameUpdateCount);
+			ResetState();
+		}
 
 		public Intelligence Tier => tier;
 		public bool Released => released;
@@ -1252,6 +1279,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// A charging actor despawning frees its rush
+			// reservation (gap still applies, #189).
+			ReleaseRush(npc, (int)Main.GameUpdateCount);
 			bool wasLeader = npc.GetGlobalNPC<MoraleGlobalNPC>().IsLeader ||
 				npc.GetGlobalNPC<RaidNPC>().IsLeader;
 			if (!wasLeader)
@@ -1427,6 +1457,94 @@ namespace MoonlitNeighbors.Common.NPCs
 			return true;
 		}
 
+		// Extra-rush reservation (#189). Only the voluntary
+		// brace-then-lunge is gated: native attacks run
+		// untouched, bosses never pass RestraintEligible,
+		// and panic/flee/Calm return before any request,
+		// so escape is never delayed. A queued enemy keeps
+		// ordinary behaviour and polls; the brace (and its
+		// frozen anchor) starts only on grant, so waiting
+		// never stale-dates the sidestep window and grants
+		// cannot burst -- RushGap serializes holder + gap.
+		private void ReleaseRush(NPC npc, int now)
+		{
+			if (rushTarget >= 0 && (rushPending || rushHeld))
+				RushGap.Release(rushTarget, npc.whoAmI, now);
+			rushPending = false;
+			rushHeld = false;
+			rushTarget = -1;
+		}
+
+		private static int RushReserveTicks(WoundAction action,
+			bool woundPhase) =>
+			(woundPhase ? WoundResponse.BraceTicksFor(action)
+				: 45) + WoundResponse.CommitTicksFor(action);
+
+		// Brace start for a granted rush: same steer,
+		// weights and timing as the pre-#189 sites.
+		private void StartRushBrace(NPC npc, Player target,
+			int now, WoundAction action, bool wound)
+		{
+			woundPhase = wound;
+			woundHold = false;
+			woundLastStand =
+				action == WoundAction.LastStand;
+			woundExhausted = false;
+			restraintAnchor = target.Center;
+			int braceTicks = wound
+				? WoundResponse.BraceTicksFor(action) : 45;
+			restraintPhase = 1;
+			restraintUntilTick = now + braceTicks;
+			if (!wound)
+				restraintCooldownUntilTick = now + 420;
+			float dist = Vector2.Distance(
+				npc.Center, target.Center);
+			SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+				target.Center, SteerGlobalNPC.MaxWeight,
+				braceTicks, Math.Max(dist, 90f),
+				SteerPriority.High, SteerOwner.Behaviour);
+			rushPending = false;
+			rushHeld = true;
+			rushTarget = target.whoAmI;
+			npc.netUpdate = true;
+		}
+
+		// True when the brace started this tick. Queued
+		// records the pending rush for the per-tick poll;
+		// denied consumes the episode (ordinary behaviour).
+		private bool RequestRush(NPC npc, Player target,
+			int now, WoundAction action, bool wound)
+		{
+			RushVerdict verdict = RushGap.TryRequest(
+				target.whoAmI, npc.whoAmI, now,
+				RushReserveTicks(action, wound));
+			if (verdict == RushVerdict.Granted)
+			{
+				StartRushBrace(npc, target, now, action, wound);
+				return true;
+			}
+			if (verdict == RushVerdict.Queued)
+			{
+				// Re-polls keep the original wait start:
+				// expiry bounds the whole wait, not each poll.
+				if (!rushPending || rushTarget != target.whoAmI)
+					rushPendingSince = now;
+				rushPending = true;
+				rushHeld = false;
+				rushTarget = target.whoAmI;
+				rushAction = action;
+				rushWoundPhase = wound;
+			}
+			else
+			{
+				// Denied (queue full): no pending rush.
+				rushPending = false;
+				rushHeld = false;
+				rushTarget = -1;
+			}
+			return false;
+		}
+
 		// Per-tick but field-cheap: velocity/hp reads only,
 		// steer orders on phase changes. Runs before the
 		// 20-tick think so a charge pass is actually seen.
@@ -1444,6 +1562,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				chargeArmedTick = 0;
 				chargeTarget = -1;
 				chargeStage = 0;
+				ReleaseRush(npc, now);
 				woundPhase = false;
 				woundHold = false;
 			woundLastStand = false;
@@ -1454,9 +1573,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Live disable of the #157 experiment cleans up a
 			// choice-driven phase mid-flight; the inherited
 			// restraint phases are existing behaviour and finish.
-			if (woundPhase && !WoundResponse.Enabled)
+			if ((woundPhase || (rushPending && rushWoundPhase)) &&
+				!WoundResponse.Enabled)
 			{
 				restraintPhase = 0;
+				ReleaseRush(npc, now);
 				woundPhase = false;
 				woundHold = false;
 			woundLastStand = false;
@@ -1468,6 +1589,35 @@ namespace MoonlitNeighbors.Common.NPCs
 			Player target = TargetPlayer(npc);
 			if (WoundResponse.Rearmed(hpFrac))
 				woundEpisodeDone = false;
+
+			// Queued rush poll (#189): ordinary behaviour
+			// ran meanwhile; grant starts the brace now.
+			// Target swap, a vanished target, or a wait past
+			// expiry invalidates the pending rush instead of
+			// firing it stale. Denied after expiry is the
+			// same consumption. Falling through on Queued
+			// keeps native AI and charge-miss reads live.
+			if (rushPending && restraintPhase == 0)
+			{
+				if (target == null ||
+					target.whoAmI != rushTarget ||
+					now - rushPendingSince >=
+						RushGapGate.WaitExpiryTicks)
+				{
+					ReleaseRush(npc, now);
+				}
+				else if (RequestRush(npc, target, now,
+					rushAction, rushWoundPhase))
+				{
+					lastHpFrac = hpFrac;
+					return;
+				}
+				else if (!rushPending)
+				{
+					// Denied: episode consumed.
+					rushTarget = -1;
+				}
+			}
 
 			// Phase progression (#157/#188): brace, then the
 			// committed lunge or the tired step back. One
@@ -1546,6 +1696,9 @@ namespace MoonlitNeighbors.Common.NPCs
 							? WoundAction.LastStand
 							: WoundAction.Berserk);
 					restraintPhase = 3;
+					// Rush spent: release starts the #189 gap
+					// before the next grant around this player.
+					ReleaseRush(npc, now);
 					restraintUntilTick = now + recoveryTicks;
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
 						target.Center, 0.28f, recoveryTicks, 0f,
@@ -1555,6 +1708,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				}
 				restraintPhase = 0;
 				chargeStage = 0;
+				ReleaseRush(npc, now);
 				woundPhase = false;
 				woundHold = false;
 			woundLastStand = false;
@@ -1621,11 +1775,24 @@ namespace MoonlitNeighbors.Common.NPCs
 					else
 					{
 						// Berserk / LastStand brace, then commit
-						// toward the perceived point frozen here
-						// (sidestepping the brace works); Hold
-						// braces, then holds range; Exhausted
-						// braces with no anchor, then gives
-						// ground. LastStand's brace is longer.
+						// toward the perceived point frozen at
+						// brace start (sidestepping the brace
+						// works), gated by the #189 rush
+						// reservation: queued enemies keep
+						// ordinary behaviour until granted.
+						// Hold braces, then holds range;
+						// Exhausted braces with no anchor,
+						// then gives ground -- neither is a
+						// rush, so neither reserves. LastStand's
+						// brace is longer.
+						if (WoundResponse.IsLunge(action) &&
+							target != null)
+						{
+							RequestRush(npc, target, now,
+								action, wound: true);
+						}
+						else
+						{
 						woundPhase = true;
 						woundHold =
 							action == WoundAction.HoldGround;
@@ -1650,6 +1817,7 @@ namespace MoonlitNeighbors.Common.NPCs
 								Math.Max(braceDist, 90f),
 								SteerPriority.High,
 								SteerOwner.Behaviour);
+						}
 					}
 					npc.netUpdate = true;
 					lastHpFrac = hpFrac;
@@ -1672,7 +1840,18 @@ namespace MoonlitNeighbors.Common.NPCs
 						PanicMode.Frenzy ||
 					(tier == Intelligence.Instinct &&
 					 Main.rand.NextFloat() < 0.5f);
-				restraintAnchor = berserk ? target.Center : Vector2.Zero;
+				// Lunge-bound inherited brace reserves the
+				// target first (#189); the hold-ground brace
+				// is not a rush and stays ungated.
+				if (berserk)
+				{
+					RequestRush(npc, target, now,
+						WoundAction.Berserk, wound: false);
+					npc.netUpdate = true;
+					lastHpFrac = hpFrac;
+					return;
+				}
+				restraintAnchor = Vector2.Zero;
 				restraintPhase = 1;
 				restraintUntilTick = now + 45;
 				restraintCooldownUntilTick = now + 420;

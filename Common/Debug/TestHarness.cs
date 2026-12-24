@@ -64,6 +64,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_STRIKEEXIT") == "1";
 		private static bool ChargeMissMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_CHARGEMISS") == "1";
+		private static bool RushGapMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_RUSHGAP") == "1";
 		private static bool StillnessMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_STILLNESS") == "1";
 		private static bool WatchExpiryMode =>
@@ -88,7 +90,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || StillnessMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
 			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
@@ -1398,6 +1400,177 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"CHARGEMISSFIXTURE EXCEPTION {e}");
 			}
 			Log($"CHARGEMISSFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #189 rush-gap fixtures: pure RushGapGate calls, no
+		// live fight. Reserve = brace 45 + commit 35 = 80.
+		// Reports overlap, wait times, native attack counts
+		// (modelled ungated: every attacker keeps its native
+		// cadence whether queued or not) and recovery gaps
+		// for solo, six attackers, two split players and a
+		// charging actor despawning mid-rush.
+		private static void RunRushGapFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"RUSHGAPFIXTURE PASS {name}"); }
+				else { fail++; Log($"RUSHGAPFIXTURE FAIL {name}"); }
+			}
+			const int Reserve = 80;
+			try
+			{
+				// Solo: granted at once, no queue, release
+				// starts exactly the brief gap.
+				var solo = new RushGapGate();
+				Check("solo-granted-at-once",
+					solo.TryRequest(0, 10, 1000, Reserve) ==
+						RushVerdict.Granted &&
+					solo.ActiveNpc(0) == 10 &&
+					solo.QueuedCount(0) == 0);
+				solo.Release(0, 10, 1080);
+				Check("solo-gap-after-release",
+					solo.GapUntil(0) ==
+						1080 + RushGapGate.GapTicks &&
+					solo.TryRequest(0, 11, 1080, Reserve) ==
+						RushVerdict.Queued &&
+					solo.TryRequest(0, 11,
+						1080 + RushGapGate.GapTicks, Reserve) ==
+						RushVerdict.Granted);
+
+				// Six attackers, one player, all asking at
+				// t=0; each holder releases at grant+Reserve,
+				// waiters poll every tick. Native attacks are
+				// counted on a fixed 30-tick cadence for all
+				// six regardless of queue state.
+				var gate = new RushGapGate();
+				int[] grants = new int[6];
+				for (int i = 0; i < 6; i++) grants[i] = -1;
+				int nativeAttacks = 0, maxOverlap = 0;
+				int holder = -1, holderUntil = -1;
+				for (int now = 0; now < 700; now++)
+				{
+					if (now % 30 == 0) nativeAttacks += 6;
+					if (holder >= 0 && now >= holderUntil)
+					{
+						gate.Release(0, holder, now);
+						holder = -1;
+					}
+					for (int npc = 0; npc < 6; npc++)
+					{
+						if (grants[npc] >= 0) continue;
+						if (gate.TryRequest(0, npc, now,
+								Reserve) == RushVerdict.Granted)
+						{
+							grants[npc] = now;
+							holder = npc;
+							holderUntil = now + Reserve;
+						}
+					}
+					int overlap = gate.ActiveNpc(0) >= 0 ? 1 : 0;
+					if (overlap > maxOverlap)
+						maxOverlap = overlap;
+				}
+				int step = Reserve + RushGapGate.GapTicks;
+				bool schedule = true;
+				for (int i = 0; i < 6; i++)
+					schedule &= grants[i] == i * step;
+				Log($"RUSHGAPFIXTURE six grants=" +
+					string.Join(",", grants) +
+					$" overlap={maxOverlap}" +
+					$" native={nativeAttacks}" +
+					$" gap={RushGapGate.GapTicks}");
+				Check("six-staggered-fifo-no-burst", schedule);
+				Check("six-overlap-never-above-one",
+					maxOverlap == 1);
+				Check("six-native-attacks-ungated",
+					nativeAttacks == 6 * 24);
+				Check("six-waits-bounded-by-expiry",
+					grants[5] < RushGapGate.WaitExpiryTicks);
+
+				// Two split players: independent slots, both
+				// rush at once, neither queues behind the
+				// other player's crowd.
+				var split = new RushGapGate();
+				Check("split-players-independent",
+					split.TryRequest(0, 20, 0, Reserve) ==
+						RushVerdict.Granted &&
+					split.TryRequest(1, 21, 0, Reserve) ==
+						RushVerdict.Granted &&
+					split.TryRequest(0, 22, 0, Reserve) ==
+						RushVerdict.Queued &&
+					split.TryRequest(1, 22, 0, Reserve) ==
+						RushVerdict.Queued);
+
+				// Charging actor despawns mid-rush: release
+				// frees the slot but the gap still runs, so
+				// the replacement cannot rush instantly; the
+				// queued head is next, a newcomer cannot jump
+				// it even after the gap.
+				var despawn = new RushGapGate();
+				despawn.TryRequest(0, 30, 0, Reserve);
+				despawn.TryRequest(0, 31, 0, Reserve);
+				despawn.Release(0, 30, 30);
+				Check("despawn-gap-still-applies",
+					despawn.TryRequest(0, 31, 30, Reserve) ==
+						RushVerdict.Queued &&
+					despawn.TryRequest(0, 32,
+						30 + RushGapGate.GapTicks, Reserve) ==
+						RushVerdict.Queued &&
+					despawn.TryRequest(0, 31,
+						30 + RushGapGate.GapTicks, Reserve) ==
+						RushVerdict.Granted);
+
+				// Bounded queue: holder + MaxQueued waiters,
+				// the next is denied (ordinary behaviour),
+				// and an expired waiter stops blocking.
+				var bound = new RushGapGate();
+				bound.TryRequest(0, 40, 0, Reserve);
+				bool queuedAll = true;
+				for (int i = 0; i < RushGapGate.MaxQueued; i++)
+					queuedAll &= bound.TryRequest(0, 41 + i,
+						0, Reserve) == RushVerdict.Queued;
+				Check("queue-bounded-denies-overflow",
+					queuedAll &&
+					bound.TryRequest(0, 99, 0, Reserve) ==
+						RushVerdict.Denied);
+				int after = RushGapGate.WaitExpiryTicks + 1;
+				bound.Release(0, 40, after);
+				Check("expired-waiters-do-not-block",
+					bound.TryRequest(0, 99,
+						after + RushGapGate.GapTicks,
+						Reserve) == RushVerdict.Granted &&
+					bound.QueuedCount(0) == 0);
+
+				// Holder expiry without release (missed
+				// despawn): slot frees, gap runs from the
+				// reservation end. Stranger release is a
+				// no-op and manufactures no gap.
+				var lapse = new RushGapGate();
+				lapse.TryRequest(0, 50, 0, Reserve);
+				lapse.Release(0, 51, 10);
+				Check("stranger-release-no-gap",
+					lapse.GapUntil(0) == 0 &&
+					lapse.ActiveNpc(0) == 50);
+				lapse.TryRequest(0, 51, Reserve, Reserve);
+				Check("lapsed-holder-gap-from-reserve-end",
+					lapse.GapUntil(0) ==
+						Reserve + RushGapGate.GapTicks &&
+					lapse.TryRequest(0, 51,
+						Reserve + RushGapGate.GapTicks,
+						Reserve) == RushVerdict.Granted);
+				Check("bad-ids-denied",
+					lapse.TryRequest(-1, 1, 0, Reserve) ==
+						RushVerdict.Denied &&
+					lapse.TryRequest(0, -1, 0, Reserve) ==
+						RushVerdict.Denied);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"RUSHGAPFIXTURE EXCEPTION {e}");
+			}
+			Log($"RUSHGAPFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -6841,6 +7014,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (LastStandMode) { RunLastStandFixtures(); return; }
 			if (StrikeExitMode) { RunStrikeExitFixtures(); return; }
 			if (ChargeMissMode) { RunChargeMissFixtures(); return; }
+			if (RushGapMode) { RunRushGapFixtures(); return; }
 			if (StillnessMode) { RunStillnessFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
