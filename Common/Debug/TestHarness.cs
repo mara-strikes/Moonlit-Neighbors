@@ -62,6 +62,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_LASTSTAND") == "1";
 		private static bool StrikeExitMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_STRIKEEXIT") == "1";
+		private static bool StillnessMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_STILLNESS") == "1";
 		private static bool WatchExpiryMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHEXPIRY") == "1";
 		private static bool WatchFacingMode =>
@@ -84,7 +86,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
 			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
@@ -1258,6 +1260,153 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"STRIKEEXITFIXTURE EXCEPTION {e}");
 			}
 			Log($"STRIKEEXITFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #186 stillness fixtures: pure Stillness calls, no
+		// live scene. Covered/exposed, missing light data,
+		// early discovery (hit / light / close approach),
+		// timeout through the cue into ordinary pursuit,
+		// and every yield. Ordinary vs ultrawide captures
+		// and spot-and-interrupt in a real scene stay rig
+		// observations, not fixture claims: the core has no
+		// camera input at all, which is the point.
+		private static void RunStillnessFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"STILLNESSFIXTURE PASS {name}"); }
+				else { fail++; Log($"STILLNESSFIXTURE FAIL {name}"); }
+			}
+			StillnessStep E(bool enabled = true, bool calm = false,
+				bool server = true, bool eligible = true,
+				bool released = false, bool hasTarget = true,
+				float dist = 320f, bool cover = true,
+				bool lightPresent = true, float light = 0.1f,
+				bool hit = false,
+				StillnessPhase phase = StillnessPhase.None,
+				int until = 0, int now = 1000, int cooldown = 0) =>
+				Stillness.Evaluate(new StillnessInput
+				{
+					Enabled = enabled, CalmLevel = calm,
+					Server = server, Eligible = eligible,
+					VanillaReleased = released,
+					HasTarget = hasTarget, TargetDistance = dist,
+					CoverAdjacent = cover,
+					LightPresent = lightPresent, LightValue = light,
+					HitSinceStart = hit, Phase = phase,
+					PhaseUntilTick = until, Now = now,
+					CooldownUntilTick = cooldown,
+				});
+			try
+			{
+				StillnessStep start = E();
+				Check("covered-starts-hold",
+					start.Action == StillnessAction.StartHold &&
+					start.Phase == StillnessPhase.Holding &&
+					start.PhaseUntilTick == 1000 + Stillness.HoldTicks);
+				Check("exposed-refuses",
+					E(light: 0.6f).Action == StillnessAction.None);
+				Check("missing-light-refuses",
+					E(lightPresent: false).Action ==
+						StillnessAction.None);
+				Check("no-cover-refuses",
+					E(cover: false).Action == StillnessAction.None);
+				Check("distance-window-refuses",
+					E(dist: 100f).Action == StillnessAction.None &&
+					E(dist: 900f).Action == StillnessAction.None);
+				Check("yields-refuse",
+					E(enabled: false).Action == StillnessAction.None &&
+					E(calm: true).Action == StillnessAction.None &&
+					E(server: false).Action == StillnessAction.None &&
+					E(released: true).Action == StillnessAction.None &&
+					E(eligible: false).Action == StillnessAction.None &&
+					E(hasTarget: false).Action == StillnessAction.None);
+				Check("cooldown-refuses-then-allows",
+					E(now: 1000, cooldown: 1001).Action ==
+						StillnessAction.None &&
+					E(now: 1001, cooldown: 1001).Action ==
+						StillnessAction.StartHold);
+				Check("hold-continues",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100).Action == StillnessAction.Hold);
+				Check("early-hit-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, hit: true).Action ==
+						StillnessAction.Break);
+				Check("light-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, light: 0.8f).Action ==
+						StillnessAction.Break);
+				Check("missing-light-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, lightPresent: false).Action ==
+						StillnessAction.Break);
+				Check("close-discovery-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, dist: 120f).Action ==
+						StillnessAction.Break);
+				Check("cover-lost-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, cover: false).Action ==
+						StillnessAction.Break);
+				Check("live-disable-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, enabled: false).Action ==
+						StillnessAction.Break);
+				StillnessStep cue = E(phase: StillnessPhase.Holding,
+					until: 1150, now: 1150);
+				Check("timeout-starts-cue",
+					cue.Action == StillnessAction.StartCue &&
+					cue.Phase == StillnessPhase.Cue &&
+					cue.PhaseUntilTick == 1150 + Stillness.CueTicks);
+				Check("cue-continues",
+					E(phase: StillnessPhase.Cue, until: 1170,
+						now: 1160).Action == StillnessAction.Cue);
+				StillnessStep pursue = E(phase: StillnessPhase.Cue,
+					until: 1170, now: 1170);
+				Check("cue-then-pursue-cooldown",
+					pursue.Action == StillnessAction.Pursue &&
+					pursue.Phase == StillnessPhase.None &&
+					pursue.CooldownUntilTick ==
+						1170 + Stillness.CooldownTicks);
+				Check("hit-during-cue-breaks",
+					E(phase: StillnessPhase.Cue, until: 1170,
+						now: 1160, hit: true).Action ==
+						StillnessAction.Break);
+				// Full trace: one pose per cooldown, cue
+				// always between hold and pursuit.
+				StillnessPhase phase = StillnessPhase.None;
+				int until = 0, cooldown = 0, poses = 0, cues = 0;
+				for (int now = 1000; now < 1770; now++)
+				{
+					StillnessStep step = E(phase: phase,
+						until: until, now: now, cooldown: cooldown);
+					if (step.Action == StillnessAction.StartHold)
+						poses++;
+					if (step.Action == StillnessAction.StartCue)
+						cues++;
+					phase = step.Phase;
+					until = step.PhaseUntilTick;
+					cooldown = step.CooldownUntilTick;
+				}
+				Check("trace-one-pose-per-cooldown",
+					poses == 1 && cues == 1);
+				Check("bounded-durations",
+					Stillness.CueTicks > 0 &&
+					Stillness.CueTicks < Stillness.HoldTicks &&
+					Stillness.HoldTicks <= 300 &&
+					Stillness.CooldownTicks > Stillness.HoldTicks &&
+					Stillness.MinTargetDistance > 0f &&
+					Stillness.MaxTargetDistance >
+						Stillness.MinTargetDistance);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"STILLNESSFIXTURE EXCEPTION {e}");
+			}
+			Log($"STILLNESSFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -6553,6 +6702,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (WoundMode) { RunWoundFixtures(); return; }
 			if (LastStandMode) { RunLastStandFixtures(); return; }
 			if (StrikeExitMode) { RunStrikeExitFixtures(); return; }
+			if (StillnessMode) { RunStillnessFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }

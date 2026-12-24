@@ -610,6 +610,14 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CombatRestraintEnabled;
 
+		// Stillness ambush (#186): a cunning ground creature
+		// pauses visible against cover in cached darkness,
+		// cues with a slight turn/step, then pursues
+		// ordinarily. Light or an early hit breaks the
+		// pose. Ships disabled; off is exactly vanilla.
+		[DefaultValue(false)]
+		public bool StillnessAmbushEnabled;
+
 		// Wound response experiment (#157/#188): per-type injury
 		// choice (Inherit / Off / Hold ground / Flee / Berserk /
 		// Last stand / Exhausted)
