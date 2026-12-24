@@ -66,6 +66,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_CHARGEMISS") == "1";
 		private static bool RushGapMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RUSHGAP") == "1";
+		private static bool PhaseYieldMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_PHASEYIELD") == "1";
 		private static bool StillnessMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_STILLNESS") == "1";
 		private static bool WatchExpiryMode =>
@@ -90,7 +92,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || StillnessMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || PhaseYieldMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
 			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
@@ -1400,6 +1402,107 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"CHARGEMISSFIXTURE EXCEPTION {e}");
 			}
 			Log($"CHARGEMISSFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #174 phase-yield fixtures: pure PhaseYield calls,
+		// no live fight. Models one actor alternating
+		// normal movement, a scripted dash, invulnerability
+		// and recovery while a same-type sibling stays
+		// active, plus slot reuse, two requests, expiry,
+		// early release (disable) and an author opt-out /
+		// player Vanilla release landing during the pause.
+		// The live instance-identity, registration and
+		// client gates sit in RequestPhaseYield and need
+		// the rig; the deadline arithmetic pinned here is
+		// the part every caller shares.
+		private static void RunPhaseYieldFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"PHASEYIELDFIXTURE PASS {name}"); }
+				else { fail++; Log($"PHASEYIELDFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// Normal movement, then the scripted dash
+				// asks for 90 ticks at t=1000.
+				int actor = 0, sibling = 0;
+				Check("dash-yield-accepted",
+					PhaseYield.TryApply(actor, 1000, 90,
+						out actor) && actor == 1090 &&
+					PhaseYield.IsYieldedAt(actor, 1000) &&
+					PhaseYield.IsYieldedAt(actor, 1089) &&
+					!PhaseYield.IsYieldedAt(actor, 1090));
+				// Same-type sibling never yielded.
+				Check("sibling-stays-active",
+					!PhaseYield.IsYieldedAt(sibling, 1045) &&
+					PhaseYield.ResumeAllowed(sibling, 1045,
+						true, false, false));
+				// Two requests: a shorter second request
+				// cannot shorten the announced suspension;
+				// a longer one extends it (invulnerability
+				// into recovery).
+				Check("second-request-never-shortens",
+					PhaseYield.TryApply(actor, 1030, 10,
+						out int shorter) && shorter == 1090);
+				Check("second-request-extends",
+					PhaseYield.TryApply(actor, 1030, 120,
+						out actor) && actor == 1150);
+				// Bounds are refused whole, never clamped:
+				// negative and over-max leave the deadline
+				// exactly as announced.
+				Check("out-of-range-refused-whole",
+					!PhaseYield.TryApply(actor, 1040, -1,
+						out int neg) && neg == actor &&
+					!PhaseYield.TryApply(actor, 1040,
+						PhaseYield.MaxTicks + 1,
+						out int over) && over == actor &&
+					PhaseYield.TryApply(0, 1040,
+						PhaseYield.MaxTicks, out int max) &&
+					max == 1040 + PhaseYield.MaxTicks);
+				// Expiry alone does not resume: fresh
+				// eligibility is required, and an author
+				// opt-out or player Vanilla release during
+				// the pause stays stronger afterwards.
+				Check("expiry-resume-needs-eligibility",
+					!PhaseYield.ResumeAllowed(actor, 1149,
+						true, false, false) &&
+					PhaseYield.ResumeAllowed(actor, 1150,
+						true, false, false) &&
+					!PhaseYield.ResumeAllowed(actor, 1150,
+						false, false, false));
+				Check("optout-and-vanilla-stay-stronger",
+					!PhaseYield.ResumeAllowed(actor, 1150,
+						true, true, false) &&
+					!PhaseYield.ResumeAllowed(actor, 1150,
+						true, false, true));
+				// Disable mid-phase: 0 releases early, and
+				// releasing an unyielded actor is a no-op
+				// success, not an error.
+				Check("zero-releases-early",
+					PhaseYield.TryApply(actor, 1100, 0,
+						out int released) && released == 1100 &&
+					!PhaseYield.IsYieldedAt(released, 1100) &&
+					PhaseYield.TryApply(0, 1100, 0,
+						out int idle) && idle == 1100);
+				// Slot reuse: spawn resets the deadline to
+				// 0 (SteerGlobalNPC.ResetState), so the
+				// replacement inherits no suspension even
+				// inside the old window.
+				int reusedSlot = 0;
+				Check("slot-reuse-inherits-nothing",
+					!PhaseYield.IsYieldedAt(reusedSlot, 1045) &&
+					PhaseYield.ResumeAllowed(reusedSlot,
+						1045, true, false, false));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"PHASEYIELDFIXTURE EXCEPTION {e}");
+			}
+			Log($"PHASEYIELDFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -7015,6 +7118,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (StrikeExitMode) { RunStrikeExitFixtures(); return; }
 			if (ChargeMissMode) { RunChargeMissFixtures(); return; }
 			if (RushGapMode) { RunRushGapFixtures(); return; }
+			if (PhaseYieldMode) { RunPhaseYieldFixtures(); return; }
 			if (StillnessMode) { RunStillnessFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }

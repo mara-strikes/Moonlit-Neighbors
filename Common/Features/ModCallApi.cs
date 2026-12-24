@@ -31,6 +31,11 @@ namespace MoonlitNeighbors.Common.Features
 	//       Returns true on success.
 	//   "OptOut", int npcType
 	//       Hands off entirely, same as Exempt. Returns true.
+	//   "PhaseYieldV1", ModNPC actor, int ticks
+	//       Scripted-phase suspension for one registered
+	//       live instance: 1..600 ticks, 0 releases early,
+	//       a second request only extends. Server/SP only.
+	//       Returns true on success. See PhaseYield.cs.
 	//   "GetFaction", int npcType -> string faction name
 	//   "GetStanding", string faction, string playerName
 	//       -> float[] { grudge, truceProgress, fear }

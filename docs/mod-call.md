@@ -2,8 +2,11 @@
 
 ## Scripted phases on a registered enemy
 
-From a live ModNPC on the server or in single player, call once when
-the scripted phase starts. Pass the instance itself, not its type ID.
+Register the enemy type first (`RegisterEnemy`, below); only a
+registered live instance can yield, so unknown content stays on the
+conservative ambient fallback. From that live ModNPC on the server or
+in single player, call once when the scripted phase starts. Pass the
+instance itself, not its type ID.
 
 ```cs
 if (ModLoader.TryGetMod("MoonlitNeighbors", out var moonlit))
@@ -119,6 +122,7 @@ case-insensitive.
 | `"RegisterEnemy"` | `int npcType`, `string movement`, `string attack`, `string handling` `[, bool humanoid]` | `bool` | `movement`: `Ground`, `Fly`, `Swim`, `Burrow`, `Stationary`. `attack`: `Contact`, `Ranged`, `Caster`, `Summoner`, `Passive`. `handling`: `AmbientOnly`, `Steerable`, `MayFlee`, `Exempt`. `humanoid` defaults to `false`. |
 | `"RegisterFaction"` | `int npcType`, `string faction` | `bool` | `faction`: `Wilds`, `Corruption`, `Crimson`, `Jungle`, `Snow`, `Desert`, `Ocean`, `Underworld`, `Hallow`, `Dungeon`. |
 | `"OptOut"` | `int npcType` | `bool` | Forces `Handling.Exempt` regardless of `RegisterEnemy` order. |
+| `"PhaseYieldV1"` | `ModNPC actor`, `int ticks` | `bool` | Scripted-phase suspension for one registered live instance (see above): 1–600 ticks, `0` releases early, a second request only extends. Server/singleplayer only; stale instance or unsupported duration returns `false`. |
 | `"GetFaction"` | `int npcType` | `string` | Effective faction name for `npcType` (`"Wilds"` if unregistered and unmapped). |
 | `"GetStanding"` | `string faction`, `string playerName` | `float[]` | `{ grudge, truceProgress, fear }`, or `null` on bad args. |
 | `"AddAttention"` | `float amount` | `bool` | Server/singleplayer only. Clamped to `[-5, 5]`, NaN/Infinity rejected, 60-tick global rate limit. |
