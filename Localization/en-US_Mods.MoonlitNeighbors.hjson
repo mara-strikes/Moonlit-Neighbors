@@ -249,6 +249,14 @@ Mods: {
 					Label: Rabbit grazing (all)
 					Tooltip: Whether every critter type may graze. Inherit allows it while rabbit grazing is on; Disabled stops all types except any with their own Enabled rule below.
 				}
+				PetOutingEnabled: {
+					Label: Pet outing
+					Tooltip: Experimental. One supported vanilla ground vanity pet may investigate a nearby reachable spot while its owner remains still and safe, pause, then return. Movement, combat, mounting, recall or teleport ends it immediately. Minions, sentries, light pets and modded projectiles are excluded, and buff, damage, pickup, collision and projectile count are untouched. Calm and the Vanilla preset stand it down. Off by default; off leaves pets exactly as they were.
+				}
+				PetOutingAll: {
+					Label: Pet outing (all)
+					Tooltip: Whether every pet type may go on an outing. Inherit allows it while pet outing is on; Disabled stops all types except any with their own Enabled rule below.
+				}
 				EcologyEnabled: {
 					Label: Hunger and satiation
 					Tooltip: Spawned creatures get hungry. Hunger rises slowly while a creature is alive and unfed, feeding on a nearby kill lowers it, and a hungry creature follows food scent more strongly while a fed one mostly ignores it. Tracking only: no damage, health, drops or spawn changes. Off means no hunger at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
