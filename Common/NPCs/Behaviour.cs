@@ -1304,22 +1304,73 @@ namespace MoonlitNeighbors.Common.NPCs
 			chargeArmedTick = 0;
 			if (!RestraintEligible(npc, out EnemyTraits traits))
 				return;
-			if (tier < Intelligence.Cunning ||
-				traits.Movement != MovementFamily.Ground ||
-				traits.Attack != AttackStyle.Contact ||
-				restraintPhase != 0 || now < restraintCooldownUntilTick)
-				return;
-			Vector2 away = npc.Center - target.Center;
-			if (away.LengthSquared() < 1f)
-				away = new Vector2(-npc.direction, 0f);
-			away.Normalize();
-			Vector2 side = new Vector2(-away.Y, away.X) * flankSign;
-			restraintAnchor = npc.Center + away * 200f + side * 160f;
+			// Probe each opening before choosing (#185): the
+			// anchor must not be solid, must have ground
+			// support within a short drop (no platform-edge
+			// leap), and must not land on a second player.
+			// Event-only probes, bounded player scan.
+			bool Clear(Vector2 anchor)
+			{
+				int tx = (int)(anchor.X / 16f);
+				int ty = (int)((anchor.Y + npc.height / 2f) / 16f);
+				if (tx < 1 || ty < 1 || tx >= Main.maxTilesX - 1 ||
+					ty >= Main.maxTilesY - 6)
+					return false;
+				Tile at = Main.tile[tx, ty];
+				if (at != null && at.HasTile &&
+					Main.tileSolid[at.TileType])
+					return false;
+				bool support = false;
+				for (int dy = 1; dy <= 4 && !support; dy++)
+				{
+					Tile below = Main.tile[tx, ty + dy];
+					support = below != null && below.HasTile &&
+						(Main.tileSolid[below.TileType] ||
+						Main.tileSolidTop[below.TileType]);
+				}
+				if (!support)
+					return false;
+				for (int i = 0; i < Main.maxPlayers; i++)
+				{
+					Player other = Main.player[i];
+					if (other != null && other.active &&
+						other.whoAmI != target.whoAmI &&
+						Vector2.DistanceSquared(other.Center,
+							anchor) < 140f * 140f)
+						return false;
+				}
+				return true;
+			}
+			bool pilot = tier >= Intelligence.Cunning &&
+				traits.Movement == MovementFamily.Ground &&
+				traits.Attack == AttackStyle.Contact &&
+				restraintPhase == 0 &&
+				now >= restraintCooldownUntilTick;
+			StrikeExitChoice choice = StrikeExit.Decide(true,
+				tier,
+				traits.Movement == MovementFamily.Ground,
+				traits.Attack == AttackStyle.Contact,
+				restraintPhase, now, restraintCooldownUntilTick,
+				pilot && Clear(StrikeExit.Anchor(npc.Center,
+					target.Center, npc.direction, flankSign,
+					StrikeExitChoice.Preferred)),
+				pilot && Clear(StrikeExit.Anchor(npc.Center,
+					target.Center, npc.direction, flankSign,
+					StrikeExitChoice.Flipped)),
+				pilot && Clear(StrikeExit.Anchor(npc.Center,
+					target.Center, npc.direction, flankSign,
+					StrikeExitChoice.Straight)));
+			if (choice == StrikeExitChoice.None)
+				return; // cornered: stays vulnerable, no cooldown spent
+			restraintAnchor = StrikeExit.Anchor(npc.Center,
+				target.Center, npc.direction, flankSign, choice);
 			restraintPhase = 3;
-			restraintUntilTick = now + 45;
-			restraintCooldownUntilTick = now + 240;
+			restraintUntilTick = now + StrikeExit.ExitTicks;
+			restraintCooldownUntilTick =
+				StrikeExit.NextLegalApproach(now);
 			SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-				restraintAnchor, SteerGlobalNPC.MaxWeight, 45, 0f,
+				restraintAnchor, SteerGlobalNPC.MaxWeight,
+				StrikeExit.ExitTicks, 0f,
 				SteerPriority.High, SteerOwner.Behaviour);
 			npc.netUpdate = true;
 		}
