@@ -367,6 +367,25 @@ namespace MoonlitNeighbors.Common.Debug
 				DoorChoice.Withdraw(ref held);
 				Check("withdraw-clears", !held.Active);
 
+				// Per-tick held gate: only Prefer in a live
+				// raid outside Calm keeps steering. A mid-raid
+				// Calm switch withdraws a held objective, it
+				// does not merely block new picks.
+				Check("held-gate-prefer-holds",
+					!DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Prefer, true, false));
+				Check("held-gate-calm-withdraws",
+					DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Prefer, true, true));
+				Check("held-gate-avoid-withdraws",
+					DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Avoid, true, false)
+					&& DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Inherit, true, false));
+				Check("held-gate-raid-ended-withdraws",
+					DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Prefer, false, false));
+
 				// Config surface: off by default resolves
 				// Inherit even with Prefer rules present, and a
 				// per-type rule touches just that type.
