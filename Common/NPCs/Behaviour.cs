@@ -931,6 +931,16 @@ namespace MoonlitNeighbors.Common.NPCs
 		private int chargeDir;
 		private int contactTick;
 
+		// Stillness ambush (#186): pose phase/cooldown for
+		// the pure Stillness core. Per-NPC instance state,
+		// cleared on slot reuse like everything above.
+		private StillnessPhase stillnessPhase;
+		private int stillnessUntilTick;
+		private int stillnessCooldownUntilTick;
+		private int stillnessStartTick;
+		private int stillnessHitTick;
+		private Vector2 stillnessAnchor;
+
 		// Slot reuse must never inherit tier/panic/attacker (#37).
 		private void ResetState()
 		{
@@ -973,6 +983,12 @@ namespace MoonlitNeighbors.Common.NPCs
 			chargeArmedTick = 0;
 			chargeDir = 0;
 			contactTick = 0;
+			stillnessPhase = StillnessPhase.None;
+			stillnessUntilTick = 0;
+			stillnessCooldownUntilTick = 0;
+			stillnessStartTick = 0;
+			stillnessHitTick = 0;
+			stillnessAnchor = Vector2.Zero;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -1113,6 +1129,13 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// #186 early discovery: any real hit stamps the
+			// stillness pose broken at the next update,
+			// whatever the gates below decide about the
+			// wider damage reaction. Stamp only; no attacker
+			// is recorded here.
+			if (damageDone > 0 && stillnessPhase != StillnessPhase.None)
+				stillnessHitTick = (int)Main.GameUpdateCount;
 			// Same gates as the PostAI think, which this path used
 			// to bypass entirely: Calm means no damage reaction,
 			// and ambient enemies do not react against an idle
@@ -1680,12 +1703,165 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 		}
 
+		// Local terrain patch for #186: a solid tile
+		// against either side of the body (the cover it
+		// pauses against) with ground support below.
+		// Bounded tile reads at the NPC's own cell only;
+		// no scan, no light sampling.
+		private static bool StillnessCoverAdjacent(NPC npc)
+		{
+			int tx = (int)(npc.Center.X / 16f);
+			int ty = (int)(npc.Center.Y / 16f);
+			if (tx < 2 || ty < 1 || tx >= Main.maxTilesX - 2 ||
+				ty >= Main.maxTilesY - 3)
+				return false;
+			bool Solid(int x, int y)
+			{
+				Tile t = Main.tile[x, y];
+				return t != null && t.HasTile &&
+					Main.tileSolid[t.TileType];
+			}
+			bool side = Solid(tx - 1, ty) || Solid(tx + 1, ty) ||
+				Solid(tx - 2, ty) || Solid(tx + 2, ty);
+			if (!side)
+				return false;
+			int feet = (int)((npc.Center.Y + npc.height / 2f) / 16f);
+			for (int dy = 0; dy <= 2; dy++)
+			{
+				Tile below = Main.tile[tx, feet + dy];
+				if (below != null && below.HasTile &&
+					(Main.tileSolid[below.TileType] ||
+					Main.tileSolidTop[below.TileType]))
+					return true;
+			}
+			return false;
+		}
+
+		// Stillness ambush (#186): think-tick starts, then
+		// per-tick break checks while posed. Default off:
+		// with the switch off and no live pose this returns
+		// before any classification or probing. The pose
+		// is steer-only (HoldRange on its own anchor); the
+		// sprite is never hidden, faded or made
+		// untargetable, and pursuit after the cue is
+		// ordinary vanilla AI with no bonus of any kind.
+		private void UpdateStillness(NPC npc, int now)
+		{
+			if (stillnessPhase == StillnessPhase.None &&
+				(now + npc.whoAmI) % ThinkInterval != 0)
+				return;
+			var config =
+				ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool enabled = config != null &&
+				config.StillnessAmbushEnabled;
+			if (stillnessPhase == StillnessPhase.None && !enabled)
+				return;
+			EnsureTier(npc);
+			EnemyTraits traits = TraitClassifier.Classify(npc);
+			Player target = TargetPlayer(npc);
+			bool isRaid = npc.GetGlobalNPC<RaidNPC>().IsRaid;
+			bool eligible = BehaviourSystem.Usable(npc) &&
+				!released && tier >= Intelligence.Cunning &&
+				traits.Movement == MovementFamily.Ground &&
+				traits.Attack == AttackStyle.Contact &&
+				traits.Handling != Handling.Exempt &&
+				traits.Handling != Handling.AmbientOnly &&
+				!traits.IsSegment && !traits.IsEventEnemy &&
+				!traits.IsBoss && !traits.IsCritter &&
+				Panic == PanicMode.None &&
+				!npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing &&
+				restraintPhase == 0 &&
+				(target == null || isRaid ||
+					(!MoraleSystem.IsPlayerIdle(target.whoAmI) &&
+					target.GetModPlayer<MoonlitNeighborsPlayer>()
+						.TargetWeight >= 0.3f));
+			bool lightPresent = Affinities.TryCachedLightAt(
+				npc.Center, out float light);
+			StillnessStep step = Stillness.Evaluate(
+				new StillnessInput
+				{
+					Enabled = enabled,
+					CalmLevel = config != null &&
+						config.Level == MoonlitNeighborsLevel.Calm,
+					Server = Main.netMode !=
+						NetmodeID.MultiplayerClient,
+					Eligible = eligible,
+					VanillaReleased = released,
+					HasTarget = target != null,
+					TargetDistance = target == null ? 0f :
+						Vector2.Distance(npc.Center, target.Center),
+					CoverAdjacent = StillnessCoverAdjacent(npc),
+					LightPresent = lightPresent,
+					LightValue = light,
+					HitSinceStart =
+						stillnessPhase != StillnessPhase.None &&
+						stillnessHitTick != 0 &&
+						stillnessHitTick >= stillnessStartTick,
+					Phase = stillnessPhase,
+					PhaseUntilTick = stillnessUntilTick,
+					Now = now,
+					CooldownUntilTick = stillnessCooldownUntilTick,
+				});
+			stillnessPhase = step.Phase;
+			stillnessUntilTick = step.PhaseUntilTick;
+			stillnessCooldownUntilTick = step.CooldownUntilTick;
+			switch (step.Action)
+			{
+				case StillnessAction.StartHold:
+					stillnessAnchor = npc.Center;
+					stillnessStartTick = now;
+					stillnessHitTick = 0;
+					if (!SteerGlobalNPC.SetSteer(npc,
+						SteerMode.HoldRange, stillnessAnchor,
+						SteerGlobalNPC.MaxWeight,
+						Stillness.HoldTicks, 0f,
+						SteerPriority.High, SteerOwner.Behaviour))
+					{
+						// Steer refused (perception/policy):
+						// no pose without the hold.
+						stillnessPhase = StillnessPhase.None;
+						stillnessUntilTick = 0;
+						stillnessCooldownUntilTick = now + 60;
+					}
+					else
+						npc.netUpdate = true;
+					break;
+				case StillnessAction.StartCue:
+					// Slight native turn + one short step
+					// toward the target: the readable cue
+					// before ordinary pursuit.
+					if (target != null)
+					{
+						float dx = target.Center.X - npc.Center.X;
+						if (dx != 0f)
+							npc.direction = Math.Sign(dx);
+						SteerGlobalNPC.SetSteer(npc,
+							SteerMode.BiasToward,
+							npc.Center + new Vector2(
+								Math.Sign(dx) * 48f, 0f),
+							0.18f, Stillness.CueTicks, 0f,
+							SteerPriority.High,
+							SteerOwner.Behaviour);
+					}
+					npc.netUpdate = true;
+					break;
+				case StillnessAction.Break:
+				case StillnessAction.Pursue:
+					SteerGlobalNPC.ClearSteer(npc,
+						SteerOwner.Behaviour);
+					stillnessAnchor = Vector2.Zero;
+					npc.netUpdate = true;
+					break;
+			}
+		}
+
 		public override void PostAI(NPC npc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
 			int now = (int)Main.GameUpdateCount;
 			UpdateRestraint(npc, now);
+			UpdateStillness(npc, now);
 			if ((now + npc.whoAmI) % ThinkInterval != 0)
 				return;
 			if (!BehaviourSystem.Usable(npc))
