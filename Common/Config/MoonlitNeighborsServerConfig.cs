@@ -173,6 +173,22 @@ namespace MoonlitNeighbors.Common.Config
 			!other.IsUnloaded && Npc.Type == other.Type;
 	}
 
+	// One sparse per-type rabbit graze rule (#165). Inherit
+	// follows the all-types choice; Disabled opts this type
+	// out; Enabled is the one-type exception under an
+	// all-types Disabled.
+	public class RabbitGrazeTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
 	// One sparse per-type numeric AI rule. Only flagged fields apply.
 	public class NumericAiTypeRule
 	{
@@ -608,6 +624,45 @@ namespace MoonlitNeighbors.Common.Config
 				DoorstepWatchAll, perType);
 		}
 
+		// Rabbit grazing (#165): an ordinary wild bunny on a
+		// safe grass tile pauses for a brief nibble; the
+		// patch cools down in transient memory only. Never
+		// removes grass, changes tiles, creates items or
+		// consumes crops; catchability untouched. Threat
+		// preempts immediately through the critter-warning
+		// response. Calm, Vanilla and WarningsOnly stand it
+		// down. Server-owned. Off by default; off (and
+		// Inherit at every level) is vanilla.
+		[DefaultValue(false)]
+		public bool RabbitGrazeEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState RabbitGrazeAll;
+
+		public List<RabbitGrazeTypeRule> RabbitGrazeTypeRules =
+			new List<RabbitGrazeTypeRule>();
+
+		// Whether this critter type may graze. The global
+		// switch is the kill switch; see RabbitGraze.Allows
+		// for the layering.
+		public bool AllowsRabbitGraze(int npcType)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			if (RabbitGrazeTypeRules != null)
+			{
+				foreach (RabbitGrazeTypeRule rule in RabbitGrazeTypeRules)
+				{
+					if (rule?.Npc == null || rule.Npc.IsUnloaded ||
+						rule.Npc.Type != npcType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return RabbitGraze.Allows(RabbitGrazeEnabled,
+				RabbitGrazeAll, perType);
+		}
+
 		// Ecology track (#136): hunger and satiation on a spawned
 		// creature. Hunger rises while a creature is alive and
 		// unfed, feeding drops it, and a hungry creature reads food
@@ -833,6 +888,9 @@ namespace MoonlitNeighbors.Common.Config
 			if (!Enum.IsDefined(typeof(OverrideTriState),
 					DoorstepWatchAll))
 				DoorstepWatchAll = OverrideTriState.Inherit;
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					RabbitGrazeAll))
+				RabbitGrazeAll = OverrideTriState.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset

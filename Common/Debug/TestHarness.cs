@@ -85,6 +85,7 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool WinningRuleMode => Environment.GetEnvironmentVariable("HYSTEST_WINNINGRULE") == "1";
 		private static bool CatalogStartMode => Environment.GetEnvironmentVariable("HYSTEST_CATALOGSTART") == "1";
 		private static bool DoorstepMode => Environment.GetEnvironmentVariable("HYSTEST_DOORSTEP") == "1";
+		private static bool GrazeMode => Environment.GetEnvironmentVariable("HYSTEST_GRAZE") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -96,7 +97,7 @@ namespace MoonlitNeighbors.Common.Debug
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || PhaseYieldMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
-			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode ||
+			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode || GrazeMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -1550,6 +1551,171 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"DOORSTEPFIXTURE EXCEPTION {e}");
 			}
 			Log($"DOORSTEPFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #165 rabbit-graze fixtures: pure RabbitGraze calls,
+		// no live scene. Compares grass, bare stone, a player
+		// garden, a platform edge and nearby danger; threat
+		// interrupts the first and the last bite with no
+		// delayed scatter; checks stay bounded to the one
+		// sampled feet tile. Live nibble posture, patch
+		// sampling and same-tick scatter sit in
+		// CritterWarnings and need the rig; the decision,
+		// bounds and transient patch memory pinned here are
+		// what every caller shares.
+		private static void RunGrazeFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"GRAZEFIXTURE PASS {name}"); }
+				else { fail++; Log($"GRAZEFIXTURE FAIL {name}"); }
+			}
+			RabbitGrazeInput Base() => new RabbitGrazeInput
+			{
+				Enabled = true, Server = true,
+				OrdinaryBunny = true, Wild = true,
+				Grounded = true, Idle = true,
+				Surface = GrazeSurface.Grass,
+				BiteElapsedTicks = 0,
+				ChecksUsed = RabbitGraze.MaxChecks,
+			};
+			try
+			{
+				RabbitGraze.Reset();
+				// Safe grass: brief bounded nibble, and the
+				// world is untouched by construction -- no
+				// tile writes, items, crops or catch change.
+				var graze = RabbitGraze.Evaluate(Base());
+				Check("grass-grazes-briefly",
+					graze.Active &&
+					graze.DurationTicks ==
+						RabbitGraze.MaxDurationTicks &&
+					graze.ChecksUsed == 1);
+				Check("no-tiles-drops-crops-catch-change",
+					graze.TileWrites == 0 &&
+					graze.ItemsCreated == 0 &&
+					graze.CropsConsumed == 0 &&
+					graze.CatchabilityDelta == 0);
+				// Bare stone, player garden, platform edge,
+				// no tile and other surfaces all refuse.
+				var stone = Base();
+				stone.Surface = GrazeSurface.BareStone;
+				var garden = Base();
+				garden.Surface = GrazeSurface.PlayerGarden;
+				var platform = Base();
+				platform.Surface = GrazeSurface.Platform;
+				var none = Base(); none.Surface = GrazeSurface.None;
+				var other = Base();
+				other.Surface = GrazeSurface.Other;
+				Check("stone-garden-platform-refuse",
+					!RabbitGraze.Evaluate(stone).Active &&
+					!RabbitGraze.Evaluate(garden).Active &&
+					!RabbitGraze.Evaluate(platform).Active &&
+					!RabbitGraze.Evaluate(none).Active &&
+					!RabbitGraze.Evaluate(other).Active);
+				// Nearby danger interrupts the first bite and
+				// the last bite alike, with zero scatter delay;
+				// an active safety response does the same.
+				var firstBite = Base();
+				firstBite.ThreatPresent = true;
+				firstBite.BiteElapsedTicks = 0;
+				var lastBite = Base();
+				lastBite.ThreatPresent = true;
+				lastBite.BiteElapsedTicks =
+					RabbitGraze.MaxDurationTicks - 1;
+				var safety = Base(); safety.SafetyActive = true;
+				var first = RabbitGraze.Evaluate(firstBite);
+				var last = RabbitGraze.Evaluate(lastBite);
+				Check("threat-interrupts-first-and-last-bite",
+					!first.Active && !last.Active &&
+					first.ScatterDelayTicks == 0 &&
+					last.ScatterDelayTicks == 0 &&
+					!RabbitGraze.Evaluate(safety).Active);
+				// Calm, Vanilla/WarningsOnly, statue/penned,
+				// variant, airborne, moving, disabled and
+				// client all stand down.
+				var calm = Base(); calm.CalmLevel = true;
+				var released = Base();
+				released.CritterReleased = true;
+				var penned = Base(); penned.Wild = false;
+				var variant = Base();
+				variant.OrdinaryBunny = false;
+				var airborne = Base(); airborne.Grounded = false;
+				var moving = Base(); moving.Idle = false;
+				var off = Base(); off.Enabled = false;
+				var client = Base(); client.Server = false;
+				Check("calm-released-penned-variant-off-client",
+					!RabbitGraze.Evaluate(calm).Active &&
+					!RabbitGraze.Evaluate(released).Active &&
+					!RabbitGraze.Evaluate(penned).Active &&
+					!RabbitGraze.Evaluate(variant).Active &&
+					!RabbitGraze.Evaluate(airborne).Active &&
+					!RabbitGraze.Evaluate(moving).Active &&
+					!RabbitGraze.Evaluate(off).Active &&
+					!RabbitGraze.Evaluate(client).Active);
+				// Bounded to the sampled feet tile: a sample
+				// that read more (or none) refuses whole, and
+				// a bite past the bound is over.
+				var over = Base();
+				over.ChecksUsed = RabbitGraze.MaxChecks + 1;
+				var under = Base(); under.ChecksUsed = 0;
+				var past = Base();
+				past.BiteElapsedTicks =
+					RabbitGraze.MaxDurationTicks;
+				Check("feet-tile-bound",
+					!RabbitGraze.Evaluate(over).Active &&
+					!RabbitGraze.Evaluate(under).Active &&
+					!RabbitGraze.Evaluate(past).Active);
+				// Per-type Inherit / Enabled / Disabled layering.
+				Check("per-type-layering",
+					RabbitGraze.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Inherit) &&
+					!RabbitGraze.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Disabled) &&
+					RabbitGraze.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Enabled) &&
+					!RabbitGraze.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Inherit) &&
+					!RabbitGraze.Allows(false,
+						OverrideTriState.Enabled,
+						OverrideTriState.Enabled));
+				// Patch cooldown is transient memory only: a
+				// cooled patch refuses, a neighbour patch is
+				// free, expiry frees it, and the map is bounded.
+				Check("patch-cools-down",
+					RabbitGraze.CoolPatch(100, 50, 1000) &&
+					RabbitGraze.IsPatchCoolingDown(100, 50, 1001) &&
+					!RabbitGraze.CoolPatch(100, 50, 1001) &&
+					!RabbitGraze.IsPatchCoolingDown(101, 50, 1001));
+				var cooling = Base();
+				cooling.PatchCoolingDown = true;
+				Check("cooling-patch-refuses",
+					!RabbitGraze.Evaluate(cooling).Active);
+				Check("patch-cooldown-expires",
+					!RabbitGraze.IsPatchCoolingDown(100, 50,
+						1000 + RabbitGraze.PatchCooldownTicks));
+				for (int i = 0;
+					i < RabbitGraze.MaxRememberedPatches + 50; i++)
+					RabbitGraze.CoolPatch(i, 900, 2000 + i);
+				Check("patch-memory-bounded",
+					RabbitGraze.RememberedPatches <=
+						RabbitGraze.MaxRememberedPatches);
+				RabbitGraze.Reset();
+				Check("world-exit-reset",
+					RabbitGraze.RememberedPatches == 0 &&
+					!RabbitGraze.IsPatchCoolingDown(100, 50, 1001));
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"GRAZEFIXTURE EXCEPTION {e}");
+			}
+			Log($"GRAZEFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -7280,6 +7446,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (WinningRuleMode) { RunWinningRuleFixtures(); return; }
 			if (CatalogStartMode) { RunCatalogStartFixtures(); return; }
 			if (DoorstepMode) { RunDoorstepFixtures(); return; }
+			if (GrazeMode) { RunGrazeFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
