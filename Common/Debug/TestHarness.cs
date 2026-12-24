@@ -60,6 +60,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_WOUND") == "1";
 		private static bool LastStandMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_LASTSTAND") == "1";
+		private static bool StrikeExitMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_STRIKEEXIT") == "1";
 		private static bool WatchExpiryMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHEXPIRY") == "1";
 		private static bool WatchFacingMode =>
@@ -82,7 +84,7 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
 			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
@@ -1109,6 +1111,153 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"WOUNDRESPONSEFIXTURE EXCEPTION {e}");
 			}
 			Log($"WOUNDRESPONSEFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+
+		// #185 skirmisher strike-exit fixtures: pure
+		// StrikeExit calls, no live fight. Successful
+		// contact breaks diagonally away; a missed pass
+		// earns no exit (that is #184, never stacked);
+		// blocked / platform-edge / second-player openings
+		// are folded by the caller into the clear flags, so
+		// each case below pins the choice that follows.
+		// Next legal approach is the cooldown end: repeat
+		// hits inside it cannot chain exits (no contact
+		// spam, no endless kiting).
+		private static void RunStrikeExitFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"STRIKEEXITFIXTURE PASS {name}"); }
+				else { fail++; Log($"STRIKEEXITFIXTURE FAIL {name}"); }
+			}
+			StrikeExitChoice D(bool contact = true,
+				Intelligence tier = Intelligence.Cunning,
+				bool ground = true, bool contactAttack = true,
+				int phase = 0, int now = 1000, int cooldown = 0,
+				bool preferred = true, bool flipped = true,
+				bool straight = true) =>
+				StrikeExit.Decide(contact, tier, ground,
+					contactAttack, phase, now, cooldown,
+					preferred, flipped, straight);
+			try
+			{
+				// Successful contact: preferred diagonal.
+				Check("successful-contact-preferred",
+					D() == StrikeExitChoice.Preferred);
+				Check("tactician-also-exits",
+					D(tier: Intelligence.Tactician) ==
+						StrikeExitChoice.Preferred);
+				// Missed pass: no exit, whatever is clear.
+				Check("missed-pass-no-exit",
+					D(contact: false) == StrikeExitChoice.None);
+				// Only cunning+ ground contact types pilot it.
+				Check("instinct-and-dumb-swarm",
+					D(tier: Intelligence.Instinct) ==
+						StrikeExitChoice.None &&
+					D(tier: Intelligence.Dumb) ==
+						StrikeExitChoice.None);
+				Check("non-ground-or-ranged-no-exit",
+					D(ground: false) == StrikeExitChoice.None &&
+					D(contactAttack: false) ==
+						StrikeExitChoice.None);
+				// Blocked preferred exit flips the diagonal;
+				// both diagonals blocked falls to straight;
+				// everything blocked is cornered: None, and
+				// (caller-side) no cooldown is spent.
+				Check("blocked-exit-flips",
+					D(preferred: false) ==
+						StrikeExitChoice.Flipped);
+				Check("both-diagonals-blocked-straight",
+					D(preferred: false, flipped: false) ==
+						StrikeExitChoice.Straight);
+				Check("cornered-stays-vulnerable",
+					D(preferred: false, flipped: false,
+						straight: false) ==
+						StrikeExitChoice.None);
+				// Platform edge and second nearby player reach
+				// Decide as a not-clear preferred opening (the
+				// caller probes support / other players), so
+				// both take the flipped opening, never the
+				// unsafe preferred one.
+				Check("platform-edge-avoided",
+					D(preferred: false) !=
+						StrikeExitChoice.Preferred);
+				Check("second-player-avoided",
+					D(preferred: false, flipped: false) ==
+						StrikeExitChoice.Straight);
+				// No stacking with another restraint phase,
+				// and no chaining inside the cooldown.
+				Check("phase-running-no-stack",
+					D(phase: 3) == StrikeExitChoice.None &&
+					D(phase: 1) == StrikeExitChoice.None);
+				int start = 1000;
+				int next = StrikeExit.NextLegalApproach(start);
+				Check("next-legal-approach-is-cooldown-end",
+					next == start + StrikeExit.CooldownTicks &&
+					D(now: next - 1, cooldown: next) ==
+						StrikeExitChoice.None &&
+					D(now: next, cooldown: next) ==
+						StrikeExitChoice.Preferred);
+				// Repeated hits every tick for a full cooldown
+				// produce exactly one exit: no contact spam,
+				// no endless kiting.
+				int exits = 0, cooldownUntil = 0, phase = 0;
+				for (int now = start;
+					now < start + StrikeExit.CooldownTicks; now++)
+				{
+					if (phase != 0 && now >= start +
+						StrikeExit.ExitTicks)
+						phase = 0;
+					if (D(now: now, cooldown: cooldownUntil,
+						phase: phase) != StrikeExitChoice.None)
+					{
+						exits++;
+						phase = 3;
+						cooldownUntil =
+							StrikeExit.NextLegalApproach(now);
+					}
+				}
+				Check("repeat-hits-one-exit-per-cooldown",
+					exits == 1);
+				// Anchor geometry: preferred is the shipped
+				// diagonal (200 away + 160 side), flipped
+				// mirrors it, straight is the plain backstep.
+				Vector2 npc = new Vector2(1000f, 1000f);
+				Vector2 player = new Vector2(900f, 1000f);
+				Vector2 pref = StrikeExit.Anchor(npc, player, 1,
+					1f, StrikeExitChoice.Preferred);
+				Vector2 flip = StrikeExit.Anchor(npc, player, 1,
+					1f, StrikeExitChoice.Flipped);
+				Vector2 straight = StrikeExit.Anchor(npc,
+					player, 1, 1f, StrikeExitChoice.Straight);
+				Check("anchor-preferred-diagonal",
+					Math.Abs(pref.X - 1200f) < 0.01f &&
+					Math.Abs(pref.Y - 1160f) < 0.01f);
+				Check("anchor-flipped-mirrors",
+					Math.Abs(flip.X - 1200f) < 0.01f &&
+					Math.Abs(flip.Y - 840f) < 0.01f);
+				Check("anchor-straight-backstep",
+					Math.Abs(straight.X - 1200f) < 0.01f &&
+					Math.Abs(straight.Y - 1000f) < 0.01f);
+				Check("anchor-overlap-uses-facing",
+					StrikeExit.Anchor(npc, npc, 1, 1f,
+						StrikeExitChoice.Straight).X < npc.X);
+				// Bounded plan: exit shorter than cooldown.
+				Check("bounded-durations",
+					StrikeExit.ExitTicks > 0 &&
+					StrikeExit.ExitTicks <= 90 &&
+					StrikeExit.CooldownTicks >
+						StrikeExit.ExitTicks &&
+					StrikeExit.CooldownTicks <= 600);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"STRIKEEXITFIXTURE EXCEPTION {e}");
+			}
+			Log($"STRIKEEXITFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -6403,6 +6552,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (PressureMode) { RunPressureFixtures(); return; }
 			if (WoundMode) { RunWoundFixtures(); return; }
 			if (LastStandMode) { RunLastStandFixtures(); return; }
+			if (StrikeExitMode) { RunStrikeExitFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }
