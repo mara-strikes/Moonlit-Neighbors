@@ -2541,6 +2541,7 @@ namespace MoonlitNeighbors.Common.Debug
 				Set("pendingSetting", 4);
 				Set("pendingPaste", new AiChangeRequest[1]);
 				Set("pendingPreview", "Paste preview (World):");
+				Set("editAccessNoticePending", false);
 				Set("lastSentOperation", "Undo");
 				Set("lastAckSerial", -999);
 				((System.Collections.Generic.List<int>)Get("results"))
@@ -2606,6 +2607,20 @@ namespace MoonlitNeighbors.Common.Debug
 					(int)Get("lastIndexRevision") == -1 &&
 					(int)Get("lastRowSelected") == -1 &&
 					(int)Get("lastDetailSelected") == -1);
+
+				// Role status is deferred to first open in
+				// the new world, not judged at unload with
+				// the old world's netMode, and consumed
+				// exactly once so same-world reopen keeps
+				// whatever status it already carries.
+				Check("guest-notice-pending-after-reset",
+					(bool)Get("editAccessNoticePending"));
+				state.ConsumeWorldBoundaryNotice();
+				Check("guest-notice-consumed-once",
+					!(bool)Get("editAccessNoticePending"));
+				state.ConsumeWorldBoundaryNotice();
+				Check("guest-notice-not-rearmed-on-reopen",
+					!(bool)Get("editAccessNoticePending"));
 
 				// Idempotent: a second boundary (ClearWorld on
 				// load after OnWorldUnload on exit) is a no-op.

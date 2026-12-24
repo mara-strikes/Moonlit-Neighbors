@@ -118,6 +118,10 @@ namespace MoonlitNeighbors.Common.UI
 			state.CancelPendingPaste();
 			state.BlurSearch();
 			state.Refresh(true);
+			// First open after a world boundary (or load):
+			// role status is judged now, in the new world,
+			// not at unload in the old one (#152).
+			state.ConsumeWorldBoundaryNotice();
 			userInterface.SetState(state);
 			open = true;
 		}
@@ -499,6 +503,15 @@ namespace MoonlitNeighbors.Common.UI
 		private bool settingButtonsBound;
 		private int lastSettingPending = -1;
 		private bool lastSettingCanApply;
+		// Guest read-only notice owed on the first open
+		// after load / a world boundary (#152). Deferred
+		// because netMode at unload still describes the
+		// world being left: showing it there would carry
+		// the old role's status into the next world, and
+		// the reset's status clear wiped it anyway.
+		// Same-world reopen never re-arms it, so a status
+		// verdict survives deliberate reopen as before.
+		private bool editAccessNoticePending = true;
 		// Host acknowledgement tracking (#79): the operation
 		// awaiting an ack, and the last ack serial consumed,
 		// so "sent" is replaced by the host's actual verdict.
@@ -550,7 +563,7 @@ namespace MoonlitNeighbors.Common.UI
 			// the previous world (or previous server role)
 			// is never replayed as this world's verdict.
 			lastAckSerial = AiMutationSystem.AckSerial;
-			ShowEditAccessNotice();
+			editAccessNoticePending = true;
 			previousKeys = new KeyboardState();
 			// Render caches describe the previous world's
 			// rows/detail/search text. Invalidate them so
@@ -1014,6 +1027,18 @@ namespace MoonlitNeighbors.Common.UI
 			liveTraits = traits;
 			liveAiStyle = aiStyle;
 			RefreshDetail();
+		}
+
+		// First open in a world: show the guest notice
+		// only if this world's role earns it, exactly
+		// once. Later same-world opens leave whatever
+		// status the panel already carries untouched.
+		public void ConsumeWorldBoundaryNotice()
+		{
+			if (!editAccessNoticePending)
+				return;
+			editAccessNoticePending = false;
+			ShowEditAccessNotice();
 		}
 
 		// Read-only guests see why up front (#97), not only
