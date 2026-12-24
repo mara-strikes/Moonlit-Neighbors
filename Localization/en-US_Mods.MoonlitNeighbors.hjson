@@ -257,6 +257,10 @@ Mods: {
 					Label: Combat restraint
 					Tooltip: Enemies recover visibly after a missed charge, break away after landing a hit, and brace, lunge, or tire when badly wounded. Dumb enemies stay dumb. On by default.
 				}
+				StillnessAmbushEnabled: {
+					Label: Stillness ambush
+					Tooltip: Experimental. A cunning ground creature may pause, fully visible and targetable, against cover in cached darkness, then turn/step as a cue before ordinary pursuit. Light or an early hit breaks the pose; no bonus damage. Off by default; off leaves the core game intact.
+				}
 				WoundResponseEnabled: {
 					Label: Wound response choices
 					Tooltip: Experimental. When on, each creature type can be told how to react when badly wounded: inherit the designed behaviour, off, hold ground, flee, berserk after a visible brace, make a last stand (longer brace, one committed lunge, longer recovery; grounded types only), or fall back exhausted with a shortened pursuit. Retreat orders always win. Off by default; off preserves existing behaviour exactly.
