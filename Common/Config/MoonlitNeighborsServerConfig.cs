@@ -156,6 +156,23 @@ namespace MoonlitNeighbors.Common.Config
 			!other.IsUnloaded && Npc.Type == other.Type;
 	}
 
+
+	// One sparse per-type doorstep watch rule (#169). Inherit
+	// follows the all-types choice; Disabled opts this type
+	// out; Enabled is the one-type exception under an
+	// all-types Disabled.
+	public class DoorstepWatchTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
 	// One sparse per-type numeric AI rule. Only flagged fields apply.
 	public class NumericAiTypeRule
 	{
@@ -550,6 +567,47 @@ namespace MoonlitNeighbors.Common.Config
 
 
 
+
+		// Doorstep watch (#169): one safe, idle, housed town
+		// NPC briefly faces a nearby grazing or passing
+		// critter, then returns to normal activity. Facing
+		// only: no movement, no door operations, housing,
+		// path, shop, conversation and schedules untouched.
+		// Shelter, local danger and player interaction
+		// preempt; ShelterOnly and Vanilla are skipped;
+		// Calm stands down. One watcher town-wide, capped
+		// critter lookup, server-owned. Off by default;
+		// off (and Inherit at every level) is vanilla.
+		[DefaultValue(false)]
+		public bool DoorstepWatchEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState DoorstepWatchAll;
+
+		public List<DoorstepWatchTypeRule> DoorstepWatchTypeRules =
+			new List<DoorstepWatchTypeRule>();
+
+		// Whether this town NPC type may doorstep-watch. The
+		// global switch is the kill switch; see
+		// DoorstepWatch.Allows for the layering.
+		public bool AllowsDoorstepWatch(int npcType)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			if (DoorstepWatchTypeRules != null)
+			{
+				foreach (DoorstepWatchTypeRule rule in DoorstepWatchTypeRules)
+				{
+					if (rule?.Npc == null || rule.Npc.IsUnloaded ||
+						rule.Npc.Type != npcType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return DoorstepWatch.Allows(DoorstepWatchEnabled,
+				DoorstepWatchAll, perType);
+		}
+
 		// Ecology track (#136): hunger and satiation on a spawned
 		// creature. Hunger rises while a creature is alive and
 		// unfed, feeding drops it, and a hungry creature reads food
@@ -771,6 +829,10 @@ namespace MoonlitNeighbors.Common.Config
 			if (!Enum.IsDefined(typeof(OverrideTriState),
 					EventWeightAll))
 				EventWeightAll = OverrideTriState.Inherit;
+
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					DoorstepWatchAll))
+				DoorstepWatchAll = OverrideTriState.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
