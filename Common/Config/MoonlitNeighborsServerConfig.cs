@@ -189,6 +189,24 @@ namespace MoonlitNeighbors.Common.Config
 			!other.IsUnloaded && Npc.Type == other.Type;
 	}
 
+	// One sparse per-type pet outing rule (#163). Inherit
+	// follows the all-types choice; Disabled opts this
+	// pet type out; Enabled is the one-type exception
+	// under an all-types Disabled.
+	public class PetOutingTypeRule
+	{
+		public ProjectileDefinition Projectile =
+			new ProjectileDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		public bool Matches(ProjectileDefinition other) =>
+			Projectile != null && other != null &&
+			!Projectile.IsUnloaded && !other.IsUnloaded &&
+			Projectile.Type == other.Type;
+	}
+
 	// One sparse per-type numeric AI rule. Only flagged fields apply.
 	public class NumericAiTypeRule
 	{
@@ -663,6 +681,48 @@ namespace MoonlitNeighbors.Common.Config
 				RabbitGrazeAll, perType);
 		}
 
+		// Pet outing (#163): one supported vanilla ground
+		// vanity pet may investigate a nearby reachable
+		// spot while its owner remains still and safe,
+		// pause, then return. Movement, combat, mounting,
+		// recall or teleport ends it immediately. Minions,
+		// sentries, light pets and modded projectiles are
+		// excluded; buff, damage, pickup, collision and
+		// projectile count are untouched. Calm and the
+		// Vanilla preset stand it down. Owner-side
+		// cosmetic presentation. Off by default; off (and
+		// Inherit at every level) is vanilla.
+		[DefaultValue(false)]
+		public bool PetOutingEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState PetOutingAll;
+
+		public List<PetOutingTypeRule> PetOutingTypeRules =
+			new List<PetOutingTypeRule>();
+
+		// Whether this pet projectile type may go on an
+		// outing. The global switch is the kill switch;
+		// see PetOuting.Allows for the layering.
+		public bool AllowsPetOuting(int projectileType)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			if (PetOutingTypeRules != null)
+			{
+				foreach (PetOutingTypeRule rule in PetOutingTypeRules)
+				{
+					if (rule?.Projectile == null ||
+						rule.Projectile.IsUnloaded ||
+						rule.Projectile.Type != projectileType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return PetOuting.Allows(PetOutingEnabled,
+				PetOutingAll, perType);
+		}
+
 		// Ecology track (#136): hunger and satiation on a spawned
 		// creature. Hunger rises while a creature is alive and
 		// unfed, feeding drops it, and a hungry creature reads food
@@ -891,6 +951,9 @@ namespace MoonlitNeighbors.Common.Config
 			if (!Enum.IsDefined(typeof(OverrideTriState),
 					RabbitGrazeAll))
 				RabbitGrazeAll = OverrideTriState.Inherit;
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					PetOutingAll))
+				PetOutingAll = OverrideTriState.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
