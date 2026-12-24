@@ -86,6 +86,7 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool CatalogStartMode => Environment.GetEnvironmentVariable("HYSTEST_CATALOGSTART") == "1";
 		private static bool DoorstepMode => Environment.GetEnvironmentVariable("HYSTEST_DOORSTEP") == "1";
 		private static bool GrazeMode => Environment.GetEnvironmentVariable("HYSTEST_GRAZE") == "1";
+		private static bool PetOutingMode => Environment.GetEnvironmentVariable("HYSTEST_PETOUTING") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -97,7 +98,7 @@ namespace MoonlitNeighbors.Common.Debug
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || PhaseYieldMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
-			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode || GrazeMode ||
+			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode || GrazeMode || PetOutingMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -1564,6 +1565,218 @@ namespace MoonlitNeighbors.Common.Debug
 		// CritterWarnings and need the rig; the decision,
 		// bounds and transient patch memory pinned here are
 		// what every caller shares.
+		// #163 pet-outing fixtures: pure PetOuting calls,
+		// no live scene. Covers the named cases -- chest
+		// sorting (still owner), pause, ledge, closed
+		// door, lava, owner moving mid-step, pet swap and
+		// two owners -- plus the exclusions and the
+		// zero-delta proof fields. The live projectile
+		// wiring and what a second client sees need the
+		// rig; they are not claimed here.
+		private static void RunPetOutingFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"PETOUTINGFIXTURE PASS {name}"); }
+				else { fail++; Log($"PETOUTINGFIXTURE FAIL {name}"); }
+			}
+			PetOutingInput Base() => new PetOutingInput
+			{
+				Enabled = true, OwnerSide = true,
+				SupportedPet = true,
+				OwnerStill = true, OwnerSafe = true,
+				SpotRefusal = PetSpotRefusal.None,
+				SpotDistancePx = 6f * 16f,
+				ChecksUsed = PetOuting.MaxChecks,
+			};
+			try
+			{
+				// Chest sorting: owner still and safe, one
+				// reachable spot -- the outing may start,
+				// bounded, with zero gameplay deltas.
+				var outing = PetOuting.Evaluate(Base());
+				Check("chest-sorting-still-owner-starts",
+					outing.Active &&
+					outing.MaxDistancePx ==
+						PetOuting.MaxDistancePx &&
+					outing.PauseTicks == PetOuting.PauseTicks &&
+					outing.ChecksUsed == PetOuting.MaxChecks);
+				Check("no-buff-damage-pickup-collision-count-change",
+					outing.BuffDelta == 0 &&
+					outing.DamageDelta == 0 &&
+					outing.PickupDelta == 0 &&
+					outing.CollisionDelta == 0 &&
+					outing.ProjectileCountDelta == 0 &&
+					outing.HandbackDelayTicks == 0);
+				// Ledge, closed door, lava, blocked row and
+				// over-distance spots all refuse.
+				var ledge = Base();
+				ledge.SpotRefusal = PetSpotRefusal.Ledge;
+				var door = Base();
+				door.SpotRefusal = PetSpotRefusal.ClosedDoor;
+				var lava = Base();
+				lava.SpotRefusal = PetSpotRefusal.Lava;
+				var blocked = Base();
+				blocked.SpotRefusal = PetSpotRefusal.Blocked;
+				var far = Base();
+				far.SpotDistancePx =
+					PetOuting.MaxDistancePx + 1f;
+				var over = Base();
+				over.ChecksUsed = PetOuting.MaxChecks + 1;
+				Check("ledge-door-lava-blocked-far-refuse",
+					!PetOuting.Evaluate(ledge).Active &&
+					!PetOuting.Evaluate(door).Active &&
+					!PetOuting.Evaluate(lava).Active &&
+					!PetOuting.Evaluate(blocked).Active &&
+					!PetOuting.Evaluate(far).Active &&
+					!PetOuting.Evaluate(over).Active);
+				// Exclusions: minion, sentry, light pet,
+				// modded projectile and an unsupported
+				// (flying/unknown) pet never qualify.
+				var minion = Base(); minion.IsMinion = true;
+				var sentry = Base(); sentry.IsSentry = true;
+				var light = Base(); light.IsLightPet = true;
+				var modded = Base(); modded.IsModded = true;
+				var unsupported = Base();
+				unsupported.SupportedPet = false;
+				Check("minion-sentry-light-modded-excluded",
+					!PetOuting.Evaluate(minion).Active &&
+					!PetOuting.Evaluate(sentry).Active &&
+					!PetOuting.Evaluate(light).Active &&
+					!PetOuting.Evaluate(modded).Active &&
+					!PetOuting.Evaluate(unsupported).Active);
+				// Owner moving, combat, mounting,
+				// recall/teleport and a pet swap all end
+				// it; Calm, Vanilla, safety, disabled and
+				// non-owner side stand down.
+				var moving = Base(); moving.OwnerMoving = true;
+				var combat = Base(); combat.CombatActive = true;
+				var mounted = Base(); mounted.Mounted = true;
+				var recalled = Base();
+				recalled.RecalledOrTeleported = true;
+				var swapped = Base(); swapped.PetSwapped = true;
+				var calm = Base(); calm.CalmLevel = true;
+				var vanilla = Base(); vanilla.VanillaPreset = true;
+				var safety = Base(); safety.SafetyActive = true;
+				var off = Base(); off.Enabled = false;
+				var otherClient = Base();
+				otherClient.OwnerSide = false;
+				var restless = Base(); restless.OwnerStill = false;
+				Check("move-combat-mount-recall-swap-end-it",
+					!PetOuting.Evaluate(moving).Active &&
+					!PetOuting.Evaluate(combat).Active &&
+					!PetOuting.Evaluate(mounted).Active &&
+					!PetOuting.Evaluate(recalled).Active &&
+					!PetOuting.Evaluate(swapped).Active &&
+					!PetOuting.Evaluate(calm).Active &&
+					!PetOuting.Evaluate(vanilla).Active &&
+					!PetOuting.Evaluate(safety).Active &&
+					!PetOuting.Evaluate(off).Active &&
+					!PetOuting.Evaluate(otherClient).Active &&
+					!PetOuting.Evaluate(restless).Active);
+				// Phase walk: outbound, pause for exactly
+				// PauseTicks, return, hand back.
+				var state = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 0, PetType = 1,
+				};
+				PetOuting.Advance(ref state, false, false, false);
+				Check("outbound-walks",
+					state.Phase == PetOutingPhase.Outbound);
+				PetOuting.Advance(ref state, true, false, false);
+				Check("arrives-and-pauses",
+					state.Phase == PetOutingPhase.Pausing);
+				for (int i = 0; i < PetOuting.PauseTicks - 1; i++)
+					PetOuting.Advance(ref state, false, false, false);
+				bool stillPausing =
+					state.Phase == PetOutingPhase.Pausing;
+				PetOuting.Advance(ref state, false, false, false);
+				Check("pause-then-return",
+					stillPausing &&
+					state.Phase == PetOutingPhase.Returning);
+				PetOuting.Advance(ref state, false, true, false);
+				Check("return-hands-back",
+					state.Phase == PetOutingPhase.None &&
+					state.OwnerWhoAmI == -1);
+				// Owner moving mid-step interrupts every
+				// phase the same tick, identity cleared.
+				foreach (PetOutingPhase phase in new[]
+					{
+						PetOutingPhase.Outbound,
+						PetOutingPhase.Pausing,
+						PetOutingPhase.Returning,
+					})
+				{
+					var cut = new PetOutingState
+					{
+						Phase = phase,
+						OwnerWhoAmI = 0, PetType = 1,
+					};
+					PetOuting.Advance(ref cut, false, false, true);
+					if (cut.Phase != PetOutingPhase.None ||
+						cut.OwnerWhoAmI != -1)
+						Check($"interrupt-{phase}", false);
+				}
+				Check("interrupt-every-phase", true);
+				// Pet swap: a live state does not match a
+				// different pet type or owner, so the
+				// wiring resets instead of inheriting.
+				var live = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 3, PetType = 10,
+				};
+				Check("pet-swap-identity-mismatch",
+					live.Matches(3, 10) &&
+					!live.Matches(3, 11) &&
+					!live.Matches(4, 10));
+				// Two owners: independent states advance
+				// without interfering; interrupting one
+				// leaves the other walking.
+				var first = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 0, PetType = 10,
+				};
+				var second = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 1, PetType = 10,
+				};
+				PetOuting.Advance(ref first, true, false, false);
+				PetOuting.Advance(ref second, false, false, true);
+				Check("two-owners-independent",
+					first.Phase == PetOutingPhase.Pausing &&
+					first.OwnerWhoAmI == 0 &&
+					second.Phase == PetOutingPhase.None);
+				// Per-type Inherit / Enabled / Disabled.
+				Check("per-type-layering",
+					PetOuting.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Inherit) &&
+					!PetOuting.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Disabled) &&
+					PetOuting.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Enabled) &&
+					!PetOuting.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Inherit) &&
+					!PetOuting.Allows(false,
+						OverrideTriState.Enabled,
+						OverrideTriState.Enabled));
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"PETOUTINGFIXTURE EXCEPTION {e}");
+			}
+			Log($"PETOUTINGFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
 		private static void RunGrazeFixtures()
 		{
 			int pass = 0, fail = 0;
@@ -7447,6 +7660,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (CatalogStartMode) { RunCatalogStartFixtures(); return; }
 			if (DoorstepMode) { RunDoorstepFixtures(); return; }
 			if (GrazeMode) { RunGrazeFixtures(); return; }
+			if (PetOutingMode) { RunPetOutingFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
