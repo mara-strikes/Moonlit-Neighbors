@@ -84,6 +84,7 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool BrowserPerfMode => Environment.GetEnvironmentVariable("HYSTEST_BROWSERPERF") == "1";
 		private static bool WinningRuleMode => Environment.GetEnvironmentVariable("HYSTEST_WINNINGRULE") == "1";
 		private static bool CatalogStartMode => Environment.GetEnvironmentVariable("HYSTEST_CATALOGSTART") == "1";
+		private static bool DoorstepMode => Environment.GetEnvironmentVariable("HYSTEST_DOORSTEP") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -95,7 +96,7 @@ namespace MoonlitNeighbors.Common.Debug
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || PhaseYieldMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
-			BrowserPerfMode || WinningRuleMode || CatalogStartMode ||
+			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -1402,6 +1403,153 @@ namespace MoonlitNeighbors.Common.Debug
 				fail++; Log($"CHARGEMISSFIXTURE EXCEPTION {e}");
 			}
 			Log($"CHARGEMISSFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+
+		// #169 doorstep-watch fixtures: pure DoorstepWatch
+		// calls, no live scene. Models a passing critter, a
+		// player opening the shop, an alert, a shut door
+		// (the watch is facing only, so the door is never
+		// operated and position never moves) and a crowded
+		// town (one watcher town-wide, then cooldown: no
+		// synchronized crowd turn). Live facing, lookup
+		// rotation and player proximity sit in FriendlyAI
+		// and need the rig; the decision, bounds and gate
+		// pinned here are what every caller shares.
+		private static void RunDoorstepFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"DOORSTEPFIXTURE PASS {name}"); }
+				else { fail++; Log($"DOORSTEPFIXTURE FAIL {name}"); }
+			}
+			DoorstepWatchInput Base() => new DoorstepWatchInput
+			{
+				Enabled = true, Server = true, Housed = true,
+				Idle = true, CritterPresent = true,
+				CritterDx = 5f * 16f, CritterDy = 0f,
+				ChecksUsed = DoorstepWatch.MaxChecks,
+			};
+			try
+			{
+				DoorstepWatch.Reset();
+				// Passing critter: face it, briefly, bounded.
+				var watch = DoorstepWatch.Evaluate(Base());
+				Check("passing-critter-faced",
+					watch.Active && watch.FaceDirection == 1 &&
+					watch.DurationTicks ==
+						DoorstepWatch.MaxDurationTicks &&
+					watch.ChecksUsed <= DoorstepWatch.MaxChecks);
+				var left = Base(); left.CritterDx = -5f * 16f;
+				Check("critter-left-faced-left",
+					DoorstepWatch.Evaluate(left).FaceDirection == -1);
+				// Shut door: facing only by construction, so
+				// zero door operations and unmodified position
+				// (shop access rides on both staying vanilla).
+				Check("shut-door-never-operated",
+					watch.DoorOperations == 0 &&
+					watch.PositionDeltaPx == 0f);
+				// Player opening the shop preempts whole.
+				var shop = Base(); shop.PlayerInteracting = true;
+				Check("player-opening-shop-preempts",
+					!DoorstepWatch.Evaluate(shop).Active);
+				// Alert and local danger preempt whole.
+				var alert = Base(); alert.Alert = true;
+				var danger = Base(); danger.LocalDanger = true;
+				Check("alert-and-danger-preempt",
+					!DoorstepWatch.Evaluate(alert).Active &&
+					!DoorstepWatch.Evaluate(danger).Active);
+				// ShelterOnly/Vanilla, Calm, homeless, moving,
+				// disabled and client all stand down.
+				var shelterOnly = Base();
+				shelterOnly.TownReleased = true;
+				var calm = Base(); calm.CalmLevel = true;
+				var homeless = Base(); homeless.Housed = false;
+				var moving = Base(); moving.Idle = false;
+				var off = Base(); off.Enabled = false;
+				var client = Base(); client.Server = false;
+				Check("released-calm-homeless-moving-off-client",
+					!DoorstepWatch.Evaluate(shelterOnly).Active &&
+					!DoorstepWatch.Evaluate(calm).Active &&
+					!DoorstepWatch.Evaluate(homeless).Active &&
+					!DoorstepWatch.Evaluate(moving).Active &&
+					!DoorstepWatch.Evaluate(off).Active &&
+					!DoorstepWatch.Evaluate(client).Active);
+				// Range bounds: underfoot, across town, a floor
+				// away, absent and over-budget samples refuse.
+				var underfoot = Base(); underfoot.CritterDx = 4f;
+				var far = Base();
+				far.CritterDx = DoorstepWatch.MaxDxPx + 16f;
+				var below = Base();
+				below.CritterDy = DoorstepWatch.MaxDyPx + 16f;
+				var absent = Base(); absent.CritterPresent = false;
+				var overBudget = Base();
+				overBudget.ChecksUsed =
+					DoorstepWatch.MaxChecks + 1;
+				Check("range-and-budget-bounds",
+					!DoorstepWatch.Evaluate(underfoot).Active &&
+					!DoorstepWatch.Evaluate(far).Active &&
+					!DoorstepWatch.Evaluate(below).Active &&
+					!DoorstepWatch.Evaluate(absent).Active &&
+					!DoorstepWatch.Evaluate(overBudget).Active);
+				// Per-type Inherit / Enabled / Disabled layering.
+				Check("per-type-layering",
+					DoorstepWatch.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Inherit) &&
+					!DoorstepWatch.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Disabled) &&
+					DoorstepWatch.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Enabled) &&
+					!DoorstepWatch.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Inherit) &&
+					!DoorstepWatch.Allows(false,
+						OverrideTriState.Enabled,
+						OverrideTriState.Enabled));
+				// Crowded town: twenty eligible neighbours, one
+				// watcher, no synchronized turn; after release
+				// the cooldown keeps the crowd still, then a
+				// later single watcher may begin.
+				int began = 0;
+				for (int i = 0; i < 20; i++)
+					if (DoorstepWatch.TryBegin(i, 22, 1000,
+						DoorstepWatch.MaxDurationTicks))
+						began++;
+				Check("crowded-town-one-watcher", began == 1);
+				DoorstepWatch.Release(0, 22, 1090);
+				Check("cooldown-no-crowd-turn",
+					!DoorstepWatch.TryBegin(1, 22, 1091,
+						DoorstepWatch.MaxDurationTicks) &&
+					DoorstepWatch.TryBegin(1, 22,
+						1090 + DoorstepWatch.CooldownTicks,
+						DoorstepWatch.MaxDurationTicks));
+				// Slot reuse inherits nothing: same slot, new
+				// type is not the holder, and a non-holder
+				// release cannot end the real watch.
+				long t = 1090 + DoorstepWatch.CooldownTicks;
+				Check("slot-reuse-inherits-nothing",
+					DoorstepWatch.IsHolder(1, 22, t) &&
+					!DoorstepWatch.IsHolder(1, 17, t));
+				DoorstepWatch.Release(1, 17, t);
+				Check("non-holder-release-noop",
+					DoorstepWatch.IsHolder(1, 22, t));
+				DoorstepWatch.Reset();
+				Check("world-exit-reset",
+					!DoorstepWatch.IsHolder(1, 22, t) &&
+					DoorstepWatch.TryBegin(2, 22, t,
+						DoorstepWatch.MaxDurationTicks));
+				DoorstepWatch.Reset();
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"DOORSTEPFIXTURE EXCEPTION {e}");
+			}
+			Log($"DOORSTEPFIXTURE OVERALL pass={pass} fail={fail}");
 			Log("HARNESS DONE");
 		}
 
@@ -7131,6 +7279,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (BrowserPerfMode) { RunBrowserPerfFixtures(); return; }
 			if (WinningRuleMode) { RunWinningRuleFixtures(); return; }
 			if (CatalogStartMode) { RunCatalogStartFixtures(); return; }
+			if (DoorstepMode) { RunDoorstepFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
