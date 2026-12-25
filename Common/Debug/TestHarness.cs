@@ -1611,6 +1611,28 @@ namespace MoonlitNeighbors.Common.Debug
 			};
 			try
 			{
+				int invalidPetType = Math.Min(Main.vanityPet.Length, Main.lightPet.Length);
+				bool safeNative = false;
+				try
+				{
+					safeNative = new PetOutingProjectile().PreAI(new Projectile { type = invalidPetType, owner = 0 });
+				}
+				catch (IndexOutOfRangeException) { }
+				Log($"PETOUTINGFIXTURE ARRAY-BOUND type={invalidPetType} vanillaCount={ProjectileID.Count} vanity={Main.vanityPet.Length} light={Main.lightPet.Length}");
+				Check("dedicated-invalid-pet-type-hands-back", safeNative);
+				bool[] vanity = { false, true };
+				bool[] lightPet = { false, false };
+				Check("owner-client-and-sp-present", PetOuting.CanPresent(NetmodeID.SinglePlayer, 0, 0, 1, vanity, lightPet) &&
+					PetOuting.CanPresent(NetmodeID.MultiplayerClient, 0, 0, 1, vanity, lightPet));
+				Check("server-and-observer-hand-back", !PetOuting.CanPresent(NetmodeID.Server, 0, 0, 1, vanity, lightPet) &&
+					!PetOuting.CanPresent(NetmodeID.MultiplayerClient, 1, 0, 1, vanity, lightPet));
+				Check("malformed-or-non-vanity-pet-hand-back",
+					!PetOuting.CanPresent(NetmodeID.SinglePlayer, 0, 0, -1, vanity, lightPet) &&
+					!PetOuting.CanPresent(NetmodeID.SinglePlayer, 0, 0, 2, vanity, lightPet) &&
+					!PetOuting.CanPresent(NetmodeID.SinglePlayer, 0, 0, 1, vanity, new bool[1]) &&
+					!PetOuting.CanPresent(NetmodeID.SinglePlayer, 0, 0, 1, null, lightPet) &&
+					!PetOuting.CanPresent(NetmodeID.SinglePlayer, 0, 0, 0, vanity, lightPet) &&
+					!PetOuting.CanPresent(NetmodeID.SinglePlayer, 0, 0, 1, vanity, new[] {false, true}));
 				// Chest sorting: owner still and safe, one
 				// reachable spot -- the outing may start,
 				// bounded, with zero gameplay deltas.
