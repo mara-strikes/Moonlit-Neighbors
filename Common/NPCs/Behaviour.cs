@@ -493,9 +493,11 @@ namespace MoonlitNeighbors.Common.NPCs
 			SkirmishCandidates.Clear();
 			SkirmishFactions.Clear();
 			var candidates = SkirmishCandidates;
+			// Rotate the bounded scan so early NPC slots do not monopolize ecology.
+			int start = (int)((Main.GameUpdateCount / 90UL) % (ulong)Main.maxNPCs);
 			for (int i = 0; i < Main.maxNPCs && candidates.Count < MaxCandidates; i++)
 			{
-				NPC npc = Main.npc[i];
+				NPC npc = Main.npc[(start + i) % Main.maxNPCs];
 				if (!Usable(npc))
 					continue;
 				EnemyTraits traits = TraitClassifier.Classify(npc);
@@ -517,10 +519,21 @@ namespace MoonlitNeighbors.Common.NPCs
 					npc.GetGlobalNPC<BehaviourGlobalNPC>().Panic != PanicMode.None ||
 					npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
 					continue;
-				// Only where no player is being fought right now:
-				// a skirmish next to a player reads as a bug.
-				if (NearestPlayerDistanceSquared(npc.Center) < 700f * 700f)
+				// Leave a combat buffer but allow encounters near the edge
+				// of ordinary player view. Ambient orders remain low priority.
+				float observerDistance = NearestPlayerDistanceSquared(npc.Center);
+				if (observerDistance < 480f * 480f)
 					continue;
+				int targetIndex = npc.target;
+				if (targetIndex >= 0 && targetIndex < Main.maxPlayers)
+				{
+					Player target = Main.player[targetIndex];
+					if (target.active && !target.dead &&
+						Vector2.DistanceSquared(npc.Center, target.Center) < 700f * 700f &&
+						Collision.CanHitLine(npc.position, npc.width, npc.height,
+							target.position, target.width, target.height))
+						continue;
+				}
 				candidates.Add(npc);
 				// Faction once per candidate, not once per pair.
 				SkirmishFactions.Add(ModCallApi.FactionFor(npc));
