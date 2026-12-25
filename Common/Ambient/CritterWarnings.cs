@@ -235,9 +235,19 @@ namespace MoonlitNeighbors.Common.Ambient
 			// skips the stagger so the scatter is never delayed.
 			if (_freezeTicks > 0)
 			{
-				_freezeTicks--;
-				npc.velocity.X *= 0.8f;
-				return;
+				// A warning pose must yield to escalating danger.
+				// Recheck on the existing stagger, not every frame.
+				bool dangerEscalated =
+					(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 == 0 &&
+					ThreatCache.TrySample(npc.Center, out Vector2 _, out float alertStrength) &&
+					alertStrength >= 0.45f;
+				if (!dangerEscalated)
+				{
+					_freezeTicks--;
+					npc.velocity.X *= 0.8f;
+					return;
+				}
+				_freezeTicks = 0;
 			}
 			if (!grazePreempted &&
 				(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 != 0)
