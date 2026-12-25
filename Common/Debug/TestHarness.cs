@@ -4075,6 +4075,132 @@ namespace MoonlitNeighbors.Common.Debug
 				int before = AiPolicy.Revision;
 				AiSettingsSystem.RefreshServer();
 				Check("server-refresh-revision", AiPolicy.Revision > before);
+
+				// Orphaned rule for missing content: stored by
+				// stable mod/name identity, inactive in the
+				// compiled table, and preserved verbatim
+				// through a save/load round-trip so it
+				// reactivates untouched if the mod returns
+				// (load order can never shift it onto another
+				// creature, #74).
+				var orphan = new Terraria.ModLoader.IO.TagCompound();
+				orphan["aiVersion"] = AiSettingsSystem.WorldDataVersion;
+				orphan["aiRules"] =
+					new System.Collections.Generic.List<
+						Terraria.ModLoader.IO.TagCompound>
+					{
+						new Terraria.ModLoader.IO.TagCompound {
+							["mod"] = "MissingExampleMod",
+							["name"] = "GhostNpc",
+							["setting"] = (int)HostileSetting.Vanilla },
+						new Terraria.ModLoader.IO.TagCompound {
+							["mod"] = "", ["name"] = name,
+							["setting"] = (int)HostileSetting.Instinct }
+					};
+				ModContent.GetInstance<AiSettingsSystem>()
+					.LoadWorldData(orphan);
+				Check("orphan-stored-inactive",
+					AiSettingsSystem.WorldRuleCount == 2 &&
+					AiPolicy.World.ForType(slime) ==
+						HostileSetting.Instinct);
+				var resaved = new Terraria.ModLoader.IO.TagCompound();
+				ModContent.GetInstance<AiSettingsSystem>()
+					.SaveWorldData(resaved);
+				int resavedCount = 0;
+				bool orphanKept = false;
+				foreach (var r in resaved.GetList<
+						Terraria.ModLoader.IO.TagCompound>("aiRules"))
+				{
+					resavedCount++;
+					if (r.GetString("mod") == "MissingExampleMod" &&
+						r.GetString("name") == "GhostNpc" &&
+						r.GetInt("setting") ==
+							(int)HostileSetting.Vanilla)
+						orphanKept = true;
+				}
+				Check("orphan-preserved-roundtrip",
+					resavedCount == 2 && orphanKept);
+
+				// Old save (no aiVersion) and unknown future
+				// version load as no deltas, never as rules
+				// (#74 old-save-unchanged).
+				ModContent.GetInstance<AiSettingsSystem>()
+					.LoadWorldData(
+						new Terraria.ModLoader.IO.TagCompound());
+				Check("old-save-no-deltas",
+					AiSettingsSystem.WorldRuleCount == 0 &&
+					AiPolicy.World.All == HostileSetting.Inherit &&
+					AiPolicy.World.ForType(slime) ==
+						HostileSetting.Inherit);
+				var future = new Terraria.ModLoader.IO.TagCompound();
+				future["aiVersion"] =
+					AiSettingsSystem.WorldDataVersion + 999;
+				future["aiRules"] = orphan["aiRules"];
+				ModContent.GetInstance<AiSettingsSystem>()
+					.LoadWorldData(future);
+				Check("future-version-ignored",
+					AiSettingsSystem.WorldRuleCount == 0);
+
+				// Duplicate native-config rows: last row wins,
+				// so resetting a type to Inherit in a later
+				// row removes it from the effective policy
+				// without deleting rows (#74).
+				config.TypeRules =
+					new System.Collections.Generic.List<AiTypeRule>
+					{
+						new AiTypeRule
+						{
+							Npc = new Terraria.ModLoader.Config.NPCDefinition(slime),
+							Setting = HostileSetting.Vanilla
+						},
+						new AiTypeRule
+						{
+							Npc = new Terraria.ModLoader.Config.NPCDefinition(slime),
+							Setting = HostileSetting.Inherit
+						}
+					};
+				AiSettingsSystem.RefreshServer();
+				Check("server-duplicate-inherit-resets",
+					AiPolicy.Server.ForType(slime) ==
+						HostileSetting.Inherit);
+				config.TypeRules = savedTypeRules;
+				AiSettingsSystem.RefreshServer();
+
+				// Preset apply through OnChanged (the early-
+				// return path) refreshes the revision and
+				// never rewrites the AI defaults or the
+				// distinct SummonSense switch (#74).
+				var savedBundle = Presets.ReadBundleFromConfig(config);
+				var savedPreset = config.Preset;
+				var savedHostileAll = config.HostileAll;
+				var savedTownAll = config.TownAll;
+				var savedCritterAll = config.CritterAll;
+				bool savedSummonSense = config.SummonSenseEnabled;
+				config.HostileAll = HostileSetting.Cunning;
+				config.TownAll = TownSetting.ShelterOnly;
+				config.CritterAll = CritterSetting.WarningsOnly;
+				config.SummonSenseEnabled = !savedSummonSense;
+				config.Preset = Presets.CurrentPreset ==
+						MoonlitNeighborsPreset.Vanilla
+					? MoonlitNeighborsPreset.CozyBuilder
+					: MoonlitNeighborsPreset.Vanilla;
+				int revisionBeforePreset = AiPolicy.Revision;
+				config.OnChanged();
+				Check("preset-apply-preserves-ai-defaults",
+					config.HostileAll == HostileSetting.Cunning &&
+					config.TownAll == TownSetting.ShelterOnly &&
+					config.CritterAll == CritterSetting.WarningsOnly &&
+					config.SummonSenseEnabled == !savedSummonSense &&
+					AiPolicy.Server.All == HostileSetting.Cunning &&
+					AiPolicy.Revision > revisionBeforePreset);
+				Presets.WriteBundleToConfig(savedBundle, config);
+				config.Preset = savedPreset;
+				config.HostileAll = savedHostileAll;
+				config.TownAll = savedTownAll;
+				config.CritterAll = savedCritterAll;
+				config.SummonSenseEnabled = savedSummonSense;
+				Presets.SyncCurrentFromConfig(Presets.Detect());
+				AiSettingsSystem.RefreshServer();
 			}
 			catch (Exception e)
 			{
