@@ -1855,10 +1855,11 @@ namespace MoonlitNeighbors.Common.UI
 			var pending = (MoonlitNeighborsClientConfig)
 				ConfigManager.GeneratePopulatedClone(config);
 			pending.TweakSets = new List<string>(next);
-			config.SaveChanges(pending,
-				(text, color) => message = text);
-			return config.TweakSets != null
-				&& config.TweakSets.Count == next.Count;
+			string saveMessage = null;
+			ConfigSaveResult result = config.SaveChanges(pending,
+				(text, color) => saveMessage = text);
+			message = saveMessage;
+			return result == ConfigSaveResult.Success;
 		}
 
 		// Add the selected creature's explicitly selected
