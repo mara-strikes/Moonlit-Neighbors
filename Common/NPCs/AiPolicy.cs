@@ -364,7 +364,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		}
 
 		private static bool TryLayer(PolicyLayerRules rules, PolicyLayer layer,
-			int npcType, AiGroup group, ref HostileSetting winning,
+			int npcType, AiGroup? group, ref HostileSetting winning,
 			ref PolicyLayer winLayer, ref PolicySourceKind winKind)
 		{
 			HostileSetting byType = rules.ForType(npcType);
@@ -374,7 +374,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				winKind = PolicySourceKind.Type;
 				return true;
 			}
-			HostileSetting byGroup = rules.Groups[(int)group];
+			HostileSetting byGroup = group.HasValue
+				? rules.Groups[(int)group.Value] : HostileSetting.Inherit;
 			if (byGroup != HostileSetting.Inherit)
 			{
 				winning = byGroup; winLayer = layer;
@@ -410,25 +411,16 @@ namespace MoonlitNeighbors.Common.NPCs
 		// moment it spawns, it is just not pre-filtered.
 		public static bool TypeSetToVanilla(int npcType)
 		{
-			if (LayerDecides(Session, npcType))
-				return LayerVanillaValue(Session, npcType);
-			if (LayerDecides(World, npcType))
-				return LayerVanillaValue(World, npcType);
-			if (LayerDecides(Server, npcType))
-				return LayerVanillaValue(Server, npcType);
-			return false;
-		}
-
-		private static bool LayerDecides(PolicyLayerRules rules, int npcType) =>
-			rules.ForType(npcType) != HostileSetting.Inherit ||
-			rules.All != HostileSetting.Inherit;
-
-		private static bool LayerVanillaValue(PolicyLayerRules rules, int npcType)
-		{
-			HostileSetting byType = rules.ForType(npcType);
-			if (byType != HostileSetting.Inherit)
-				return byType == HostileSetting.Vanilla;
-			return rules.All == HostileSetting.Vanilla;
+			HostileSetting winning = HostileSetting.Inherit;
+			PolicyLayer layer = PolicyLayer.None;
+			PolicySourceKind kind = PolicySourceKind.Inherited;
+			if (!TryLayer(Session, PolicyLayer.Session, npcType, null,
+					ref winning, ref layer, ref kind) &&
+				!TryLayer(World, PolicyLayer.World, npcType, null,
+					ref winning, ref layer, ref kind))
+				TryLayer(Server, PolicyLayer.Server, npcType, null,
+					ref winning, ref layer, ref kind);
+			return winning == HostileSetting.Vanilla;
 		}
 	}
 }
