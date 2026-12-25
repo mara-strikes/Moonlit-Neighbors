@@ -1511,6 +1511,15 @@ namespace MoonlitNeighbors.Common.NPCs
 			woundExhausted = false;
 		}
 
+		// Native target bookkeeping is not proof of current knowledge.
+		private static bool CanStartWoundResponse(NPC npc, Player target)
+		{
+			if (target == null)
+				return false;
+			var state = Perception.Evaluate(npc, target).State;
+			return state == PerceptionState.Perceived || state == PerceptionState.Disabled;
+		}
+
 		private void UpdateRestraint(NPC npc, int now)
 		{
 			float hpFrac = npc.lifeMax > 0
@@ -1693,12 +1702,13 @@ namespace MoonlitNeighbors.Common.NPCs
 				WoundResponse.Crossed(lastHpFrac, hpFrac) &&
 				now >= restraintCooldownUntilTick)
 			{
+				bool targetKnown = CanStartWoundResponse(npc, target);
 				WoundAction action = WoundResponse.Decide(
 					WoundResponse.Enabled,
 					WoundResponse.SettingFor(npc.type),
 					lastHpFrac, hpFrac, woundEpisodeDone,
 					mandatoryRetreat: false, leaderDied: false,
-					perceivedTarget: target != null,
+					perceivedTarget: targetKnown,
 					safetyActive: false,
 					grounded: traits.Movement ==
 						MovementFamily.Ground);
@@ -1795,7 +1805,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Frenzy factions and instinct beasts lunge after;
 			// cunning/tactician hold ground, then tire.
 			if (!woundEpisodeDone && lastHpFrac >= 0.30f &&
-				hpFrac < 0.30f && target != null &&
+				hpFrac < 0.30f && CanStartWoundResponse(npc, target) &&
 				now >= restraintCooldownUntilTick)
 			{
 				woundEpisodeDone = true;
