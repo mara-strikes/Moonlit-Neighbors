@@ -365,6 +365,100 @@ namespace MoonlitNeighbors.Common.Features
 
 			Vector2 anchor = RaidSystem.TownAnchor();
 
+			// Quiet gaps (#170): at most one new dawn vignette
+			// per locality per cooldown, least recently shown
+			// kind first. Off/Inherit-resolved-off admits the
+			// full original dawn exactly as before. Callers of
+			// the quiet path are cosmetic only: real danger,
+			// payouts and raid state above are already done.
+			MoonlitNeighborsServerConfig pacingConfig = null;
+			try { pacingConfig = ModContent.GetInstance<
+				MoonlitNeighborsServerConfig>(); } catch { }
+			if (AmbientPacing.EnabledFor(
+					pacingConfig?.DawnPacing ?? AmbientPacingSetting.Inherit,
+					pacingConfig))
+				OnDawnPacified(anchor);
+			else
+				OnDawnFull(anchor);
+		}
+
+		// Original dawn, preserved exactly when pacing is off.
+		private void OnDawnFull(Vector2 anchor)
+		{
+			ClusterTownNpc(anchor);
+			ReturnDawnCritters(anchor);
+			AnnounceDawnLine();
+		}
+
+		// Eligibility for the pick: the same critter-cap check
+		// ReturnDawnCritters uses, so the pacing pick never
+		// records a cooldown for critters that will not
+		// actually be returned when the area is already full.
+		private static bool DawnCrittersEligible(Vector2 anchor)
+		{
+			int critters = 0;
+			for (int i = 0; i < Main.maxNPCs; i++)
+			{
+				NPC npc = Main.npc[i];
+				if (npc != null && npc.active && npc.catchItem != 0
+					&& Vector2.DistanceSquared(npc.Center, anchor) < 60f * 16f * 60f * 16f)
+					critters++;
+			}
+			return critters < 3;
+		}
+
+		// Quiet dawn (#170): one admitted vignette, least
+		// recently shown first. Critter return still checks
+		// the area cap inside its helper. AnnounceDawnLine
+		// consumes the leader-death memory; every other
+		// branch below consumes it too, so a deferred line
+		// can never leak into a later morning.
+		private void OnDawnPacified(Vector2 anchor)
+		{
+			// A capped-out critter return is a no-op: exclude it
+			// so the cooldown is only spent on a vignette that
+			// will actually happen (see DawnCrittersEligible).
+			var candidates = DawnCrittersEligible(anchor) ? new[]
+			{
+				AmbientVignetteKind.DawnCluster,
+				AmbientVignetteKind.DawnCritters,
+				AmbientVignetteKind.DawnLine
+			} : new[]
+			{
+				AmbientVignetteKind.DawnCluster,
+				AmbientVignetteKind.DawnLine
+			};
+			AmbientVignetteKind? pick = AmbientPacing.PickKind(
+				candidates, anchor, (long)Main.GameUpdateCount);
+			if (pick == null)
+			{
+				// In cooldown: quiet dawn. Still consume the
+				// leader-death memory so it cannot leak a
+				// stale dawn line into a later morning.
+				leaderDiedLastNight = false;
+				deadLeaderName = "";
+				return;
+			}
+			switch (pick.Value)
+			{
+				case AmbientVignetteKind.DawnCluster:
+					ClusterTownNpc(anchor);
+					leaderDiedLastNight = false;
+					deadLeaderName = "";
+					break;
+				case AmbientVignetteKind.DawnCritters:
+					ReturnDawnCritters(anchor);
+					leaderDiedLastNight = false;
+					deadLeaderName = "";
+					break;
+				default:
+					AnnounceDawnLine();
+					break;
+			}
+		}
+
+		private void ClusterTownNpc(Vector2 anchor)
+		{
 			// NPCs cluster near the anchor for a moment. Capped bias,
 			// horizontal only, same manners as FriendlyAI.
 			for (int i = 0; i < Main.maxNPCs; i++)
@@ -379,7 +473,10 @@ namespace MoonlitNeighbors.Common.Features
 					npc.velocity.X + Math.Sign(dx) * 0.6f, -1.6f, 1.6f);
 				npc.direction = Math.Sign(dx);
 			}
+		}
 
+		private void ReturnDawnCritters(Vector2 anchor)
+		{
 			// Critters return, if the area is not already full of them.
 			int critters = 0;
 			for (int i = 0; i < Main.maxNPCs; i++)
@@ -400,9 +497,10 @@ namespace MoonlitNeighbors.Common.Features
 						(int)pos.X, (int)pos.Y, dawnCritters[Main.rand.Next(dawnCritters.Length)]);
 				}
 			}
+		}
 
-			// One line max. Leader-death variety lives here, at dawn,
-			// so it never doubles RaidSystem's death announce.
+		private void AnnounceDawnLine()
+		{
 			if (leaderDiedLastNight && !string.IsNullOrEmpty(deadLeaderName))
 			{
 				string name = deadLeaderName;

@@ -46,6 +46,8 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_EARNED") == "1";
 		private static bool FarMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_FAR") == "1";
+		private static bool QuietGapMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_QUIETGAP") == "1";
 		private static bool RetreatMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_RETREAT") == "1";
 		private static bool HearingMode =>
@@ -4925,6 +4927,7 @@ namespace MoonlitNeighbors.Common.Debug
 			}
 			Log($"CATALOGFIXTURE DONE pass={pass} fail={fail}");
 			RunAffinityFixtures();
+			RunQuietGapFixtures();
 			RunSnapshotFixtures();
 			RunRewardsNarrationFixtures();
 			RunPassiveDefenceRewardsFixtures();
@@ -5794,6 +5797,291 @@ namespace MoonlitNeighbors.Common.Debug
 				config.TowerDefenceEnabled = priorTower;
 			}
 			Log($"PASSIVEDEFENCEFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #170 quiet-gap fixtures: one shared locality cooldown
+		// for cosmetic ambient vignettes. Pure AmbientPacing
+		// calls on simulated ticks: off preserves demand
+		// exactly, on admits at most one new vignette per
+		// locality per cooldown, least recently shown kind
+		// first, safety-critical callers never delayed, state
+		// bounded, and a second player in the same locality
+		// does not double the rate. Ten simulated minutes
+		// (36,000 ticks) of crowded demand, crowded base vs
+		// two distant players, with per-kind counts, longest
+		// quiet interval and memory logged. The off/on pair
+		// is the #135-timing comparison surface: same demand,
+		// pacing off admits every request and records nothing.
+		private static void RunQuietGapFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"QUIETGAPFIXTURE PASS {name}"); }
+				else { fail++; Log($"QUIETGAPFIXTURE FAIL {name}"); }
+			}
+			var pacingConfig = ModContent.GetInstance<
+				MoonlitNeighborsServerConfig>();
+			bool origMaster = pacingConfig.AmbientPacingEnabled;
+			AmbientPacingSetting origCritter =
+				pacingConfig.CritterPacing;
+			AmbientPacingSetting origDawn = pacingConfig.DawnPacing;
+			var pacingSystem = ModContent.GetInstance<AmbientPacing>();
+			Vector2 nearA = new Vector2(0f, 0f);
+			Vector2 nearB = new Vector2(47f * 16f, 0f); // same cell
+			Vector2 farCell = new Vector2(10f * AmbientPacing.CellTiles * 16f, 0f);
+			try
+			{
+				// Off preserves existing behaviour: master off +
+				// Inherit admits everything, records nothing.
+				pacingConfig.AmbientPacingEnabled = false;
+				pacingConfig.CritterPacing = AmbientPacingSetting.Inherit;
+				pacingConfig.DawnPacing = AmbientPacingSetting.Inherit;
+				AmbientPacing.Clear();
+				bool offAll = AmbientPacing.Admit(
+					AmbientVignetteKind.CritterFreeze, nearA, 0,
+					pacingConfig, pacingConfig.CritterPacing)
+					&& AmbientPacing.Admit(
+					AmbientVignetteKind.CritterDrift, nearA, 0,
+					pacingConfig, pacingConfig.CritterPacing)
+					&& AmbientPacing.Admit(
+					AmbientVignetteKind.DawnLine, nearA, 0,
+					pacingConfig, pacingConfig.DawnPacing);
+				Check("off-admits-all", offAll);
+				Check("off-records-nothing", AmbientPacing.CellCount == 0);
+
+				// Resolution: Inherit follows master, Off never
+				// paces, On always paces.
+				Check("inherit-off-unpaced",
+					!AmbientPacing.EnabledFor(
+						AmbientPacingSetting.Inherit, pacingConfig));
+				Check("per-type-on-paces",
+					AmbientPacing.EnabledFor(
+						AmbientPacingSetting.On, pacingConfig));
+				pacingConfig.AmbientPacingEnabled = true;
+				Check("inherit-on-paces",
+					AmbientPacing.EnabledFor(
+						AmbientPacingSetting.Inherit, pacingConfig));
+				Check("per-type-off-unpaced",
+					!AmbientPacing.EnabledFor(
+						AmbientPacingSetting.Off, pacingConfig));
+
+				// Cooldown: one admission per locality, other
+				// kinds and same-cell second requests wait, a
+				// distant locality runs on its own clock.
+				AmbientPacing.Clear();
+				Check("first-admitted",
+					AmbientPacing.TryAdmit(
+						AmbientVignetteKind.CritterFreeze, nearA, 0));
+				Check("second-kind-waits",
+					!AmbientPacing.TryAdmit(
+						AmbientVignetteKind.CritterDrift, nearA, 0));
+				Check("same-cell-second-player-waits",
+					!AmbientPacing.TryAdmit(
+						AmbientVignetteKind.DawnLine, nearB, 0));
+				Check("distant-locality-admits",
+					AmbientPacing.TryAdmit(
+						AmbientVignetteKind.DawnLine, farCell, 0));
+				Check("invalid-kind-never-blocks",
+					AmbientPacing.TryAdmit(
+						(AmbientVignetteKind)99, nearA, 0));
+
+				// Safety-critical: never delayed inside a
+				// cooldown, and never extends it.
+				Check("safety-bypasses-cooldown",
+					AmbientPacing.TryAdmit(
+						AmbientVignetteKind.CritterFreeze, nearA, 100,
+						safetyCritical: true));
+				Check("safety-does-not-extend",
+					AmbientPacing.TryAdmit(
+						AmbientVignetteKind.CritterFreeze, nearA,
+						AmbientPacing.CooldownTicks));
+
+				// Least recently shown eligible kind first.
+				AmbientPacing.Clear();
+				var pair = new[] {
+					AmbientVignetteKind.CritterFreeze,
+					AmbientVignetteKind.CritterDrift };
+				AmbientVignetteKind? first = AmbientPacing.PickKind(
+					pair, nearA, 0);
+				Check("lru-first-pick",
+					first == AmbientVignetteKind.CritterFreeze);
+				Check("lru-cooldown-blocks",
+					AmbientPacing.PickKind(pair, nearA, 10) == null);
+				AmbientVignetteKind? second = AmbientPacing.PickKind(
+					pair, nearA, AmbientPacing.CooldownTicks);
+				Check("lru-least-recent-next",
+					second == AmbientVignetteKind.CritterDrift);
+				AmbientVignetteKind? third = AmbientPacing.PickKind(
+					pair, nearA, 2 * AmbientPacing.CooldownTicks);
+				Check("lru-rotates-back",
+					third == AmbientVignetteKind.CritterFreeze);
+
+				// Bounded state: 306 distinct localities never
+				// exceed the cap, whatever the demand.
+				AmbientPacing.Clear();
+				for (int i = 0; i < AmbientPacing.MaxCells + 50; i++)
+					AmbientPacing.TryAdmit(
+						AmbientVignetteKind.CritterFreeze,
+						new Vector2(i * AmbientPacing.CellTiles * 16f, 0f),
+						i * (AmbientPacing.CooldownTicks + 1));
+				Check("bounded-cells",
+					AmbientPacing.CellCount <= AmbientPacing.MaxCells);
+				Log($"QUIETGAPFIXTURE bounded cells={AmbientPacing.CellCount} cap={AmbientPacing.MaxCells}");
+
+				// World exit clears all pacing state.
+				pacingSystem.OnWorldUnload();
+				Check("world-exit-clears",
+					AmbientPacing.CellCount == 0 && AmbientPacing.TryAdmit(
+						AmbientVignetteKind.CritterFreeze, nearA, 0));
+
+				// Live disable cleanup: with master and both
+				// families unpaced, the next world tick drops
+				// recorded state instead of honouring it later.
+				pacingConfig.AmbientPacingEnabled = false;
+				pacingConfig.CritterPacing = AmbientPacingSetting.Inherit;
+				pacingConfig.DawnPacing = AmbientPacingSetting.Inherit;
+				pacingSystem.PostUpdateWorld();
+				Check("live-disable-clears", AmbientPacing.CellCount == 0);
+
+				RunQuietGapSim(nearA, farCell);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("QUIETGAPFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				pacingConfig.AmbientPacingEnabled = origMaster;
+				pacingConfig.CritterPacing = origCritter;
+				pacingConfig.DawnPacing = origDawn;
+				AmbientPacing.Clear();
+			}
+			Log($"QUIETGAPFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// Ten simulated minutes of demand. Crowded base: two
+		// requesters in one locality fire every 20 ticks; a
+		// second pass puts the second requester ten cells
+		// away. Off pass: same demand through Admit with
+		// pacing disabled. Logs per-kind counts, longest
+		// quiet interval, cell count and allocated bytes.
+		private static void RunQuietGapSim(Vector2 nearA, Vector2 farCell)
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"QUIETGAPFIXTURE PASS {name}"); }
+				else { fail++; Log($"QUIETGAPFIXTURE FAIL {name}"); }
+			}
+			var kinds = new[] {
+				AmbientVignetteKind.CritterFreeze,
+				AmbientVignetteKind.CritterDrift,
+				AmbientVignetteKind.DawnCluster,
+				AmbientVignetteKind.DawnCritters,
+				AmbientVignetteKind.DawnLine };
+			const long SimTicks = 60L * 60L * 10L; // ten minutes
+			long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+
+			// Crowded base, one player: requests every 20 ticks
+			// rotating through every kind.
+			AmbientPacing.Clear();
+			var baseCounts = new int[AmbientPacing.KindCount];
+			long baseLast = -1, baseLongestQuiet = 0;
+			for (long t = 0; t < SimTicks; t += 20)
+			{
+				// PickKind (least recently shown) rather than a
+				// rotating TryAdmit kind: the rotation period
+				// divides the cooldown, so every admission
+				// would land on the same kind (20/0/0/0/0).
+				AmbientVignetteKind? pick =
+					AmbientPacing.PickKind(kinds, nearA, t);
+				if (pick != null)
+				{
+					baseCounts[(int)pick.Value]++;
+					if (baseLast >= 0)
+						baseLongestQuiet = System.Math.Max(
+							baseLongestQuiet, t - baseLast);
+					baseLast = t;
+				}
+			}
+			long baseTotal = 0;
+			foreach (int c in baseCounts) baseTotal += c;
+			Log($"QUIETGAPFIXTURE sim base1p ticks={SimTicks} freeze={baseCounts[0]} drift={baseCounts[1]} cluster={baseCounts[2]} critters={baseCounts[3]} line={baseCounts[4]} total={baseTotal} longestQuietTicks={baseLongestQuiet} cells={AmbientPacing.CellCount}");
+			Check("sim-base-one-per-cooldown",
+				baseTotal == SimTicks / AmbientPacing.CooldownTicks);
+			Check("sim-base-quiet-gap",
+				baseLongestQuiet == AmbientPacing.CooldownTicks);
+
+			// Same locality, second player entering: demand
+			// doubles, admissions must not.
+			AmbientPacing.Clear();
+			Vector2 nearB = nearA + new Vector2(10f * 16f, 0f);
+			var secondCounts = new int[AmbientPacing.KindCount];
+			long secondTotal = 0;
+			for (long t = 0; t < SimTicks; t += 20)
+			{
+				AmbientVignetteKind? pick =
+					AmbientPacing.PickKind(kinds, nearA, t)
+					?? AmbientPacing.PickKind(kinds, nearB, t);
+				if (pick != null)
+				{
+					secondCounts[(int)pick.Value]++;
+					secondTotal++;
+				}
+			}
+			Log($"QUIETGAPFIXTURE sim base2p sameCell ticks={SimTicks} freeze={secondCounts[0]} drift={secondCounts[1]} cluster={secondCounts[2]} critters={secondCounts[3]} line={secondCounts[4]} total={secondTotal} cells={AmbientPacing.CellCount}");
+			Check("sim-second-player-no-double",
+				secondTotal == baseTotal && AmbientPacing.CellCount == 1);
+
+			// Two distant players: each locality keeps its own
+			// cooldown, so the combined rate is exactly twice
+			// the one-locality rate and nothing more.
+			AmbientPacing.Clear();
+			long distantTotal = 0;
+			for (long t = 0; t < SimTicks; t += 20)
+			{
+				if (AmbientPacing.PickKind(kinds, nearA, t) != null)
+					distantTotal++;
+				if (AmbientPacing.PickKind(kinds, farCell, t) != null)
+					distantTotal++;
+			}
+			Log($"QUIETGAPFIXTURE sim distant2p ticks={SimTicks} total={distantTotal} cells={AmbientPacing.CellCount}");
+			Check("sim-distant-two-localities",
+				distantTotal == 2 * baseTotal && AmbientPacing.CellCount == 2);
+
+			// Off comparison (#135 timing surface): identical
+			// demand through Admit with pacing disabled admits
+			// every request and records nothing. The existing
+			// vignette timings are therefore preserved exactly
+			// while this experiment is off.
+			var config = ModContent.GetInstance<
+				MoonlitNeighborsServerConfig>();
+			config.AmbientPacingEnabled = false;
+			config.CritterPacing = AmbientPacingSetting.Inherit;
+			config.DawnPacing = AmbientPacingSetting.Inherit;
+			AmbientPacing.Clear();
+			long offTotal = 0;
+			for (long t = 0; t < SimTicks; t += 20)
+			{
+				AmbientVignetteKind kind =
+					kinds[(int)((t / 20) % kinds.Length)];
+				if (AmbientPacing.Admit(kind, nearA, t, config,
+					AmbientPacingSetting.Inherit))
+					offTotal++;
+			}
+			long offDemand = SimTicks / 20;
+			Log($"QUIETGAPFIXTURE sim off ticks={SimTicks} admitted={offTotal} demand={offDemand} cells={AmbientPacing.CellCount}");
+			Check("sim-off-preserves-demand",
+				offTotal == offDemand && AmbientPacing.CellCount == 0);
+
+			long allocBytes =
+				GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+			Log($"QUIETGAPFIXTURE sim allocBytes={allocBytes} cells={AmbientPacing.CellCount} cap={AmbientPacing.MaxCells}");
+			Check("sim-bounded-memory",
+				AmbientPacing.CellCount <= AmbientPacing.MaxCells);
+			Log($"QUIETGAPFIXTURE SIM DONE pass={pass} fail={fail}");
 		}
 
 		private static void Step(int ticks)
@@ -7739,6 +8027,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (MiningNoiseMode) { RunMiningNoiseFixtures(); return; }
 			if (ModCallMode) { RunModCallFixtures(); return; }
 			if (PolicyMode) { RunPolicyFixtures(); return; }
+			if (QuietGapMode) { RunQuietGapFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
 			if (WoundMode) { RunWoundFixtures(); return; }
 			if (LastStandMode) { RunLastStandFixtures(); return; }
