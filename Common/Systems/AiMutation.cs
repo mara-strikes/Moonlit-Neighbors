@@ -57,6 +57,9 @@ namespace MoonlitNeighbors.Common.Systems
 	// viewers are read-only by default.
 	public static class AiMutation
 	{
+		// Batch cap (#80/#178): one atomic batch, one undo.
+		public const int MaxBatchChanges = 64;
+
 		private struct UndoEntry
 		{
 			// One change, or one atomic batch (#80): parallel
@@ -123,7 +126,7 @@ namespace MoonlitNeighbors.Common.Systems
 			AiChangeRequest[] requests, int sender)
 		{
 			if (requests == null || requests.Length == 0 ||
-				requests.Length > 64)
+				requests.Length > MaxBatchChanges)
 				return MutationResult.Invalid;
 			for (int i = 0; i < requests.Length; i++)
 			{
@@ -137,6 +140,10 @@ namespace MoonlitNeighbors.Common.Systems
 					return MutationResult.StaleRevision;
 			}
 			var previous = new int[requests.Length];
+			// One revision for the whole batch on success, none
+			// on rollback (#80): the per-change setters would
+			// otherwise bump once per member.
+			AiPolicy.BeginRevisionBatch();
 			for (int i = 0; i < requests.Length; i++)
 			{
 				previous[i] = CurrentSetting(requests[i].Type,
@@ -150,9 +157,11 @@ namespace MoonlitNeighbors.Common.Systems
 					for (int j = 0; j < i; j++)
 						ApplySetting(requests[j].Type, requests[j].Kind,
 							requests[j].Scope, previous[j]);
+					AiPolicy.EndRevisionBatch(false);
 					return MutationResult.Invalid;
 				}
 			}
+			AiPolicy.EndRevisionBatch(true);
 			UndoBySender[sender] = new UndoEntry
 			{
 				Changes = requests,
@@ -186,13 +195,18 @@ namespace MoonlitNeighbors.Common.Systems
 			// state: any later accepted change makes it stale.
 			if (entry.RevisionAfter != AiPolicy.Revision)
 				return MutationResult.StaleRevision;
+			AiPolicy.BeginRevisionBatch();
 			for (int i = entry.Changes.Length - 1; i >= 0; i--)
 			{
 				AiChangeRequest change = entry.Changes[i];
 				if (!ApplySetting(change.Type, change.Kind, change.Scope,
 						entry.PreviousSettings[i]))
+				{
+					AiPolicy.EndRevisionBatch(true);
 					return MutationResult.Invalid;
+				}
 			}
+			AiPolicy.EndRevisionBatch(true);
 			UndoBySender.Remove(sender);
 			return MutationResult.Applied;
 		}
@@ -226,7 +240,7 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public static void ClearAllUndo() => UndoBySender.Clear();
 
-		private static bool SettingInRange(AiRuleKind kind, int setting) =>
+		public static bool SettingInRange(AiRuleKind kind, int setting) =>
 			kind switch
 			{
 				AiRuleKind.Hostile =>
@@ -266,35 +280,48 @@ namespace MoonlitNeighbors.Common.Systems
 					if (scope == AiScope.World)
 						return AiSettingsSystem.SetWorldTypeRule(type,
 							(HostileSetting)setting);
-					AiSettingsSystem.SetSessionTypeRule(type,
+					return AiSettingsSystem.SetSessionTypeRule(type,
 						(HostileSetting)setting);
-					return true;
 				case AiRuleKind.Town:
 					if (scope == AiScope.World)
 						return AiSettingsSystem.SetWorldTownTypeRule(type,
 							(TownSetting)setting);
-					AiSettingsSystem.SetSessionTownTypeRule(type,
+					return AiSettingsSystem.SetSessionTownTypeRule(type,
 						(TownSetting)setting);
-					return true;
 				case AiRuleKind.Critter:
 					if (scope == AiScope.World)
 						return AiSettingsSystem.SetWorldCritterTypeRule(type,
 							(CritterSetting)setting);
-					AiSettingsSystem.SetSessionCritterTypeRule(type,
+					return AiSettingsSystem.SetSessionCritterTypeRule(type,
 						(CritterSetting)setting);
-					return true;
 				default:
 					return false;
 			}
 		}
 	}
 
-	// Packet surface for #77. One packet id (0xD4), sub-ops:
+	// Packet surface for #77/#98. One packet id (0xD4), sub-ops:
 	//   1 Apply, 2 Undo, 3 Reset (client -> server)
 	//   4 SnapshotRequest (client -> server, on world entry)
-	//  10 Ack (server -> editor): result + current revision
-	//  11 Delta (server -> all): one accepted change
-	//  12 Snapshot (server -> requester): all world+session rules
+	//  10 Ack (server -> editor): result + authoritative
+	//     revision + current setting at the requested scope
+	//     (0xFF when there is no single current value, e.g.
+	//     Undo), so a stale/denied editor learns the value
+	//     actually in force, not just that it lost.
+	//  11 Delta (server -> all): ONE packet per accepted
+	//     action, however many changes it coalesced (Apply/
+	//     Reset = 1, batch Undo = N): change count, quads,
+	//     authoritative revision. A client applies a delta
+	//     revision at most once and bumps its local revision
+	//     once per packet, matching the server's one
+	//     revision per accepted action.
+	//  12 Snapshot (server -> requester): complete world+
+	//     session replacement: six global defaults, rule
+	//     count, (type,kind,scope,setting) quads, numeric
+	//     count, (type,scope,field-mask,floats) entries,
+	//     revision.
+	//     The reader validates the whole packet into temp
+	//     storage and swaps once, or applies nothing.
 	// Packets are sent only on an explicit Apply/Undo/Reset
 	// action or on join: never on hover, search, preview or tick.
 	public class AiMutationSystem : ModSystem
@@ -309,7 +336,102 @@ namespace MoonlitNeighbors.Common.Systems
 		private const byte OpDelta = 11;
 		private const byte OpSnapshot = 12;
 
-		private const int MaxSnapshotRules = AiSettingsSystem.MaxTypeRules * 3;
+		private const int MaxSnapshotRules = AiSettingsSystem.MaxSnapshotRules;
+
+		// Revision of the last snapshot applied locally (#98).
+		// The packet's revision is authoritative: a reader
+		// never moves local state to an older revision, and
+		// never bumps its own revision to a value it was not
+		// sent. Observed by the rig fixtures directly.
+		public static int SnapshotRevision { get; private set; }
+
+		// Last host acknowledgement (#79): every Apply/Undo/
+		// Reset ack bumps AckSerial so the panel can replace
+		// "sent" with the host's actual verdict, including a
+		// denied guest or a stale edit. Client-local only;
+		// nothing here is sent per frame or on hover.
+		public static int AckSerial { get; private set; }
+		public static MutationResult LastAckResult { get; private set; }
+		public static int LastAckRevision { get; private set; }
+		// Current setting the host reported with the last ack
+		// (#77), or -1 when the ack carried none (Undo, or a
+		// request too malformed to name a current value).
+		public static int LastAckCurrentSetting { get; private set; } = -1;
+
+		// Highest authoritative (server) revision this client
+		// has been told about, via snapshot, delta or ack.
+		// This - not the local AiPolicy.Revision compile
+		// counter, which bumps for purely local reasons and
+		// starts wherever this process started - is what a
+		// remote editor must send as ExpectedRevision, or
+		// every remote edit is stale by construction.
+		public static int AuthoritativeRevision { get; private set; }
+
+		// Highest delta/snapshot revision already applied
+		// locally: a delta at or below it is a duplicate or
+		// already included in a snapshot, and applying it
+		// again would double-count one accepted action.
+		// Acks deliberately do not advance this: the host
+		// acks the editor before broadcasting the delta, so
+		// the editor's own delta must still land.
+		public static int DeltaRevision { get; private set; }
+
+		private const int MaxDeltaChanges = 64;
+
+		// What the UI sends as ExpectedRevision: the host's
+		// revision when remote, the local one when this
+		// process is the authority (single-player / host).
+		public static int ExpectedRevisionForUi =>
+			Main.netMode == NetmodeID.MultiplayerClient
+				? AuthoritativeRevision
+				: AiPolicy.Revision;
+
+		// This process is the editing authority (#97):
+		// single-player, or the host of a host-and-play
+		// (listen) server. The host's own panel edits apply
+		// locally as sender 0 - the identity CanEdit checks
+		// - and broadcast to observers; they are never sent
+		// as packets to itself. A dedicated server has no
+		// local player and is never a local authority, and
+		// a remote client never self-authorizes.
+		public static bool LocalAuthority =>
+			Main.netMode == NetmodeID.SinglePlayer ||
+			(Main.netMode == NetmodeID.Server && !Main.dedServ);
+
+		private static int LocalSender =>
+			Main.netMode == NetmodeID.SinglePlayer
+				? Main.myPlayer : 0;
+
+		// One committed-change verdict, recorded the same
+		// way whether it arrived as a host OpAck or was
+		// produced locally (#97): the panel consumes
+		// AckSerial/LastAck* identically in single-player,
+		// host-and-play and as a remote guest.
+		private static void RecordAck(MutationResult result,
+			int revision, int currentSetting)
+		{
+			LastAckResult = result;
+			LastAckRevision = revision;
+			LastAckCurrentSetting = currentSetting;
+			if (revision > AuthoritativeRevision)
+				AuthoritativeRevision = revision;
+			AckSerial++;
+		}
+
+		public static bool TryApplySnapshotForTest(AiSnapshotData snapshot,
+			int revision)
+		{
+			return ApplySnapshot(snapshot, revision);
+		}
+
+		// Delta seam for the rig fixtures, same reason as the
+		// snapshot seam: the packet handler is client-gated
+		// and the rig is a dedicated server.
+		public static bool TryApplyDeltaForTest(
+			AiChangeRequest[] changes, int revision)
+		{
+			return ApplyDeltaBatch(changes, revision);
+		}
 
 		public override void OnWorldLoad()
 		{
@@ -317,23 +439,49 @@ namespace MoonlitNeighbors.Common.Systems
 				RequestSnapshot();
 		}
 
+		public override void ClearWorld()
+		{
+			SnapshotRevision = 0;
+			AuthoritativeRevision = 0;
+			DeltaRevision = 0;
+			LastAckCurrentSetting = -1;
+		}
+
 		public override void OnWorldUnload()
 		{
+			// The authoritative revision belongs to one server's
+			// lifetime: the next world visit may legitimately start
+			// below it. Reset unconditionally (and in ClearWorld
+			// above) rather than trusting netMode at unload time.
+			SnapshotRevision = 0;
+			AuthoritativeRevision = 0;
+			DeltaRevision = 0;
+			LastAckCurrentSetting = -1;
 			if (Main.netMode != NetmodeID.MultiplayerClient)
 				AiMutation.ClearAllUndo();
 		}
 
 		// ---- client entry points (called by UI on Apply) ----
 
-		public static void SendApply(AiChangeRequest request)
+		// Returns the local verdict when this process is
+		// the authority (already recorded as the last ack),
+		// or null when the request was sent to the host and
+		// its OpAck is still to come.
+		public static MutationResult? SendApply(AiChangeRequest request)
 		{
-			if (Main.netMode == NetmodeID.SinglePlayer)
+			if (LocalAuthority)
 			{
-				AiMutation.Apply(request, Main.myPlayer);
-				return;
+				MutationResult local = AiMutation.Apply(request,
+					LocalSender);
+				RecordAck(local, AiPolicy.Revision,
+					CurrentSettingOrNone(request));
+				if (local == MutationResult.Applied &&
+					Main.netMode == NetmodeID.Server)
+					BroadcastDelta(new[] { request });
+				return local;
 			}
 			if (Main.netMode != NetmodeID.MultiplayerClient)
-				return;
+				return MutationResult.Denied;
 			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
 				.GetPacket();
 			packet.Write(SyncPacketId);
@@ -344,22 +492,89 @@ namespace MoonlitNeighbors.Common.Systems
 			packet.Write((byte)request.Setting);
 			packet.Write(request.ExpectedRevision);
 			packet.Send();
+			return null;
 		}
 
-		public static void SendUndo()
+		public static MutationResult? SendUndo()
 		{
-			if (Main.netMode == NetmodeID.SinglePlayer)
+			if (LocalAuthority)
 			{
-				AiMutation.Undo(Main.myPlayer);
-				return;
+				AiMutation.UndoEntrySnapshot snapshot;
+				bool hadUndo = AiMutation.TryPeekUndo(LocalSender,
+					out snapshot);
+				MutationResult local = AiMutation.Undo(LocalSender);
+				RecordAck(local, AiPolicy.Revision, -1);
+				if (local == MutationResult.Applied && hadUndo &&
+					Main.netMode == NetmodeID.Server)
+				{
+					var reverted =
+						new AiChangeRequest[snapshot.Changes.Length];
+					for (int i = 0; i < snapshot.Changes.Length; i++)
+					{
+						reverted[i] = snapshot.Changes[i];
+						reverted[i].Setting =
+							snapshot.PreviousSettings[i];
+					}
+					BroadcastDelta(reverted);
+				}
+				return local;
 			}
 			if (Main.netMode != NetmodeID.MultiplayerClient)
-				return;
+				return MutationResult.Denied;
 			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
 				.GetPacket();
 			packet.Write(SyncPacketId);
 			packet.Write(OpUndo);
 			packet.Send();
+			return null;
+		}
+
+		// Reset is its own op, not an Apply that happens to
+		// carry Inherit: the host forces the setting, so a
+		// reset can never be turned into an arbitrary edit
+		// by a tampered setting byte.
+		public static MutationResult? SendReset(AiChangeRequest request)
+		{
+			if (LocalAuthority)
+			{
+				MutationResult local = AiMutation.Reset(request,
+					LocalSender);
+				RecordAck(local, AiPolicy.Revision,
+					CurrentSettingOrNone(request));
+				if (local == MutationResult.Applied &&
+					Main.netMode == NetmodeID.Server)
+				{
+					request.Setting = 0; // normalized Inherit
+					BroadcastDelta(new[] { request });
+				}
+				return local;
+			}
+			if (Main.netMode != NetmodeID.MultiplayerClient)
+				return MutationResult.Denied;
+			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
+				.GetPacket();
+			packet.Write(SyncPacketId);
+			packet.Write(OpReset);
+			packet.Write(request.Type);
+			packet.Write((byte)request.Kind);
+			packet.Write((byte)request.Scope);
+			packet.Write((byte)0); // host forces Inherit
+			packet.Write(request.ExpectedRevision);
+			packet.Send();
+			return null;
+		}
+
+		// Host batch paste (#97): the batch already applied
+		// locally through AiMutation.ApplyBatch; observers
+		// still need the one coalesced delta, exactly as
+		// for a remote editor's accepted action. No-op in
+		// single-player (nobody to notify).
+		public static void BroadcastAppliedBatch(
+			AiChangeRequest[] changes)
+		{
+			if (Main.netMode == NetmodeID.Server && !Main.dedServ &&
+				changes != null && changes.Length > 0)
+				BroadcastDelta(changes);
 		}
 
 		private static void RequestSnapshot()
@@ -385,7 +600,11 @@ namespace MoonlitNeighbors.Common.Systems
 				case OpReset:
 					if (Main.netMode == NetmodeID.MultiplayerClient)
 						return;
-					if (reader.BaseStream.Length - reader.BaseStream.Position < 10)
+					// Exact length (type+kind+scope+setting+
+					// expected revision = 11): a truncated or
+					// oversize packet is malformed, not a
+					// request with trailing opinions.
+					if (reader.BaseStream.Length - reader.BaseStream.Position != 11)
 						return;
 					var request = new AiChangeRequest
 					{
@@ -399,52 +618,64 @@ namespace MoonlitNeighbors.Common.Systems
 					MutationResult result = op == OpReset
 						? AiMutation.Reset(request, whoAmI)
 						: AiMutation.Apply(request, whoAmI);
-					SendAck(whoAmI, result);
+					// The ack always carries the value now in
+					// force at that scope (#77): applied, the
+					// new value; stale/denied/invalid, the
+					// current one the editor must review.
+					SendAck(whoAmI, result, CurrentSettingOrNone(request));
 					if (result == MutationResult.Applied)
 					{
 						// Reset lands as Inherit (0), not as the
 						// setting byte the client sent: clients
 						// rebuild their layer from this delta.
 						request.Setting = op == OpReset ? 0 : requestedSetting;
-						BroadcastDelta(request);
+						BroadcastDelta(new[] { request });
 					}
 					break;
 				case OpUndo:
 					if (Main.netMode == NetmodeID.MultiplayerClient)
+						return;
+					if (reader.BaseStream.Length - reader.BaseStream.Position != 0)
 						return;
 					AiMutation.UndoEntrySnapshot snapshot;
 					bool hadUndo = AiMutation.TryPeekUndo(whoAmI, out snapshot);
 					MutationResult undoResult = AiMutation.Undo(whoAmI);
 					SendAck(whoAmI, undoResult);
 					if (undoResult == MutationResult.Applied && hadUndo)
+					{
+						// One coalesced delta for the whole
+						// undo, matching the one server
+						// revision it published.
+						var reverted = new AiChangeRequest[snapshot.Changes.Length];
 						for (int i = 0; i < snapshot.Changes.Length; i++)
 						{
-							AiChangeRequest reverted = snapshot.Changes[i];
-							reverted.Setting = snapshot.PreviousSettings[i];
-							BroadcastDelta(reverted);
+							reverted[i] = snapshot.Changes[i];
+							reverted[i].Setting = snapshot.PreviousSettings[i];
 						}
+						BroadcastDelta(reverted);
+					}
 					break;
 				case OpSnapshotRequest:
 					if (Main.netMode == NetmodeID.MultiplayerClient)
 						return;
+					if (reader.BaseStream.Length - reader.BaseStream.Position != 0)
+						return;
 					SendSnapshot(whoAmI);
 					break;
 				case OpAck:
-					// Editor feedback lands in the UI slice (#78):
-					// the revision is the part other systems need.
-					if (reader.BaseStream.Length - reader.BaseStream.Position >= 5)
-					{
-						_ = reader.ReadByte();
-						_ = reader.ReadInt32();
-					}
+					// Acks flow host -> editor only (#97): a
+					// client-forged ack must not plant a fake
+					// verdict (or revision) on the host or in
+					// single-player, where verdicts are
+					// recorded locally instead.
+					if (Main.netMode != NetmodeID.MultiplayerClient)
+						return;
+					ReadAck(reader);
 					break;
 				case OpDelta:
 					if (Main.netMode != NetmodeID.MultiplayerClient)
 						return;
-					if (reader.BaseStream.Length - reader.BaseStream.Position < 7)
-						return;
-					ApplyDelta(reader.ReadInt32(), (AiRuleKind)reader.ReadByte(),
-						(AiScope)reader.ReadByte(), reader.ReadByte());
+					ReadDelta(reader);
 					break;
 				case OpSnapshot:
 					if (Main.netMode != NetmodeID.MultiplayerClient)
@@ -454,7 +685,55 @@ namespace MoonlitNeighbors.Common.Systems
 			}
 		}
 
-		private static void SendAck(int toWho, MutationResult result)
+		// Editor feedback for the panel (#79/#97): keep the
+		// verdict, authoritative revision and current value
+		// for the UI to consume on its next update. An
+		// undefined result byte, a negative revision, an
+		// out-of-range current setting or a wrong length is
+		// malformed: ignore it whole rather than acking
+		// fiction. Setting bytes are 0..4 across every rule
+		// kind, or 0xFF for "no single current value".
+		private static void ReadAck(BinaryReader reader)
+		{
+			if (reader.BaseStream.Length - reader.BaseStream.Position != 6)
+				return;
+			byte ackByte = reader.ReadByte();
+			if (!Enum.IsDefined(typeof(MutationResult), (int)ackByte))
+				return;
+			int revision = reader.ReadInt32();
+			byte currentByte = reader.ReadByte();
+			if (revision < 0 ||
+				(currentByte != 0xFF && currentByte > 4))
+				return;
+			RecordAck((MutationResult)ackByte, revision,
+				currentByte == 0xFF ? -1 : currentByte);
+		}
+
+		// Ack-reader seam for the rig fixtures, same reason
+		// as the delta seam: HandlePacket now gates OpAck to
+		// multiplayer clients and the rig is a dedicated
+		// server, but the reader itself still needs proof.
+		public static void TryReadAckForTest(BinaryReader reader)
+		{
+			ReadAck(reader);
+		}
+
+		// Current value for an ack, or -1 when the request
+		// does not name a readable rule (bad kind/scope or
+		// unknown identity): the ack then says "none" rather
+		// than inventing a value.
+		private static int CurrentSettingOrNone(AiChangeRequest request)
+		{
+			if (!Enum.IsDefined(typeof(AiRuleKind), request.Kind) ||
+				!Enum.IsDefined(typeof(AiScope), request.Scope) ||
+				!AiSettingsSystem.TryIdentity(request.Type, out _, out _))
+				return -1;
+			return AiMutation.CurrentSetting(request.Type,
+				request.Kind, request.Scope);
+		}
+
+		private static void SendAck(int toWho, MutationResult result,
+			int currentSetting = -1)
 		{
 			if (Main.netMode == NetmodeID.SinglePlayer)
 				return;
@@ -464,119 +743,271 @@ namespace MoonlitNeighbors.Common.Systems
 			packet.Write(OpAck);
 			packet.Write((byte)result);
 			packet.Write(AiPolicy.Revision);
+			packet.Write(currentSetting < 0 ? (byte)0xFF
+				: (byte)currentSetting);
 			packet.Send(toWho);
 		}
 
-		private static void BroadcastDelta(AiChangeRequest request)
+		// One packet per accepted action (#77): every change
+		// the action coalesced, then the authoritative
+		// revision it published.
+		private static void BroadcastDelta(AiChangeRequest[] changes)
 		{
 			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
 				.GetPacket();
 			packet.Write(SyncPacketId);
 			packet.Write(OpDelta);
-			packet.Write(request.Type);
-			packet.Write((byte)request.Kind);
-			packet.Write((byte)request.Scope);
-			packet.Write((byte)request.Setting);
+			packet.Write((byte)changes.Length);
+			for (int i = 0; i < changes.Length; i++)
+			{
+				packet.Write(changes[i].Type);
+				packet.Write((byte)changes[i].Kind);
+				packet.Write((byte)changes[i].Scope);
+				packet.Write((byte)changes[i].Setting);
+			}
+			packet.Write(AiPolicy.Revision);
 			packet.Send();
 		}
 
-		private static void ApplyDelta(int type, AiRuleKind kind,
+		private static void ReadDelta(BinaryReader reader)
+		{
+			long remaining = reader.BaseStream.Length -
+				reader.BaseStream.Position;
+			if (remaining < 1)
+				return;
+			int count = reader.ReadByte();
+			// Exact length for the declared count: truncated
+			// and oversize deltas apply nothing.
+			if (count < 1 || count > MaxDeltaChanges ||
+				remaining != 1 + count * 7 + 4)
+				return;
+			var changes = new AiChangeRequest[count];
+			for (int i = 0; i < count; i++)
+			{
+				changes[i] = new AiChangeRequest
+				{
+					Type = reader.ReadInt32(),
+					Kind = (AiRuleKind)reader.ReadByte(),
+					Scope = (AiScope)reader.ReadByte(),
+					Setting = reader.ReadByte()
+				};
+			}
+			int revision = reader.ReadInt32();
+			ApplyDeltaBatch(changes, revision);
+		}
+
+		// Mirror one accepted server action into the local
+		// layers. The whole batch is validated before any of
+		// it lands, a revision already applied (duplicate, or
+		// included in a snapshot) lands zero times, and the
+		// local revision bumps exactly once per packet -
+		// however many changes it carried.
+		private static bool ApplyDeltaBatch(AiChangeRequest[] changes,
+			int revision)
+		{
+			if (changes == null || changes.Length < 1 ||
+				changes.Length > MaxDeltaChanges)
+				return false;
+			if (revision <= DeltaRevision)
+				return false;
+			for (int i = 0; i < changes.Length; i++)
+			{
+				AiChangeRequest c = changes[i];
+				if (!Enum.IsDefined(typeof(AiRuleKind), c.Kind) ||
+					!Enum.IsDefined(typeof(AiScope), c.Scope) ||
+					!AiMutation.SettingInRange(c.Kind, c.Setting) ||
+					!AiSettingsSystem.TryIdentity(c.Type, out _, out _))
+					return false;
+			}
+			var previous = new int[changes.Length];
+			AiPolicy.BeginRevisionBatch();
+			for (int i = 0; i < changes.Length; i++)
+			{
+				previous[i] = AiMutation.CurrentSetting(changes[i].Type,
+					changes[i].Kind, changes[i].Scope);
+				if (!ApplyDelta(changes[i].Type, changes[i].Kind,
+						changes[i].Scope, changes[i].Setting))
+				{
+					for (int j = 0; j < i; j++)
+						ApplyDelta(changes[j].Type, changes[j].Kind,
+							changes[j].Scope, previous[j]);
+					AiPolicy.EndRevisionBatch(false);
+					return false;
+				}
+			}
+			AiPolicy.EndRevisionBatch(true);
+			DeltaRevision = revision;
+			if (revision > AuthoritativeRevision)
+				AuthoritativeRevision = revision;
+			return true;
+		}
+
+		private static bool ApplyDelta(int type, AiRuleKind kind,
 			AiScope scope, int setting)
 		{
-			// Mirror an accepted server change into the local
-			// layers so this client's displayed effective values
-			// match the server's. Validation already happened
-			// server-side; ranges are rechecked before applying.
-			if (!Enum.IsDefined(typeof(AiRuleKind), kind) ||
-				!Enum.IsDefined(typeof(AiScope), scope))
-				return;
+			// Ranges and identity were rechecked by the batch
+			// validator; the setters recheck identity again.
 			switch (kind)
 			{
 				case AiRuleKind.Hostile:
-					if (!Enum.IsDefined(typeof(HostileSetting), setting))
-						return;
-					if (scope == AiScope.World)
-						AiSettingsSystem.SetWorldTypeRule(type, (HostileSetting)setting);
-					else
-						AiSettingsSystem.SetSessionTypeRule(type, (HostileSetting)setting);
-					break;
+					return scope == AiScope.World
+						? AiSettingsSystem.SetWorldTypeRule(type, (HostileSetting)setting)
+						: AiSettingsSystem.SetSessionTypeRule(type, (HostileSetting)setting);
 				case AiRuleKind.Town:
-					if (!Enum.IsDefined(typeof(TownSetting), setting))
-						return;
-					if (scope == AiScope.World)
-						AiSettingsSystem.SetWorldTownTypeRule(type, (TownSetting)setting);
-					else
-						AiSettingsSystem.SetSessionTownTypeRule(type, (TownSetting)setting);
-					break;
+					return scope == AiScope.World
+						? AiSettingsSystem.SetWorldTownTypeRule(type, (TownSetting)setting)
+						: AiSettingsSystem.SetSessionTownTypeRule(type, (TownSetting)setting);
 				case AiRuleKind.Critter:
-					if (!Enum.IsDefined(typeof(CritterSetting), setting))
-						return;
-					if (scope == AiScope.World)
-						AiSettingsSystem.SetWorldCritterTypeRule(type, (CritterSetting)setting);
-					else
-						AiSettingsSystem.SetSessionCritterTypeRule(type, (CritterSetting)setting);
-					break;
+					return scope == AiScope.World
+						? AiSettingsSystem.SetWorldCritterTypeRule(type, (CritterSetting)setting)
+						: AiSettingsSystem.SetSessionCritterTypeRule(type, (CritterSetting)setting);
+				default:
+					return false;
 			}
 		}
 
 		private static void SendSnapshot(int toWho)
 		{
+			// Complete or nothing (#98): an over-cap stored
+			// state sends no packet at all rather than a
+			// silently truncated one. Zero rules is a valid
+			// complete snapshot (empty replacement).
+			if (!AiSettingsSystem.TryCollectSnapshot(out AiSnapshotData snapshot))
+				return;
 			ModPacket packet = ModContent.GetInstance<MoonlitNeighbors>()
 				.GetPacket();
 			packet.Write(SyncPacketId);
 			packet.Write(OpSnapshot);
-			// Rules travel as (type, kind, scope, setting) quads.
-			// The count is written first from a bounded scan of
-			// the compiled tables, so a corrupt local state can
-			// never produce an unbounded packet.
-			var quads = new List<(int, byte, byte, byte)>();
-			CollectLayer(quads, AiScope.World);
-			CollectLayer(quads, AiScope.Session);
-			packet.Write((short)Math.Min(quads.Count, MaxSnapshotRules));
-			for (int i = 0; i < quads.Count && i < MaxSnapshotRules; i++)
+			packet.Write((byte)snapshot.WorldHostileAll);
+			packet.Write((byte)snapshot.WorldTownAll);
+			packet.Write((byte)snapshot.WorldCritterAll);
+			packet.Write((byte)snapshot.SessionHostileAll);
+			packet.Write((byte)snapshot.SessionTownAll);
+			packet.Write((byte)snapshot.SessionCritterAll);
+			packet.Write((short)snapshot.Rules.Count);
+			for (int i = 0; i < snapshot.Rules.Count; i++)
 			{
-				packet.Write(quads[i].Item1);
-				packet.Write(quads[i].Item2);
-				packet.Write(quads[i].Item3);
-				packet.Write(quads[i].Item4);
+				AiChangeRequest r = snapshot.Rules[i];
+				packet.Write(r.Type);
+				packet.Write((byte)r.Kind);
+				packet.Write((byte)r.Scope);
+				packet.Write((byte)r.Setting);
+			}
+			packet.Write((short)snapshot.NumericRules.Count);
+			for (int i = 0; i < snapshot.NumericRules.Count; i++)
+			{
+				AiSnapshotNumericRule r = snapshot.NumericRules[i];
+				byte mask = 0;
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+					if (r.Values.For((NumericAiField)f).IsSet)
+						mask |= (byte)(1 << f);
+				packet.Write(r.Type);
+				packet.Write((byte)r.Scope);
+				packet.Write(mask);
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+				{
+					NumericAiValue v = r.Values.For((NumericAiField)f);
+					if (v.IsSet)
+						packet.Write(v.Value);
+				}
 			}
 			packet.Write(AiPolicy.Revision);
 			packet.Send(toWho);
 		}
 
-		private static void CollectLayer(List<(int, byte, byte, byte)> quads,
-			AiScope scope)
+		// Consume the authoritative revision (#98): reject a
+		// snapshot older than the last one applied, validate
+		// the whole packet into temp storage, then swap once.
+		// Truncated or malformed input applies nothing.
+		private static bool ApplySnapshot(AiSnapshotData snapshot, int revision)
 		{
-			for (int t = PolicyLayerRules.MinType;
-				t < NPCLoader.NPCCount && quads.Count < MaxSnapshotRules;
-				t++)
-			{
-				int hostile = AiMutation.CurrentSetting(t, AiRuleKind.Hostile, scope);
-				if (hostile != 0)
-					quads.Add((t, (byte)AiRuleKind.Hostile, (byte)scope, (byte)hostile));
-				int town = AiMutation.CurrentSetting(t, AiRuleKind.Town, scope);
-				if (town != 0)
-					quads.Add((t, (byte)AiRuleKind.Town, (byte)scope, (byte)town));
-				int critter = AiMutation.CurrentSetting(t, AiRuleKind.Critter, scope);
-				if (critter != 0)
-					quads.Add((t, (byte)AiRuleKind.Critter, (byte)scope, (byte)critter));
-			}
+			if (revision < SnapshotRevision)
+				return false;
+			if (!AiSettingsSystem.TryReplaceSnapshot(snapshot))
+				return false;
+			SnapshotRevision = revision;
+			// The snapshot already includes every delta up to
+			// its revision: none of them may land again.
+			if (revision > DeltaRevision)
+				DeltaRevision = revision;
+			if (revision > AuthoritativeRevision)
+				AuthoritativeRevision = revision;
+			return true;
 		}
 
 		private static void ReadSnapshot(BinaryReader reader)
 		{
-			if (reader.BaseStream.Length - reader.BaseStream.Position < 2)
-				return;
+			long remaining = reader.BaseStream.Length -
+				reader.BaseStream.Position;
+			if (remaining < 12)
+				return; // six defaults + count + revision minimum
+			var snapshot = new AiSnapshotData
+			{
+				WorldHostileAll = (HostileSetting)reader.ReadByte(),
+				WorldTownAll = (TownSetting)reader.ReadByte(),
+				WorldCritterAll = (CritterSetting)reader.ReadByte(),
+				SessionHostileAll = (HostileSetting)reader.ReadByte(),
+				SessionTownAll = (TownSetting)reader.ReadByte(),
+				SessionCritterAll = (CritterSetting)reader.ReadByte()
+			};
 			int count = reader.ReadInt16();
 			if (count < 0 || count > MaxSnapshotRules)
 				return;
+			if (reader.BaseStream.Length - reader.BaseStream.Position <
+				(int)count * 7 + 4)
+				return;
 			for (int i = 0; i < count; i++)
 			{
-				if (reader.BaseStream.Length - reader.BaseStream.Position < 7)
-					return;
-				ApplyDelta(reader.ReadInt32(), (AiRuleKind)reader.ReadByte(),
-					(AiScope)reader.ReadByte(), reader.ReadByte());
+				snapshot.Rules.Add(new AiChangeRequest
+				{
+					Type = reader.ReadInt32(),
+					Kind = (AiRuleKind)reader.ReadByte(),
+					Scope = (AiScope)reader.ReadByte(),
+					Setting = reader.ReadByte()
+				});
 			}
+			if (reader.BaseStream.Length - reader.BaseStream.Position < 6)
+				return; // numeric count + revision minimum
+			int numericCount = reader.ReadInt16();
+			if (numericCount < 0 ||
+				numericCount > AiSettingsSystem.MaxSnapshotNumericRules)
+				return;
+			for (int i = 0; i < numericCount; i++)
+			{
+				if (reader.BaseStream.Length -
+					reader.BaseStream.Position < 6)
+					return;
+				int type = reader.ReadInt32();
+				var scope = (AiScope)reader.ReadByte();
+				byte mask = reader.ReadByte();
+				// Exactly the four known fields, at least one set:
+				// anything else is malformed, not a partial rule.
+				if (mask == 0 || (mask & ~0x0F) != 0)
+					return;
+				int fields = 0;
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+					if ((mask & (1 << f)) != 0)
+						fields++;
+				if (reader.BaseStream.Length -
+					reader.BaseStream.Position < fields * 4)
+					return;
+				var values = default(NumericAiValues);
+				for (int f = 0; f <= (int)NumericAiField.PursuitTicks; f++)
+					if ((mask & (1 << f)) != 0)
+						values.Set((NumericAiField)f, new NumericAiValue
+						{
+							IsSet = true,
+							Value = reader.ReadSingle()
+						});
+				snapshot.NumericRules.Add(new AiSnapshotNumericRule
+				{
+					Type = type, Scope = scope, Values = values
+				});
+			}
+			if (reader.BaseStream.Length - reader.BaseStream.Position != 4)
+				return; // revision only; trailing bytes are malformed
+			int revision = reader.ReadInt32();
+			ApplySnapshot(snapshot, revision);
 		}
 	}
 }

@@ -33,6 +33,14 @@ namespace MoonlitNeighbors.Common.Ambient
 
 		private int _freezeTicks;
 		private int _freezeCooldownUntilTick;
+		// Rabbit graze (#165): ticks left in a nibble pause,
+		// the patch tile it started on, and this bunny's own
+		// re-graze cooldown. The patch itself cools down in
+		// RabbitGraze's transient memory, shared town-wide.
+		private int _grazeTicks;
+		private int _grazePatchX;
+		private int _grazePatchY;
+		private int _grazeCooldownUntilTick;
 		// Home point for drift-back after a scatter, so a panic
 		// does not permanently empty an area of its critters.
 		private Vector2 _home;
@@ -43,6 +51,8 @@ namespace MoonlitNeighbors.Common.Ambient
 		{
 			_freezeTicks = 0;
 			_freezeCooldownUntilTick = 0;
+			_grazeTicks = 0;
+			_grazeCooldownUntilTick = 0;
 			_home = Vector2.Zero;
 			_hasHome = false;
 		}
@@ -121,6 +131,12 @@ namespace MoonlitNeighbors.Common.Ambient
 			return _touchedThisTick++ < MaxTouchedPerTick;
 		}
 
+		private void ClearAmbientPose()
+		{
+			_freezeTicks = 0;
+			_grazeTicks = 0;
+		}
+
 		public override void PostAI(NPC npc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -129,7 +145,10 @@ namespace MoonlitNeighbors.Common.Ambient
 				return;
 			var config = Config;
 			if (config == null || !config.CritterWarningsEnabled)
+			{
+				ClearAmbientPose(); // live disable releases both poses
 				return;
+			}
 			// Per-type critter policy (#76): Vanilla releases
 			// this critter entirely (an in-flight freeze stops
 			// too); WarningsOnly keeps the genuine warnings and
@@ -138,10 +157,14 @@ namespace MoonlitNeighbors.Common.Ambient
 				FriendlyPolicy.EffectiveCritterFor(npc.type);
 			if (critterSetting == CritterSetting.Vanilla)
 			{
-				_freezeTicks = 0;
+				ClearAmbientPose();
 				return;
 			}
 			bool warningsOnly = critterSetting == CritterSetting.WarningsOnly;
+			// Grazing is ambient, not a warning: WarningsOnly
+			// releases it along with the homeward drift.
+			if (warningsOnly)
+				_grazeTicks = 0;
 			// Calm means calm: no freeze, no panic scatter, and an
 			// in-flight freeze stops instead of playing out. The
 			// threat may be real (boss, blood moon); on Calm the
@@ -151,7 +174,8 @@ namespace MoonlitNeighbors.Common.Ambient
 				// Safe visible ambient (#57): no freeze/panic
 				// (#49), critters just turn to face nearby
 				// trouble. No velocity, no fake warning.
-				_freezeTicks = 0;
+				// Grazing stands down on Calm too (#165).
+				ClearAmbientPose();
 				if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 30 != 0)
 					return;
 				if (npc.SpawnedFromStatue || IsPenned(npc))
@@ -164,21 +188,78 @@ namespace MoonlitNeighbors.Common.Ambient
 				return;
 			}
 
+			// Rabbit graze in flight (#165): threat is sampled
+			// every tick, not on the stagger below, so danger
+			// interrupts the first bite and the last alike and
+			// the existing freeze/panic response runs this same
+			// tick -- no delayed scatter. Live disable, leaving
+			// the patch, or losing the grass ends it just as
+			// fast. The pause itself is the posture cue:
+			// velocity damped, facing held, no frame writes
+			// (frames are client-owned FindFrame territory and
+			// would fight vanilla), no tile/item/crop writes.
+			bool grazePreempted = false;
+			if (_grazeTicks > 0)
+			{
+				if (!config.AllowsRabbitGraze(npc.type) ||
+					npc.SpawnedFromStatue || !npc.collideY ||
+					SampleFeetSurface(npc, out int patchX,
+						out int patchY) != GrazeSurface.Grass ||
+					patchX != _grazePatchX || patchY != _grazePatchY)
+				{
+					_grazeTicks = 0;
+					return; // vanilla resumes this tick
+				}
+				if (ThreatCache.TrySample(npc.Center,
+						out Vector2 _, out float _))
+				{
+					_grazeTicks = 0;
+					grazePreempted = true; // fall through now
+				}
+				else
+				{
+					_grazeTicks--;
+					npc.velocity.X *= 0.8f;
+					// Reuse the home state: a settled graze
+					// recentres territory exactly like a
+					// settled drift-home, no new anchor.
+					if (_hasHome)
+						_home = Vector2.Lerp(_home, npc.Center, 0.02f);
+					return;
+				}
+			}
+
 			// Stagger: each critter is considered every 15 ticks, spread
 			// across frames by whoAmI. Freeze countdown runs every tick so
-			// the stop does not stutter.
+			// the stop does not stutter. A graze preempted above
+			// skips the stagger so the scatter is never delayed.
 			if (_freezeTicks > 0)
 			{
-				_freezeTicks--;
-				npc.velocity.X *= 0.8f;
-				return;
+				// A warning pose must yield to escalating danger.
+				// Recheck on the existing stagger, not every frame.
+				bool dangerEscalated =
+					(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 == 0 &&
+					ThreatCache.TrySample(npc.Center, out Vector2 _, out float alertStrength) &&
+					alertStrength >= 0.45f;
+				if (!dangerEscalated)
+				{
+					_freezeTicks--;
+					npc.velocity.X *= 0.8f;
+					return;
+				}
+				_freezeTicks = 0;
 			}
-			if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 15 != 0)
+			if (!grazePreempted &&
+				(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 != 0)
 				return;
 			// Statue-spawned and penned critters are decor/farm,
 			// not a warning language. Never panic them out.
 			if (npc.SpawnedFromStatue || IsPenned(npc))
+			{
+				ClearAmbientPose();
+				_hasHome = false;
 				return;
+			}
 			if (!_hasHome)
 			{
 				_home = npc.Center;
@@ -187,6 +268,9 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
 			{
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick &&
+					TryStartGraze(npc, config))
+					return;
 				// Quiet gaps (#170): homeward drift is cosmetic,
 				// so one admitted drift per locality per cooldown.
 				// Only a critter actually drifting spends the
@@ -196,12 +280,14 @@ namespace MoonlitNeighbors.Common.Ambient
 				// Off/Inherit-resolved-off admits everything.
 				float driftDist = Vector2.Distance(_home, npc.Center);
 				bool drifting = driftDist >= 8f * 16f && driftDist <= 90f * 16f;
-				if (!warningsOnly && (!drifting || AmbientPacing.Admit(
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick &&
+					(!drifting || AmbientPacing.Admit(
 					AmbientVignetteKind.CritterDrift, npc.Center,
 					(long)Main.GameUpdateCount, config, config.CritterPacing)))
 					DriftHome(npc, cls);
 				return;
 			}
+			_grazeTicks = 0; // threat owns this tick whole
 			if (!TrySpendBudget())
 				return;
 
@@ -227,6 +313,11 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.velocity.X *= 0.5f;
 				return;
 			}
+
+			// Keep the existing warning cooldown as a short settling window:
+			// do not pull fleeing wildlife straight back into its old territory.
+			_freezeCooldownUntilTick = Math.Max(_freezeCooldownUntilTick,
+				(int)Main.GameUpdateCount + 60 * 3);
 
 			// Panic tier: capped flee bias. Horizontal for ground types
 			// (vanilla hop AI owns Y), full 2D for flyers, down for
@@ -275,6 +366,108 @@ namespace MoonlitNeighbors.Common.Ambient
 			}
 		}
 
+		// Start a rabbit graze (#165) if every gate passes.
+		// Called only on a threat-free stagger tick, after the
+		// statue/pen checks above; the decision re-checks the
+		// yields so a flipped switch cannot slip through.
+		// Starting cools the patch in transient memory and
+		// this bunny's own re-graze cooldown, so neither the
+		// tile nor the bunny metronomes.
+		private bool TryStartGraze(NPC npc,
+			MoonlitNeighborsServerConfig config)
+		{
+			// Config first: disabled grazing must not even
+			// consume randomness, so off is exactly vanilla.
+			if (!config.AllowsRabbitGraze(npc.type) ||
+				npc.type != NPCID.Bunny || !npc.collideY ||
+				npc.wet || Math.Abs(npc.velocity.X) > 0.5f ||
+				(int)Main.GameUpdateCount < _grazeCooldownUntilTick)
+				return false;
+			// Occasional, not constant: about one eligible
+			// think in eight starts a nibble.
+			if (Main.rand.Next(8) != 0)
+				return false;
+			GrazeSurface surface = SampleFeetSurface(npc,
+				out int patchX, out int patchY);
+			var decision = RabbitGraze.Evaluate(
+				new RabbitGrazeInput
+				{
+					Enabled = config.AllowsRabbitGraze(npc.type),
+					Server = true,
+					CalmLevel = false, // Calm returned above
+					CritterReleased = false, // checked above
+					OrdinaryBunny = true,
+					Wild = true, // statue/pen checked above
+					Grounded = npc.collideY,
+					Idle = Math.Abs(npc.velocity.X) <= 0.5f,
+					ThreatPresent = false, // sampled above
+					SafetyActive = _freezeTicks > 0,
+					Surface = surface,
+					PatchCoolingDown = RabbitGraze
+						.IsPatchCoolingDown(patchX, patchY,
+							(long)Main.GameUpdateCount),
+					BiteElapsedTicks = 0,
+					ChecksUsed = RabbitGraze.MaxChecks,
+				});
+			if (!decision.Active)
+				return false;
+			if (!RabbitGraze.CoolPatch(patchX, patchY,
+					(long)Main.GameUpdateCount))
+				return false;
+			_grazePatchX = patchX;
+			_grazePatchY = patchY;
+			_grazeTicks = 60 + Main.rand.Next(
+				RabbitGraze.MaxDurationTicks - 60 + 1);
+			_grazeCooldownUntilTick =
+				(int)Main.GameUpdateCount + 60 * 10;
+			// Home was anchored by the caller above; grazing
+			// reuses that state instead of minting its own.
+			npc.velocity.X *= 0.5f;
+			return true;
+		}
+
+		// Classify exactly one tile: the tile the critter
+		// stands on (the sampled feet tile, #165). Nothing
+		// around it is read. Ordinary grass only counts as
+		// grazeable; planter/pot/herb tiles are a player
+		// garden, platforms and bare stone refuse, and any
+		// liquid or non-solid tile is not safe grass.
+		private static GrazeSurface SampleFeetSurface(NPC npc,
+			out int tileX, out int tileY)
+		{
+			tileX = (int)(npc.Center.X / 16f);
+			tileY = (int)((npc.Bottom.Y + 1f) / 16f);
+			if (tileX < 0 || tileY < 0 ||
+				tileX >= Main.maxTilesX || tileY >= Main.maxTilesY)
+				return GrazeSurface.None;
+			Tile tile = Main.tile[tileX, tileY];
+			if (tile == null || !tile.HasTile ||
+				tile.LiquidAmount > 0)
+				return GrazeSurface.None;
+			switch (tile.TileType)
+			{
+				case TileID.Grass:
+					return Main.tileSolid[tile.TileType] &&
+						!Main.tileSolidTop[tile.TileType]
+						? GrazeSurface.Grass : GrazeSurface.Other;
+				case TileID.Platforms:
+					return GrazeSurface.Platform;
+				case TileID.ClayPot:
+				case TileID.PlanterBox:
+				case TileID.Plants:
+				case TileID.Plants2:
+				case TileID.ImmatureHerbs:
+				case TileID.MatureHerbs:
+				case TileID.BloomingHerbs:
+					return GrazeSurface.PlayerGarden;
+				case TileID.Stone:
+				case TileID.GrayBrick:
+					return GrazeSurface.BareStone;
+				default:
+					return GrazeSurface.Other;
+			}
+		}
+
 		// After a scatter, drift back toward where this critter
 		// lives. Gentle, capped, hazard-checked like fleeing:
 		// homing must never walk a bunny into lava or off a cliff
@@ -282,6 +475,10 @@ namespace MoonlitNeighbors.Common.Ambient
 		// new for a while, so this is a territory, not a leash.
 		private void DriftHome(NPC npc, CritterClass cls)
 		{
+			// Ambient homeward movement must yield to native landing and
+			// terrain contact. Genuine threat responses use their own path.
+			if (cls == CritterClass.Flyer && (npc.collideY || npc.collideX))
+				return;
 			Vector2 toHome = _home - npc.Center;
 			float dist = toHome.Length();
 			if (dist < 8f * 16f)
@@ -716,6 +913,9 @@ namespace MoonlitNeighbors.Common.Ambient
 
 		public override void OnWorldUnload()
 		{
+			// Grazed-patch memory is transient only (#165):
+			// it never survives the world it was grazed in.
+			RabbitGraze.Reset();
 			_hasThreat = false;
 			_threatCenters.Clear();
 			_directionless = false;

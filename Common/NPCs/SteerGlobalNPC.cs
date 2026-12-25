@@ -35,7 +35,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		Scent,       // pheromone gradient drift (Scent.cs)
 		Hearing,     // noise investigation, coarse anchor (Hearing.cs)
 		MoraleCower, // morale cover-seeking (MoraleSystem.cs)
-		Territory    // home-range leash (TerritorySystem.cs)
+		Territory,   // home-range leash (TerritorySystem.cs)
+		IdleLight    // idle light seeking (IdleLight.cs, #149)
 	}
 
 	public enum SteerMode
@@ -125,23 +126,56 @@ namespace MoonlitNeighbors.Common.NPCs
 		//    it expires, which is what stops panic-vs-flee and
 		//    skirmish-vs-far-pressure flip-flopping every think;
 		//  - higher priority preempts regardless of owner.
-		// Scripted-phase yield (#174): a modded enemy in a phase
-		// its own AI must fully own can ask Moonlit steering to
-		// stand down for a bounded window. While yielded, no new
-		// steer lands and PostAI applies no bias or homing damp.
+		// Scripted-phase yield (#174): a registered modded
+		// enemy in a phase its own AI must fully own can ask
+		// Moonlit to stand down for a bounded window
+		// (PhaseYield: 1..600 ticks, 0 releases early, a
+		// second request only extends). While yielded, no
+		// new steer lands, PostAI applies no bias or homing
+		// damp, and the targeting/ecology gates that read
+		// IsYielded (BehaviourSystem.Usable, RaidSystem,
+		// Defence, Appetite, PreyMatrix, ProbeSystem) make
+		// no new decisions for this instance. A same-type
+		// sibling keeps its own state; slot reuse resets
+		// it (ResetState). Resume after expiry goes through
+		// the ordinary fresh-eligibility gates, so a
+		// permanent OptOut or player Vanilla release that
+		// landed during the pause stays stronger.
 		public static bool IsYielded(NPC npc) =>
 			npc != null && npc.active &&
-			(int)Main.GameUpdateCount <
-			npc.GetGlobalNPC<SteerGlobalNPC>().yieldUntilTick;
+			PhaseYield.IsYieldedAt(
+				npc.GetGlobalNPC<SteerGlobalNPC>().yieldUntilTick,
+				(int)Main.GameUpdateCount);
 
 		public static bool RequestPhaseYield(ModNPC actor, int ticks)
 		{
+			// Server/singleplayer only: steering is
+			// authoritative there, and a client request must
+			// not suspend anything locally either.
+			if (Main.netMode == NetmodeID.MultiplayerClient)
+				return false;
 			NPC npc = actor?.NPC;
-			if (npc == null || !npc.active || ticks <= 0)
+			// Instance identity, not type identity: the
+			// caller must still be the ModNPC living in this
+			// slot. A stale actor whose slot was reused by
+			// a replacement (same type or not) is refused,
+			// so it can never yield its successor.
+			if (npc == null || !npc.active || npc.life <= 0 ||
+				npc.ModNPC != actor || actor.Type != npc.type)
+				return false;
+			// Registered opt-in only: unknown content stays
+			// on the conservative ambient fallback and cannot
+			// suspend decisions it never joined. (An author
+			// who wants hands-off entirely uses OptOut,
+			// which needs no yield and always wins.)
+			if (!TraitClassifier.Classify(npc).IsRegistered)
 				return false;
 			var steer = npc.GetGlobalNPC<SteerGlobalNPC>();
-			steer.yieldUntilTick = (int)Main.GameUpdateCount +
-				Math.Min(ticks, 60 * 60);
+			if (!PhaseYield.TryApply(steer.yieldUntilTick,
+				(int)Main.GameUpdateCount, ticks,
+				out int until))
+				return false;
+			steer.yieldUntilTick = until;
 			ClearAllSteers(npc);
 			return true;
 		}
@@ -360,6 +394,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (dist < 8f && mode == SteerMode.BiasToward)
 			{
 				mode = SteerMode.None;
+				// Arriving at an investigation anchor must not restore vanilla homing.
+				Perception.DampVanillaHoming(npc);
 				return;
 			}
 			Vector2 dir = dist > 0.01f ? toAnchor / dist : Vector2.Zero;

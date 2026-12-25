@@ -3,13 +3,14 @@ Mods: {
 		Messages: {
 			Join2: "{0} {1}"
 			ForecastScout: A scout was seen near town today, so keep an eye out tonight.
-			ForecastFullMoonBusy: The moon is full tonight and the town has drawn a lot of attention, so expect company.
+			ForecastFullMoonBusy: The moon is full tonight and the town has attracted interest, so expect company.
 			ForecastFullMoonQuiet: The moon is full tonight, but nothing unusual is expected.
 			ForecastRain: Rain is coming tonight, and enemies are harder to hear in the rain.
-			ForecastFirstNight: Night falls and the town settles in. Watch the treeline; not everything out there walks straight at you.
-			ForecastAttention: The Guide thinks the wilds are paying attention to this place, and he may be right.
+			ForecastFirstNight: Night falls and the town settles in. Watch the treeline; not everything approaches directly.
+			ForecastAttention: The wilds may be paying attention to this place.
 			RaidDawnRetreat: Dawn is coming, and the raid is pulling back.
-			RaidBreakingOff: The raid is breaking off, and the survivors will remember this.
+			RaidCalmRetreat: The pressure lifts, and the raid is pulling back.
+			RaidBreakingOff: The raid is breaking off.
 			RaidTownHeld: The town held, and the raiders left some coin behind.
 			LeaderBackRemembers: "{0} is back, and still remembers {1}."
 			LeaderBack: "{0} is back, and has not forgotten."
@@ -63,7 +64,7 @@ Mods: {
 			PresetCozyBuilder: Cozy builder
 			PresetVanilla: Vanilla
 			PresetHyperModded: Hyper-modded
-			PresetSpice: Spice my run
+			PresetSpice: Spice
 			PresetHardcore: Hardcore
 			PresetHoldTheTown: Hold the town
 			PresetCustom: Custom
@@ -76,9 +77,9 @@ Mods: {
 			DamageScopeWorldDenied: "{0}% (World, host disallows personal)"
 			DamageStatusNotice: "PvE damage: Outgoing {0}, Incoming {1}."
 			PresetVanillaDesc: The intended experience. Probes, raids, adaptation, rest nights.
-			PresetHyperModdedDesc: For stacks that made you OP by Tuesday. Bigger budgets, faster learning.
-			PresetSpiceDesc: Your playthrough got boring. This fixes that, a bit rudely.
-			PresetHardcoreDesc: Everything on, minimal mercy. You knew what you clicked.
+			PresetHyperModdedDesc: For stacks that made you overpowered. Bigger budgets, faster learning.
+			PresetSpiceDesc: Your playthrough feels stagnant. This adds variety, with some challenging twists.
+			PresetHardcoreDesc: All settings enabled, unforgiving challenges. You chose this path.
 			PresetHoldTheTownDesc: Active defence. Beacons, barricades, buy-offs. Your walls are a strategy now.
 			PresetCustomDesc: Your own mix.
 		}
@@ -99,6 +100,18 @@ Mods: {
 				Level: {
 					Label: Pressure level
 					Tooltip: Calm is ambient life only, no probes or raids. Stirring is the intended game. Frenzy and Full Moon push harder and more often. This changes enemy behaviour, not their health or damage.
+				}
+				RaidsEnabled: {
+					Label: Raids
+					Tooltip: The raid system. Turn off to stop raids and rewards completely; does not affect probes or other systems. On by default.
+				}
+				CalmEndsActiveRaid: {
+					Label: Calm ends an active raid
+					Tooltip: What switching to Calm (or applying the Cozy builder preset) does to a raid already running. Off: the raid finishes on its own terms and Calm only stops new raids. On: the raid winds down at once, no further waves, survivors pull back and leave. Off by default.
+				}
+				ProbeRaidRewardsNarrationEnabled: {
+					Label: Probe/raid rewards and narration
+					Tooltip: Coin payouts and chat lines for probes and raids. Turn off and scouts and raids still happen, but they pay no coins and announce nothing. On by default.
 				}
 				ProbesEnabled: {
 					Label: Probes
@@ -134,7 +147,7 @@ Mods: {
 				}
 				RaidBudgetMultiplier: {
 					Label: Raid budget
-					Tooltip: Size of raid squads. 1 is normal, 0.5 is half, 2 is double. Behaviour, not enemy health or damage.
+					Tooltip: Size of raid squads. 0 prevents new raids without disabling other town reactions. 1 is normal, 0.5 is half, 2 is double. Behaviour, not enemy health or damage.
 				}
 				AdaptationSpeed: {
 					Label: Adaptation speed
@@ -159,6 +172,30 @@ Mods: {
 				TowerDefenceEnabled: {
 					Label: Tower defence
 					Tooltip: Active defence play. Lit campfires and lanterns slow raiders, doors barricade during raids and reopen after. Off keeps defence ambient: walls and traps still count, nothing changes your doors. Optional experimental, OFF by default; the Hold the Town preset turns it on.
+				}
+				PassiveDefenceRewardsEnabled: {
+					Label: Passive defence rewards
+					Tooltip: Walls and traps near town passively shrink raid squads, raise raid payout, and pay a defence bonus when the town holds. Turn off and the rating buys nothing: budgets and payout are unscaled and no bonus coin drops. Active tower defence is unchanged. On by default.
+				}
+				DoorChoiceEnabled: {
+					Label: Siege door choice
+					Tooltip: Experimental. When on, raid attackers can prefer or avoid an already barricaded door as their objective, per creature type below. Inherit keeps current behaviour. No door is edited and protected builds are never overridden. Needs Tower defence for barricades to exist. Off by default.
+				}
+				DoorChoiceAll: {
+					Label: Siege door choice (all)
+					Tooltip: Whether every creature type prefers or avoids barricaded doors while siege door choice is on. Inherit keeps current behaviour; a per-type rule below is the one-type exception.
+				}
+				EventWeightEnabled: {
+					Label: Blood Moon approach weight
+					Tooltip: Experimental. When on, creature types with an event weight below stalk more or less strongly during a Blood Moon. The event value replaces the ordinary approach weight; 1 is normal, 0 opts a type out, 2 is strongest. Inherit keeps current behaviour. Spawning, doors and raids are unchanged. Off by default.
+				}
+				EventWeightAll: {
+					Label: Blood Moon approach weight (all)
+					Tooltip: Whether every creature type uses the all-types event weight below during a Blood Moon while the experiment is on. Inherit keeps current behaviour; a per-type rule is the one-type exception, and Disabled there opts just that type out.
+				}
+				EventWeightAllWeight: {
+					Label: Blood Moon approach weight (all value)
+					Tooltip: The all-types Blood Moon approach weight. 1 is normal, 0 opts out of the voluntary stalk approach during the event, 2 is the strongest response. Only matters while the experiment and the all-types choice above are on.
 				}
 				AffinitiesEnabled: {
 					Label: Affinities
@@ -188,9 +225,17 @@ Mods: {
 					Label: Hearing strength
 					Tooltip: How strongly nearby noise draws unperceiving enemies to investigate. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while hearing is on.
 				}
+				MiningNoiseEnabled: {
+					Label: Mining noise
+					Tooltip: Experimental. When on, only successfully completed mining is loud: nearby creatures that have not seen you investigate the neighbourhood of a broken tile or wall, coalesced so fast digging stays one sound. Failed swings and placing blocks stay quiet. Needs Hearing on. Off by default; off keeps the usual swing noise.
+				}
+				MiningNoiseAll: {
+					Label: Mining noise (all)
+					Tooltip: Whether every creature type may investigate completed mining. Inherit allows it while mining noise is on; Disabled stops all types except any with their own Enabled rule below.
+				}
 				IdleLightSeekingEnabled: {
 					Label: Idle light seeking
-					Tooltip: Calm residents drift toward their preferred light band when idle. Optional experimental, off by default; off leaves the core game intact.
+					Tooltip: Calm residents drift toward their preferred light band when idle, using only already-cached light samples. Yields to threat, territory and retreat; Calm level and Ecology off stand it down. Optional experimental, off by default; off leaves the core game intact.
 				}
 				IdleLightBias: {
 					Label: Idle light bias
@@ -199,6 +244,30 @@ Mods: {
 				IdleLightInterval: {
 					Label: Idle light interval
 					Tooltip: Ticks between idle light checks. Lower is more frequent, higher is less overhead. Only matters while idle light seeking is on.
+				}
+				DoorstepWatchEnabled: {
+					Label: Doorstep watch
+					Tooltip: Experimental. One safe, idle, housed town NPC may briefly face a nearby grazing or passing critter, then return to normal activity. Facing only: no movement, no doors, housing, path, shop, conversation and schedules untouched. Shelter, local danger and a player at the NPC preempt it; ShelterOnly and Vanilla town settings are skipped, Calm stands it down, and only one neighbour watches at a time. Off by default; off leaves town life exactly as it was.
+				}
+				DoorstepWatchAll: {
+					Label: Doorstep watch (all)
+					Tooltip: Whether every town NPC type may doorstep-watch. Inherit allows it while doorstep watch is on; Disabled stops all types except any with their own Enabled rule below.
+				}
+				RabbitGrazeEnabled: {
+					Label: Rabbit grazing
+					Tooltip: Experimental. An ordinary wild bunny on a safe grass tile may pause for a brief nibble, then lift its head and carry on; the patch cools down in memory only. It never removes grass, changes tiles, creates items or consumes crops, and catchability is unchanged. Danger interrupts the nibble immediately. Calm, Vanilla and WarningsOnly critter settings stand it down. Off by default; off leaves critters exactly as they were.
+				}
+				RabbitGrazeAll: {
+					Label: Rabbit grazing (all)
+					Tooltip: Whether every critter type may graze. Inherit allows it while rabbit grazing is on; Disabled stops all types except any with their own Enabled rule below.
+				}
+				PetOutingEnabled: {
+					Label: Pet outing
+					Tooltip: Experimental. One supported vanilla ground vanity pet may investigate a nearby reachable spot while its owner remains still and safe, pause, then return. Movement, combat, mounting, recall or teleport ends it immediately. Minions, sentries, light pets and modded projectiles are excluded, and buff, damage, pickup, collision and projectile count are untouched. Calm and the Vanilla preset stand it down. Off by default; off leaves pets exactly as they were.
+				}
+				PetOutingAll: {
+					Label: Pet outing (all)
+					Tooltip: Whether every pet type may go on an outing. Inherit allows it while pet outing is on; Disabled stops all types except any with their own Enabled rule below.
 				}
 				EcologyEnabled: {
 					Label: Hunger and satiation
@@ -223,6 +292,18 @@ Mods: {
 				CombatRestraintEnabled: {
 					Label: Combat restraint
 					Tooltip: Enemies recover visibly after a missed charge, break away after landing a hit, and brace, lunge, or tire when badly wounded. Dumb enemies stay dumb. On by default.
+				}
+				StillnessAmbushEnabled: {
+					Label: Stillness ambush
+					Tooltip: Experimental. A cunning ground creature may pause, fully visible and targetable, against cover in cached darkness, then turn/step as a cue before ordinary pursuit. Light or an early hit breaks the pose; no bonus damage. Off by default; off leaves the core game intact.
+				}
+				WoundResponseEnabled: {
+					Label: Wound response choices
+					Tooltip: Experimental. When on, each creature type can be told how to react when badly wounded: inherit the designed behaviour, off, hold ground, flee, berserk after a visible brace, make a last stand (longer brace, one committed lunge, longer recovery; grounded types only), or fall back exhausted with a shortened pursuit. Retreat orders always win. Off by default; off preserves existing behaviour exactly.
+				}
+				WoundResponseAll: {
+					Label: Wound response (all)
+					Tooltip: Default wound reaction for every creature type without its own rule. Inherit keeps normal morale and the existing wound brace.
 				}
 				TerritoryEnabled: {
 					Label: Territory
@@ -302,7 +383,7 @@ Mods: {
 				}
 				Preset: {
 					Label: Preset
-					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a boring run, Hardcore for minimal mercy, Hold the town for active defence. Tweaking any setting above makes it Custom. Director, Town reactions and Fine tuning are the core game; Optional experimental can be switched off without losing the cues.
+					Tooltip: Start here. Cozy builder for building in peace, Vanilla for the intended game, Hyper-modded for overpowered stacks, Spice for a stagnant run, Hardcore for unforgiving challenges, Hold the town for active defence. Tweaking any setting makes it Custom. Director, Town reactions, Fine tuning are the core game. Optional experimental systems (affinities, scent, darkness, etc.) have individual kill switches — turn them all off and the core game stays intact.
 				}
 				HostileAll: {
 					Label: Enemy tactics (all)
@@ -333,7 +414,7 @@ Mods: {
 				}
 				PersonalPressure: {
 					Label: Personal pressure
-					Tooltip: 100 is normal. Lower it toward 0 and raids mostly leave you alone. Raise it toward 200 and scouts and leaders focus on you, with better payout. Other players do not see this setting.
+					Tooltip: 100 is normal. Lower it toward 0 and raids mostly leave you alone; at 0 your loud actions add no attention at all. Raise it toward 200 and scouts and leaders focus on you, with better payout. Other players do not see this setting.
 				}
 				OverrideOutgoingPvEDamage: {
 					Label: Override outgoing PvE damage

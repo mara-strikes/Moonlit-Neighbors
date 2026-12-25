@@ -49,6 +49,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		public bool IsSegment;
 		public bool IsModded;
 		public bool IsRegistered; // another mod told us what this is via Mod.Call
+		public bool IsOptedOut; // author OptOut via Mod.Call (#172)
 		public bool Humanoid;
 		public int LifeMax;
 		public int Damage;
@@ -210,7 +211,32 @@ namespace MoonlitNeighbors.Common.NPCs
 				traits = ClassifyUncached(npc);
 				Cache[npc.type] = traits;
 			}
+			else if (traits.Movement == MovementFamily.Unknown
+				&& npc.noGravity && npc.aiStyle != 9)
+			{
+				// A type first seen before its AI set noGravity
+				// (spawn tick, catalog probe) cached Unknown;
+				// the live flag is the truth, so heal the entry
+				// instead of pinning Unknown for the world (#100).
+				traits.Movement = MovementFamily.Fly;
+				Cache[npc.type] = traits;
+			}
+			return PatchInstance(npc, traits);
+		}
 
+		// Catalog/type preview (#100): classify a SetDefaults
+		// probe without reading or writing the live cache, so
+		// browsing can never prime runtime traits (a probe's
+		// noGravity is still false for eye/bat families, which
+		// used to cache Movement Unknown for the real spawn).
+		// Registration and opt-out still apply, exactly as in
+		// Classify; only the cache is bypassed.
+		public static EnemyTraits ClassifyPreview(NPC npc) =>
+			PatchInstance(npc, ClassifyUncached(npc));
+
+		private static EnemyTraits PatchInstance(NPC npc,
+			EnemyTraits traits)
+		{
 			traits.IsBoss = npc.boss;
 			traits.IsFriendly = npc.friendly;
 			traits.IsTown = npc.townNPC;
@@ -223,7 +249,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			traits.Defense = npc.defense;
 			traits.KnockbackResist = npc.knockBackResist;
 			traits.SizeTiles = Math.Max(npc.width, npc.height) / 16f;
-			if (OptedOutTypes.Contains(npc.type))
+			traits.IsOptedOut = OptedOutTypes.Contains(npc.type);
+			if (traits.IsOptedOut)
 			{
 				traits.Handling = Handling.Exempt;
 			}
@@ -295,6 +322,14 @@ namespace MoonlitNeighbors.Common.NPCs
 			// 13 bat. Anything unrecognised stays Unknown.
 			if (IsSegmentInstance(npc))
 				t.Movement = MovementFamily.Burrow;
+			else if (!isModded && (npc.aiStyle == 2
+				|| npc.aiStyle == 14))
+				// Vanilla demon-eye (2) and bat (14) families fly,
+				// but SetDefaults leaves noGravity false until
+				// their AI runs: a preview must agree with the
+				// live group (#100). Vanilla only; unregistered
+				// modded traits are never inferred from aiStyle.
+				t.Movement = MovementFamily.Fly;
 			else if (npc.noGravity && npc.aiStyle != 9)
 				t.Movement = MovementFamily.Fly;
 			else if (npc.aiStyle == 10)

@@ -25,7 +25,7 @@ def fail(msg):
     problems.append(msg)
 
 # Every HYSTEST_* var read in the file.
-vars_used = sorted(set(re.findall(r'"(HYSTEST_[A-Z]+)"', text)))
+vars_used = sorted(set(re.findall(r'"(HYSTEST_[A-Z_]+)"', text)))
 if not vars_used:
     fail("no HYSTEST_* variables found; harness layout changed?")
 
@@ -35,23 +35,43 @@ if not m:
     fail("no Enabled gate property found")
 else:
     body = m.group(1)
+    # OR terms are order-independent; reject an unexpected term such as true.
+    terms = [" ".join(term.split()) for term in body.split("||")]
+    expected_terms = set()
     # Each mode var must be covered directly or via its property.
     mode_props = {}
-    for pm in re.finditer(r"bool (\w+Mode)\s*=>\s*Environment\.GetEnvironmentVariable\(\"(HYSTEST_[A-Z]+)\"\)", text):
+    for pm in re.finditer(
+        r'bool (\w+Mode)\s*=>\s*Environment\.GetEnvironmentVariable\("(HYSTEST_[A-Z_]+)"\)\s*(.*?);',
+        text, re.S,
+    ):
+        predicate = " ".join(pm.group(3).split())
+        if not re.fullmatch(r'== "1"|is "[^"]+"(?: or "[^"]+")*', predicate):
+            fail(f"{pm.group(1)} must require an explicit opt-in value")
         mode_props[pm.group(2)] = pm.group(1)
     # HYSTEST_SOAK is read as a string property.
-    soaks = re.search(r"string SoakStage\s*=>\s*Environment\.GetEnvironmentVariable\(\"(HYSTEST_SOAK)\"\)", text)
+    soaks = re.search(r'string SoakStage\s*=>\s*Environment\.GetEnvironmentVariable\("(HYSTEST_SOAK)"\)\s*\?\?\s*"";', text)
     if soaks:
         mode_props["HYSTEST_SOAK"] = "SoakStage"
     for v in vars_used:
         if v == "HYSTEST_LAYOUT":
-            if '"HYSTEST_LAYOUT"' not in body:
-                fail("Enabled does not cover HYSTEST_LAYOUT directly")
+            layout = re.fullmatch(
+                r'\(Environment\.GetEnvironmentVariable\("HYSTEST_LAYOUT"\)\s+is\s+'
+                r'("shoebox"\s+or\s+"sky"\s+or\s+"underground"\s+or\s+"platform")\)',
+                next((term for term in terms if '"HYSTEST_LAYOUT"' in term), ""),
+            )
+            if not layout or body.count('"HYSTEST_LAYOUT"') != 1:
+                fail("Enabled must opt in only to the four named HYSTEST_LAYOUT values")
+            else:
+                expected_terms.add(layout.group(0))
         elif v in mode_props:
-            if mode_props[v] not in body:
+            term = "SoakStage.Length > 0" if v == "HYSTEST_SOAK" else mode_props[v]
+            expected_terms.add(term)
+            if term not in terms:
                 fail(f"Enabled does not cover {v} via {mode_props[v]}")
         else:
             fail(f"unknown HYSTEST var {v}: add it to Enabled")
+    if set(terms) != expected_terms or len(terms) != len(expected_terms):
+        fail("Enabled contains unexpected or duplicate opt-in terms")
 
 def first_statement_after(header_pat, name):
     m = re.search(header_pat, text)

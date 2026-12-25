@@ -262,6 +262,9 @@ namespace MoonlitNeighbors.Common.Ambient
 			_pendingBossNear = false;
 			_PendingHomes.Clear();
 			_HousedHomes.Clear();
+			// Doorstep watch (#169) holder/cooldown are
+			// world state: never carry them across worlds.
+			DoorstepWatch.Reset();
 		}
 	}
 }

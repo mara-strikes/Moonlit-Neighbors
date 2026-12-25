@@ -3,8 +3,6 @@
 Joins modded dedicated server, moves (packet 13), swings weapon, chats,
 soaks, logs telemetry (announces, world time, packet counts). No Steam."""
 import socket, struct, time, collections, sys, math, re, os
-PORT=int(sys.argv[1]) if len(sys.argv)>1 else 7787
-DUR=int(sys.argv[2]) if len(sys.argv)>2 else 620
 T0=time.time()
 def log(*a): print(f"[{time.time()-T0:7.1f}s]",*a,flush=True)
 def enc_str(s):
@@ -12,17 +10,23 @@ def enc_str(s):
     while n>=0x80: out+=bytes([(n&0x7f)|0x80]); n>>=7
     return out+bytes([n])+b
 def pkt(t,payload=b''): return struct.pack('<H',len(payload)+3)+bytes([t])+payload
+packet_buffer=bytearray()
 def read_pkt(s,timeout=15):
-    s.settimeout(timeout); hdr=b''
-    while len(hdr)<2:
-        c=s.recv(2-len(hdr))
-        if not c: raise EOFError('eof hdr')
-        hdr+=c
-    ln=struct.unpack('<H',hdr)[0]-3; data=b''
-    while len(data)<ln+1:
-        c=s.recv(min(65536,ln+1-len(data)))
-        if not c: raise EOFError('eof body')
-        data+=c
+    # Preserve partial frames across timeouts; one deadline per packet.
+    deadline=time.monotonic()+timeout
+    def fill(size):
+        while len(packet_buffer)<size:
+            remaining=deadline-time.monotonic()
+            if remaining<=0: raise TimeoutError('packet deadline')
+            s.settimeout(remaining)
+            c=s.recv(min(65536,size-len(packet_buffer)))
+            if not c: raise EOFError('socket closed')
+            packet_buffer.extend(c)
+    fill(2)
+    ln=struct.unpack_from('<H',packet_buffer)[0]
+    if ln<3: raise ValueError('invalid packet size')
+    fill(ln)
+    data=bytes(packet_buffer[2:ln]); del packet_buffer[:ln]
     return data[0],data[1:]
 class R:
     def __init__(self,b): self.b=b; self.i=0
@@ -39,6 +43,29 @@ class R:
 def printable(p):
     txt=''.join(chr(c) if 32<=c<127 else ' ' for c in p)
     return re.sub(r'\s+',' ',txt).strip()
+def protocol_selftest():
+    # Script-local fixtures: timeout midway through a header, then payload.
+    class FakeSocket:
+        def __init__(self, chunks): self.chunks=list(chunks)
+        def settimeout(self, seconds): assert seconds>0
+        def recv(self, n):
+            chunk=self.chunks.pop(0)
+            if isinstance(chunk, Exception): raise chunk
+            assert len(chunk)<=n
+            return chunk
+    fake=FakeSocket([b'\x05',socket.timeout(),b'\x00',b'\x17a',socket.timeout(),b'b'])
+    for _ in range(2):
+        try: read_pkt(fake)
+        except TimeoutError: continue
+        raise AssertionError('expected partial packet timeout')
+    assert read_pkt(fake)==(23,b'ab') and not packet_buffer
+    try: read_pkt(FakeSocket([b'\x02\x00']))
+    except ValueError: print('PASS partial header/payload retained; invalid length refused'); return
+    raise AssertionError('invalid packet length accepted')
+if sys.argv[1:]==['--protocol-selftest']:
+    protocol_selftest(); sys.exit(0)
+PORT=int(sys.argv[1]) if len(sys.argv)>1 else 7787
+DUR=int(sys.argv[2]) if len(sys.argv)>2 else 620
 s=socket.create_connection(('127.0.0.1',PORT),timeout=10)
 counts=collections.Counter(); announces=[]; times=[]
 def note(t,p):
@@ -93,7 +120,9 @@ while time.time()<end:
         s.sendall(pkt(12,payload)); log('sent SpawnPlayer'); spawned=True
 log('spawned',spawned,'counts',dict(counts))
 def controls(x,y,vx,vy,bits):
-    payload=bytes([who,bits,0,0])+struct.pack('<ffff',x,y,vx,vy)
+    # PlayerControls: four flag bytes, selected slot, then position and flagged velocity.
+    pulley_flags = 0x14  # explicit velocity (bit 2), normal gravity (bit 4)
+    payload=bytes([who,bits,pulley_flags,0,0,0])+struct.pack('<ffff',x,y,vx,vy)
     s.sendall(pkt(13,payload))
 def chat(text):
     # NetModule 82, module 1 = chat; string + command byte (best-effort)
@@ -118,11 +147,11 @@ while time.time()-start<DUR:
     if el-last_chat>120:
         chat(f'seatbot soak {int(el)}s, still here'); last_chat=el
     # drain packets briefly
-    s.settimeout(0.25)
+    drain_deadline=time.monotonic()+0.25
     try:
-        while True:
-            t,p=read_pkt(s,0.25); note(t,p)
-    except Exception:
+        while time.monotonic()<drain_deadline:
+            t,p=read_pkt(s,drain_deadline-time.monotonic()); note(t,p)
+    except (TimeoutError, EOFError, OSError):
         pass
     time.sleep(0.75)
 chat('seatbot v2 done, leaving')

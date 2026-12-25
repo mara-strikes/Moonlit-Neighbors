@@ -78,6 +78,79 @@ namespace MoonlitNeighbors.Common.NPCs
 		}
 	}
 
+	// Expiry revalidation (#154): the escape report is credited
+	// only if every eligibility condition still holds on the
+	// final scheduled update, not merely when Withdraw began.
+	// Pure so WatchExpiryFixture can flip each condition just
+	// before expiry. Cancel clears the encounter with no
+	// credit; Credit is the one uninterrupted completion.
+	internal enum WatchExpiryOutcome { Continue, Cancel, Credit }
+
+	internal static class WatchExpiry
+	{
+		internal static WatchExpiryOutcome Evaluate(
+			bool completingWithdrawal, bool alreadyReported,
+			bool samePlayer, bool npcActiveAndUsable,
+			bool fleeing, bool calm, bool presenceEnabled,
+			bool vanillaReleased, bool exempt)
+		{
+			if (!samePlayer || !npcActiveAndUsable || fleeing ||
+				calm || !presenceEnabled || vanillaReleased || exempt)
+				return WatchExpiryOutcome.Cancel;
+			if (!completingWithdrawal)
+				return WatchExpiryOutcome.Continue;
+			return alreadyReported
+				? WatchExpiryOutcome.Cancel
+				: WatchExpiryOutcome.Credit;
+		}
+	}
+
+	// Noticed-facing gate (#153): a separate watch dwell clock,
+	// never the perception snapshot age. PostAI refreshes the
+	// snapshot whenever the player is perceived, so an
+	// AgeTicks test could never fire for a continuously visible
+	// player and could fire through cover on a stale snapshot.
+	// The dwell starts at BeginWatch; withdrawal needs an
+	// observable facing cue (the caller passes the existing
+	// Perception verdict: Perceived already requires light
+	// range and line of sight, so wall, darkness and lost
+	// track are not observable; Disabled is mutual darkness
+	// off, i.e. vanilla). No new light sampling here. The
+	// close-distance exit is preserved exactly as before:
+	// inside 520 px withdraws regardless of facing or cue.
+	// Pure so WatchFacingFixture can step tick by tick.
+	internal struct WatchFacing
+	{
+		internal const int DwellTicks = 60;
+		internal const float CloseExitPx = 520f;
+		internal const float FacingBandPx = 700f;
+
+		private int dwellUntilTick;
+		private bool withdrawn;
+
+		internal static WatchFacing Begin(int now) =>
+			new WatchFacing { dwellUntilTick = now + DwellTicks };
+
+		// One think. True exactly once: the tick Watch flips
+		// to Withdraw. Unobservable facing changes nothing.
+		internal bool Observe(int now, float dist,
+			bool playerFacing, bool cueObservable)
+		{
+			if (withdrawn)
+				return false;
+			if (dist < CloseExitPx)
+			{
+				withdrawn = true;
+				return true;
+			}
+			if (!cueObservable || !playerFacing ||
+				now < dwellUntilTick || dist >= FacingBandPx)
+				return false;
+			withdrawn = true;
+			return true;
+		}
+	}
+
 	public class SauceGlobalNPC : GlobalNPC
 	{
 		public override bool InstancePerEntity => true;
@@ -89,8 +162,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		private string targetKey = "";
 		private float orbitSign = 1f;
 		private TroopPerception perception;
-		private int watchFacingDwellUntilTick;
-		private bool watchFacingWasAway;
+		private WatchFacing watchFacing;
 		private LookAwayStep step;
 		private int observedFacing;
 		// Report bookkeeping (#55): where it came from, whose it
@@ -114,12 +186,31 @@ namespace MoonlitNeighbors.Common.NPCs
 			targetKey = "";
 			orbitSign = 1f;
 			perception = default;
-			watchFacingDwellUntilTick = 0;
-			watchFacingWasAway = false;
+			watchFacing = default;
 			step = default;
 			reportFaction = Faction.Wilds;
 			reportArc = EntryArc.West;
 			reported = true;
+		}
+
+		// End an encounter (cancel or credited completion):
+		// clear only watcher-owned steering and pending report
+		// state. Cooldown survives so the picker cannot
+		// immediately reassign this NPC; other systems' steers
+		// are untouched (ClearSteer is owner-scoped).
+		private void EndEncounter(NPC npc)
+		{
+			phase = SaucePhase.None;
+			reported = true;
+			targetPlayer = -1;
+			targetKey = "";
+			perception = default;
+			watchFacing = default;
+			step = default;
+			observedFacing = 0;
+			reportFaction = Faction.Wilds;
+			reportArc = EntryArc.West;
+			SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -139,9 +230,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			reportFaction = ModCallApi.FactionFor(npc);
 			reportArc = ArcFrom(npc.Center - player.Center);
 			reported = false;
-			watchFacingDwellUntilTick = now + 60;
+			watchFacing = WatchFacing.Begin(now);
 			step = default;
-			watchFacingWasAway = !PlayerFacingWatcher(npc, player);
 			// Era-scaled weirdness (#55): pre-hardmode is curious
 			// (orbit/watch only, no feints even from tacticians),
 			// hardmode tests you, post-Plantera may come paired
@@ -243,49 +333,36 @@ namespace MoonlitNeighbors.Common.NPCs
 
 			Player player = targetPlayer >= 0 && targetPlayer < Main.maxPlayers
 				? Main.player[targetPlayer] : null;
-			bool playerValid = player != null && player.active && !player.dead &&
+			// Identity, not slot: a reused player slot with a
+			// different key (or an empty recorded key) is a
+			// different target and cancels with no credit.
+			bool samePlayer = player != null && player.active &&
+				!player.dead && targetKey.Length > 0 &&
 				player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey == targetKey;
-			if (!playerValid || !BehaviourSystem.Usable(npc) ||
-				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing)
-			{
-				phase = SaucePhase.None;
-				reported = true;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
-				return;
-			}
-
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config != null && (config.Level == MoonlitNeighborsLevel.Calm ||
-				!config.PresenceEnabled))
+			// Missing config cannot revalidate Calm/Presence, so
+			// it fails closed (treated as Calm) rather than
+			// crediting on unverified eligibility.
+			WatchExpiryOutcome outcome = WatchExpiry.Evaluate(
+				completingWithdrawal, reported, samePlayer,
+				BehaviourSystem.Usable(npc),
+				npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing,
+				config == null ||
+					config.Level == MoonlitNeighborsLevel.Calm,
+				config != null && config.PresenceEnabled,
+				AiPolicy.TypeSetToVanilla(npc.type),
+				TraitClassifier.Classify(npc).Handling == Handling.Exempt);
+			if (outcome == WatchExpiryOutcome.Cancel)
 			{
-				phase = SaucePhase.None;
-				reported = true;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				EndEncounter(npc);
 				return;
 			}
-
-			if (!npc.active ||
-				AiPolicy.TypeSetToVanilla(npc.type) ||
-				TraitClassifier.Classify(npc).Handling == Handling.Exempt)
+			if (outcome == WatchExpiryOutcome.Credit)
 			{
-				phase = SaucePhase.None;
-				reported = true;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
-				return;
-			}
-
-			if (completingWithdrawal)
-			{
-				// Withdraw completed alive: it got away and the
-				// report lands. Eligibility was revalidated above;
-				// death or cancellation never reaches this point.
+				// Withdraw completed alive and eligibility was
+				// revalidated above on this final update.
 				ReportEscape();
-				phase = SaucePhase.None;
-				targetPlayer = -1;
-				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Sauce);
+				EndEncounter(npc);
 				return;
 			}
 
@@ -307,20 +384,20 @@ namespace MoonlitNeighbors.Common.NPCs
 				perception = Snapshot(npc, player, now);
 
 			// Noticed: player turns toward it or closes in. Watchers
-			// do not want the fight, they want the report.
+			// do not want the fight, they want the report. The
+			// facing cue must be observable (#153): Perceived
+			// already requires light range and line of sight, so
+			// a wall, darkness or a lost track cannot trigger it;
+			// Disabled is mutual darkness off (vanilla). The
+			// dwell clock is separate from the snapshot above,
+			// which this same think may have just refreshed.
 			bool playerFacingIt = PlayerFacingWatcher(npc, player);
 			bool facingCueObservable =
 				verdict.State == PerceptionState.Perceived ||
 				verdict.State == PerceptionState.Disabled;
-			if (!playerFacingIt)
-				watchFacingWasAway = true;
-			else if (watchFacingWasAway && now >= watchFacingDwellUntilTick &&
-				facingCueObservable)
-				watchFacingWasAway = false;
 			if (phase == SaucePhase.Watch &&
-				(dist < 520f || (watchFacingWasAway == false &&
-					playerFacingIt && dist >= 520f && dist < 700f &&
-					now >= watchFacingDwellUntilTick && facingCueObservable)))
+				watchFacing.Observe(now, dist, playerFacingIt,
+					facingCueObservable))
 			{
 				phase = SaucePhase.Withdraw;
 				phaseUntilTick = now + 60 * 4;

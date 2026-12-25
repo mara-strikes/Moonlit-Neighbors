@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.Systems;
 using Terraria;
@@ -29,6 +32,31 @@ namespace MoonlitNeighbors.Common.UI
 		public string ModName; // "" for vanilla
 		public string SearchText; // normalized display + internal + mod
 		public CreatureCategory Category;
+		// Type-preview snapshot taken at index build (#100):
+		// traits from the initialized content sample, classified without
+		// touching the live trait cache, so row/detail
+		// summaries can run the shared AiPolicy.Resolve
+		// instead of a second, divergent winning-rule walk.
+		public EnemyTraits PreviewTraits;
+		public int PreviewAiStyle;
+		public int PreviewRuntimeType;
+		public Intelligence PreviewNativeTier;
+
+		// Negative vanilla variants (Green Slime netID -3)
+		// share their base type's runtime policy: AiPolicy
+		// resolves npc.type, never the netID alias.
+		public bool IsPolicyAlias =>
+			Type < 0 && PreviewRuntimeType > 0;
+		public int PolicyType =>
+			IsPolicyAlias ? PreviewRuntimeType : Type;
+
+		// The displayed result is the runtime resolver's
+		// result for the type preview: same layer walk,
+		// same group rule, same safety clamps.
+		public EffectivePolicy ResolvePreview() =>
+			AiPolicy.Resolve(PolicyType, PreviewAiStyle,
+				PreviewTraits, PreviewNativeTier, false,
+				HostileSetting.Inherit);
 	}
 
 	// Lazy creature index for the browser (#78). Nothing here
@@ -45,10 +73,51 @@ namespace MoonlitNeighbors.Common.UI
 		private static readonly Dictionary<int, int> TypeIndex =
 			new Dictionary<int, int>();
 		private static int unknownRecentIndex = -1;
+		private static string[] sourceMods = new string[0];
+		// Bumped on every index rebuild (content count or
+		// language change, unknown-recent row added or
+		// dropped) so the browser can rebind exactly when
+		// the rows it shows may have been renamed or
+		// renumbered, and never on an idle frame (#102).
+		private static int indexRevision;
+
+		// Distinct non-vanilla source mods in the built index,
+		// sorted; rebuilt with the index, never per keystroke.
+		// Callers must not mutate the returned array.
+		public static string[] SourceMods => sourceMods;
 
 		public static bool IsBuilt => builtForCount >= 0;
 		public static int Count => entries.Length;
+		public static int IndexRevision => indexRevision;
 		public static CatalogEntry EntryAt(int index) => entries[index];
+
+		// Type-to-entry index (#102): selection, category
+		// and name lookups are O(1) dictionary reads, not
+		// linear scans that cost more the later the
+		// selected entry sits. The synthetic unknown
+		// recent row (type -1) is deliberately absent.
+		public static bool TryEntryIndex(int type,
+			out int entryIndex)
+		{
+			if (TypeIndex.TryGetValue(type, out entryIndex) &&
+				entryIndex >= 0 && entryIndex < entries.Length &&
+				entries[entryIndex].Type == type)
+				return true;
+			entryIndex = -1;
+			return false;
+		}
+
+		public static bool TryEntry(int type,
+			out CatalogEntry entry)
+		{
+			if (TryEntryIndex(type, out int entryIndex))
+			{
+				entry = entries[entryIndex];
+				return true;
+			}
+			entry = default;
+			return false;
+		}
 
 		public static void Invalidate() => builtForCount = -1;
 
@@ -87,6 +156,7 @@ namespace MoonlitNeighbors.Common.UI
 					Category = CreatureCategory.None
 				};
 				entries = expanded;
+				indexRevision++;
 			}
 			else if (!hasUnknown && unknownRecentIndex >= 0)
 			{
@@ -95,29 +165,125 @@ namespace MoonlitNeighbors.Common.UI
 			}
 		}
 
+		// Last-build evidence (#99): rows kept, candidates
+		// skipped as unsupported/duplicate, and fallback
+		// SetDefaults probes (registered mod types with no
+		// initialized sample only -- normally zero).
+		public static int LastBuildSkipped { get; private set; }
+		public static int LastBuildFallbackProbes { get; private set; }
+
+		// A catalog identity is supported only when the
+		// initialized sample agrees with it (#99): the
+		// storage offset MinType and every other negative
+		// slot are not identities, type 0 is a placeholder,
+		// a negative variant's sample must carry that exact
+		// netID (so it resolves to the same identity live),
+		// and a modded identity's sample type is itself.
+		// Pure: fixtures pin the sentinel matrix without a
+		// content stack. Missing-definition sentinels (a
+		// sample whose netID/type disagree, or no sample
+		// and no registration) never become rows.
+		public static bool IsSupportedIdentity(int netId,
+			int sampleType, int sampleNetId, int capacity)
+		{
+			if (netId == 0 || netId <= NPCID.NegativeIDCount
+				|| netId >= capacity || sampleType <= 0
+				|| sampleNetId != netId)
+				return false;
+			if (netId < 0)
+				return sampleType < NPCID.Count;
+			return netId < NPCID.Count || sampleType == netId;
+		}
+
+		// Live identity (#99): a negative vanilla variant
+		// inspects as its netID, not its shared base type,
+		// so the row, the recent ring and the stored rule
+		// all name the same creature. Anything else (and
+		// any out-of-range netID) falls back to the type.
+		public static int LiveIdentity(int type, int netId) =>
+			netId < 0 && netId > NPCID.NegativeIDCount
+				? netId : type;
+
 		private static void Build(int capacity, string language)
 		{
+			// Enumerate initialized content samples, never
+			// probe id slots (#99): ContentSamples is filled
+			// at load (PostSetupContent), keyed by netID, so
+			// verified negative variants are present and no
+			// mod's SetDefaults runs on the UI thread at
+			// first open. Samples are read-only references:
+			// classification below only reads fields.
+			var samples = ContentSamples.NpcsByNetId;
+			if (samples == null || samples.Count == 0)
+			{
+				// Samples not initialized yet: stay unbuilt
+				// and retry on the next open instead of
+				// falling back to a full probing scan.
+				builtForCount = -1;
+				return;
+			}
+			var candidates = new List<KeyValuePair<int, NPC>>();
+			foreach (KeyValuePair<int, NPC> pair in samples)
+				candidates.Add(pair);
+			// Registered mod content with no sample (should
+			// not happen once samples initialize) is the one
+			// safe fallback: probe that type only, counted.
+			int fallbackProbes = 0;
+			foreach (ModNPC modNpc in ModContent.GetContent<ModNPC>())
+			{
+				int type = modNpc.Type;
+				if (type < NPCID.Count || type >= capacity
+					|| samples.ContainsKey(type))
+					continue;
+				var probe = new NPC();
+				probe.SetDefaults(type);
+				fallbackProbes++;
+				candidates.Add(new KeyValuePair<int, NPC>(type, probe));
+			}
+			// Deterministic row order, variants first, as
+			// before: ascending netID.
+			candidates.Sort((a, b) => a.Key.CompareTo(b.Key));
 			var list = new List<CatalogEntry>();
+			var seen = new HashSet<int>();
+			int skipped = 0;
 			TypeIndex.Clear();
 			unknownRecentIndex = -1;
-			var probe = new NPC();
-			for (int type = PolicyLayerRules.MinType; type < capacity; type++)
+			foreach (KeyValuePair<int, NPC> pair in candidates)
 			{
-				if (!AiSettingsSystem.TryIdentity(type, out string mod, out string name))
+				int type = pair.Key;
+				NPC sample = pair.Value;
+				if (sample == null || !seen.Add(type)
+					|| !IsSupportedIdentity(type, sample.type,
+						sample.netID, capacity)
+					|| !AiSettingsSystem.TryIdentity(type,
+						out string mod, out string name)
+					// Identity must round-trip: a row whose
+					// stored form resolves elsewhere (or
+					// nowhere, e.g. a missing mod) is hidden.
+					|| !AiSettingsSystem.TryResolveType(mod, name,
+						out int resolved) || resolved != type
+					|| (sample.ModNPC == null && type >= NPCID.Count))
+				{
+					skipped++;
 					continue;
-				probe.SetDefaults(type);
-				if (probe.ModNPC == null && type >= NPCID.Count)
-					continue;
+				}
 				var category = CreatureCategory.None;
-				if (probe.townNPC)
+				if (sample.townNPC)
 					category = CreatureCategory.Town;
-				else if (probe.catchItem != 0 || probe.friendly && probe.lifeMax <= 5)
+				else if (sample.catchItem != 0 || sample.friendly && sample.lifeMax <= 5)
 					category = CreatureCategory.Critter;
-				else if (!probe.friendly)
+				else if (!sample.friendly)
 					category = CreatureCategory.Hostile;
 				string display = Lang.GetNPCNameValue(type);
 				if (string.IsNullOrEmpty(display))
 					display = name;
+				if (string.IsNullOrWhiteSpace(display))
+				{
+					skipped++;
+					continue;
+				}
+				EnemyTraits previewTraits =
+					TraitClassifier.ClassifyPreview(sample);
 				CatalogEntry entry = new CatalogEntry
 				{
 					Type = type,
@@ -125,19 +291,102 @@ namespace MoonlitNeighbors.Common.UI
 					InternalName = name,
 					ModName = mod,
 					SearchText = Normalize(display + " " + name + " " + mod),
-					Category = category
+					Category = category,
+					PreviewTraits = previewTraits,
+					PreviewAiStyle = sample.aiStyle,
+					PreviewRuntimeType = sample.type,
+					PreviewNativeTier =
+						Behaviour.NativeTierFor(sample, previewTraits)
 				};
 				int entryIndex = list.Count;
 				list.Add(entry);
 				TypeIndex[type] = entryIndex;
 			}
 			entries = list.ToArray();
+			LastBuildSkipped = skipped;
+			LastBuildFallbackProbes = fallbackProbes;
+			string[] distinct = DistinctMods(entries);
+			sourceMods = distinct.Length > 0 && distinct[0] == ""
+				? distinct[1..] : distinct;
 			builtForCount = capacity;
 			builtForLanguage = language;
+			indexRevision++;
 		}
 
-		public static string Normalize(string text) =>
-			(text ?? "").ToLowerInvariant();
+		// Lowercase and strip diacritics so a plain-ASCII query
+		// still finds accented localized names.
+		// Applied to both the index text and the query.
+		public static string Normalize(string text)
+		{
+			string lowered = (text ?? "").ToLowerInvariant()
+				.Normalize(NormalizationForm.FormD);
+			var builder = new StringBuilder(lowered.Length);
+			foreach (char c in lowered)
+			{
+				if (CharUnicodeInfo.GetUnicodeCategory(c) !=
+					UnicodeCategory.NonSpacingMark)
+					builder.Append(c);
+			}
+			return builder.ToString();
+		}
+
+		// Distinct source mods in a row set, sorted with
+		// vanilla ("") first when present. Pure: fixtures and
+		// the index build share it.
+		public static string[] DistinctMods(CatalogEntry[] source)
+		{
+			var seen = new HashSet<string>();
+			var mods = new List<string>();
+			for (int i = 0; i < source.Length; i++)
+			{
+				string mod = source[i].ModName ?? "";
+				if (seen.Add(mod))
+					mods.Add(mod);
+			}
+			mods.Sort(StringComparer.OrdinalIgnoreCase);
+			if (mods.Remove(""))
+				mods.Insert(0, "");
+			return mods.ToArray();
+		}
+
+		// Source-mod filter (#78): null = every source,
+		// "" = vanilla only, otherwise that mod only. This is
+		// what tells same-name creatures from different mods
+		// apart; a mod that is no longer loaded simply
+		// matches nothing.
+		public static bool MatchesMod(CatalogEntry entry,
+			string modFilter)
+		{
+			if (modFilter == null)
+				return true;
+			return string.Equals(entry.ModName ?? "", modFilter,
+				StringComparison.OrdinalIgnoreCase);
+		}
+
+		// Token-AND search: every space-separated token must
+		// appear somewhere in the normalized display/internal/
+		// mod text, in any order ("bat othermod" and
+		// "othermod bat" agree). Split once per filter call,
+		// never per row.
+		private static string[] QueryTokens(string query)
+		{
+			string q = Normalize(query);
+			if (q.Length == 0)
+				return new string[0];
+			return q.Split(new[] { ' ' },
+				StringSplitOptions.RemoveEmptyEntries);
+		}
+
+		private static bool MatchesTokens(string searchText,
+			string[] tokens)
+		{
+			for (int i = 0; i < tokens.Length; i++)
+			{
+				if (!searchText.Contains(tokens[i]))
+					return false;
+			}
+			return true;
+		}
 
 		// Filter into a caller-owned list (cleared, then filled
 		// with entry indices). changedOnly uses the compiled
@@ -145,11 +394,16 @@ namespace MoonlitNeighbors.Common.UI
 		// recent ring and may be null.
 		public static void Filter(string query, CreatureCategory category,
 			bool changedOnly, bool recentOnly, HashSet<int> recentTypes,
-			List<int> results)
+			List<int> results) =>
+			Filter(query, category, changedOnly, recentOnly,
+				recentTypes, null, results);
+
+		public static void Filter(string query, CreatureCategory category,
+			bool changedOnly, bool recentOnly, HashSet<int> recentTypes,
+			string modFilter, List<int> results)
 		{
 			results.Clear();
-			string q = Normalize(query);
-			bool hasQuery = q.Length > 0;
+			string[] tokens = QueryTokens(query);
 			if (recentOnly)
 			{
 				SyncUnknownRecentEntry();
@@ -165,7 +419,8 @@ namespace MoonlitNeighbors.Common.UI
 							if ((category == CreatureCategory.None ||
 								category == CreatureCategory.Hostile) &&
 								!changedOnly &&
-								(!hasQuery || unknown.SearchText.Contains(q)))
+								MatchesMod(unknown, modFilter) &&
+								MatchesTokens(unknown.SearchText, tokens))
 							{
 								results.Add(unknownRecentIndex);
 								unknownAdded = true;
@@ -181,9 +436,16 @@ namespace MoonlitNeighbors.Common.UI
 							continue;
 						if (changedOnly && !HasExplicitRule(e.Type, e.Category))
 							continue;
-						if (hasQuery && !e.SearchText.Contains(q))
+						if (!MatchesMod(e, modFilter))
 							continue;
-						results.Add(entryIndex);
+						if (!MatchesTokens(e.SearchText, tokens))
+							continue;
+						// One row per type (#79): the ring may
+						// hold a type twice (hit, other, hit
+						// again); Recent lists it once, at its
+						// newest position.
+						if (!results.Contains(entryIndex))
+							results.Add(entryIndex);
 					}
 				}
 				return;
@@ -199,7 +461,9 @@ namespace MoonlitNeighbors.Common.UI
 					continue;
 				if (changedOnly && !HasExplicitRule(e.Type, e.Category))
 					continue;
-				if (hasQuery && !e.SearchText.Contains(q))
+				if (!MatchesMod(e, modFilter))
+					continue;
+				if (!MatchesTokens(e.SearchText, tokens))
 					continue;
 				results.Add(i);
 			}
@@ -208,49 +472,66 @@ namespace MoonlitNeighbors.Common.UI
 		// Synthetic-entry variant for fixtures and scale checks:
 		// same filter code, caller-supplied rows.
 		public static void FilterEntries(CatalogEntry[] source, string query,
-			CreatureCategory category, List<int> results)
+			CreatureCategory category, List<int> results) =>
+			FilterEntries(source, query, category, null, results);
+
+		public static void FilterEntries(CatalogEntry[] source, string query,
+			CreatureCategory category, string modFilter,
+			List<int> results)
 		{
 			results.Clear();
-			string q = Normalize(query);
-			bool hasQuery = q.Length > 0;
+			string[] tokens = QueryTokens(query);
 			for (int i = 0; i < source.Length; i++)
 			{
 				CatalogEntry e = source[i];
 				if (category != CreatureCategory.None &&
 					(e.Category & category) == 0)
 					continue;
-				if (hasQuery && !e.SearchText.Contains(q))
+				if (!MatchesMod(e, modFilter))
+					continue;
+				if (!MatchesTokens(e.SearchText, tokens))
 					continue;
 				results.Add(i);
 			}
 		}
 
-		public static bool HasExplicitRule(int type, CreatureCategory category)
+		// Changed filter (#100): a rule counts when the
+		// shared resolver would actually pick one up for
+		// this entry -- type, group and All rules at any
+		// layer, friendly All rules included. The old
+		// type/All-only walk hid group-ruled and
+		// friendly-All-ruled creatures from Changed.
+		public static bool HasExplicitRule(int type,
+			CreatureCategory category)
 		{
+			bool hasEntry = TryEntry(type, out CatalogEntry entry);
+			int policyType = hasEntry ? entry.PolicyType : type;
 			if ((category & CreatureCategory.Town) != 0)
-				return FriendlyRuleSet(type, true);
+			{
+				FriendlyPolicy.EffectiveTownFor(policyType,
+					out PolicyLayer layer, out _);
+				return layer != PolicyLayer.None;
+			}
 			if ((category & CreatureCategory.Critter) != 0)
-				return FriendlyRuleSet(type, false);
-			return AiPolicy.Server.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.World.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.Session.ForType(type) != HostileSetting.Inherit ||
-				AiPolicy.Server.All != HostileSetting.Inherit ||
-				AiPolicy.World.All != HostileSetting.Inherit ||
-				AiPolicy.Session.All != HostileSetting.Inherit;
+			{
+				FriendlyPolicy.EffectiveCritterFor(policyType,
+					out PolicyLayer layer, out _);
+				return layer != PolicyLayer.None;
+			}
+			AiGroup? group = hasEntry
+				? AiPolicy.GroupFor(entry.PreviewTraits) : null;
+			return HostileRuleSet(AiPolicy.Server, policyType, group)
+				|| HostileRuleSet(AiPolicy.World, policyType, group)
+				|| HostileRuleSet(AiPolicy.Session, policyType, group);
 		}
 
-		private static bool FriendlyRuleSet(int type, bool town)
-		{
-			for (int layer = 0; layer < 3; layer++)
-			{
-				int value = town
-					? (int)global::MoonlitNeighbors.Common.Ambient.FriendlyPolicy.TownTypeRule(layer, type)
-					: (int)global::MoonlitNeighbors.Common.Ambient.FriendlyPolicy.CritterTypeRule(layer, type);
-				if (value != 0)
-					return true;
-			}
-			return false;
-		}
+		private static bool HostileRuleSet(PolicyLayerRules rules,
+			int type, AiGroup? group) =>
+			rules.ForType(type) != HostileSetting.Inherit
+				|| rules.All != HostileSetting.Inherit
+				|| (group.HasValue
+					&& rules.Groups[(int)group.Value]
+						!= HostileSetting.Inherit);
 	}
 
 	// Bounded local ring of recently encountered creature types
