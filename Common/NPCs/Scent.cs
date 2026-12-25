@@ -55,7 +55,14 @@ namespace MoonlitNeighbors.Common.NPCs
 		Death,
 		Danger,
 		Food,
-		Town
+		Town,
+		// Trail: a recent path through a area, fading quickly; used
+		// by creatures to follow routes or avoid freshly-traversed ground.
+		Trail,
+		// Territory: a claimed ground marker, lingers while a creature
+		// holds the ground; used to coordinate territory ownership and
+		// enforce local recruitment bounds.
+		Territory
 	}
 
 	public struct ScentSample
@@ -64,6 +71,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		public float Danger;
 		public float Food;
 		public float Town;
+		public float Trail;
+		public float Territory;
 	}
 
 	// Signed taste per channel: -1 repelled, +1 attracted, times
@@ -75,6 +84,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		public float Danger;
 		public float Food;
 		public float Town;
+		public float Trail;
+		public float Territory;
 	}
 
 	public static class Scent
@@ -96,13 +107,16 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		// Half-lives in ticks. Danger fades fast (a fight is
 		// news, then it is history), town lingers (people live
-		// there), death and food sit between.
+		// there), death and food sit between. Trail is quick
+		// fading like danger; territory persists like town.
 		private static readonly float[] HalfLife =
 		{
 			60f * 180f, // Death: 3 minutes
 			60f * 45f,  // Danger: 45 seconds
 			60f * 120f, // Food: 2 minutes
 			60f * 600f, // Town: 10 minutes
+			60f * 30f,  // Trail: 30 seconds (quick fading)
+			60f * 900f, // Territory: 15 minutes (persistent claim)
 		};
 
 		private struct Cell
@@ -111,6 +125,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			public float Danger;
 			public float Food;
 			public float Town;
+			public float Trail;
+			public float Territory;
 			public int Tick;
 		}
 
@@ -142,6 +158,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			cell.Danger *= MathF.Pow(0.5f, dt / HalfLife[1]);
 			cell.Food *= MathF.Pow(0.5f, dt / HalfLife[2]);
 			cell.Town *= MathF.Pow(0.5f, dt / HalfLife[3]);
+			cell.Trail *= MathF.Pow(0.5f, dt / HalfLife[4]);
+			cell.Territory *= MathF.Pow(0.5f, dt / HalfLife[5]);
 			cell.Tick = now;
 		}
 
@@ -191,8 +209,40 @@ namespace MoonlitNeighbors.Common.NPCs
 					case ScentKind.Town:
 						cell.Town = Math.Min(CellValueCap, cell.Town + add);
 						break;
+					case ScentKind.Trail:
+						cell.Trail = Math.Min(CellValueCap, cell.Trail + add);
+						break;
+					case ScentKind.Territory:
+						cell.Territory = Math.Min(CellValueCap, cell.Territory + add);
+						break;
 				}
 				Grid[key] = cell;
+			}
+
+			// Deposit a trail marker at a recent path position. Quick-fading
+			// channel: creatures passing through leave trace traffic behind.
+			// Returns false if the channel is disabled.
+			public static bool DepositTrail(Vector2 pos, float amount)
+			{
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				if (config == null || !config.ScentEnabled || !config.ScentTrailEnabled ||
+					config.Level == MoonlitNeighborsLevel.Calm)
+					return false;
+				Deposit(pos, ScentKind.Trail, amount);
+				return true;
+			}
+
+			// Deposit a territory claim marker at a creature's home position.
+			// Slow-fading channel: marks ground a creature holds.
+			// Returns false if the channel is disabled.
+			public static bool DepositTerritory(Vector2 pos, float amount)
+			{
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				if (config == null || !config.ScentEnabled || !config.ScentTerritoryEnabled ||
+					config.Level == MoonlitNeighborsLevel.Calm)
+					return false;
+				Deposit(pos, ScentKind.Territory, amount);
+				return true;
 			}
 		}
 
@@ -212,12 +262,15 @@ namespace MoonlitNeighbors.Common.NPCs
 				Danger = cell.Danger,
 				Food = cell.Food,
 				Town = cell.Town,
+				Trail = cell.Trail,
+				Territory = cell.Territory,
 			};
 		}
 
 		// How good this spot smells to this profile. Log-compressed
 		// so a massacre is worse than a death but not fifty times
-		// worse; smell saturates.
+		// worse; smell saturates. Trail signals recent path traffic;
+		// territory signals claimed ground.
 		public static float Score(Vector2 pos, ScentProfile profile)
 		{
 			ScentSample s = Sample(pos);
@@ -225,7 +278,9 @@ namespace MoonlitNeighbors.Common.NPCs
 				profile.Death * MathF.Log(1f + s.Death) +
 				profile.Danger * MathF.Log(1f + s.Danger) +
 				profile.Food * MathF.Log(1f + s.Food) +
-				profile.Town * MathF.Log(1f + s.Town));
+				profile.Town * MathF.Log(1f + s.Town) +
+				profile.Trail * MathF.Log(1f + s.Trail) +
+				profile.Territory * MathF.Log(1f + s.Territory));
 		}
 
 		// Hunger-weighted score (#136): the Food term is scaled by
@@ -244,7 +299,9 @@ namespace MoonlitNeighbors.Common.NPCs
 				profile.Death * MathF.Log(1f + s.Death) +
 				profile.Danger * MathF.Log(1f + s.Danger) +
 				profile.Food * foodMultiplier * MathF.Log(1f + s.Food) +
-				profile.Town * MathF.Log(1f + s.Town));
+				profile.Town * MathF.Log(1f + s.Town) +
+				profile.Trail * MathF.Log(1f + s.Trail) +
+				profile.Territory * MathF.Log(1f + s.Territory));
 		}
 
 		// Food response for a creature right now: 1 when ecology is
@@ -268,34 +325,34 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				Faction.Corruption => new ScentProfile
 					{ Sensitivity = 1f, Death = 0.8f, Danger = 0.5f,
-					  Food = 0.4f, Town = 0.9f },
+					  Food = 0.4f, Town = 0.9f, Trail = 0.6f, Territory = 0.7f },
 				Faction.Crimson => new ScentProfile
 					{ Sensitivity = 1f, Death = 1f, Danger = 0.4f,
-					  Food = 0.7f, Town = 0.9f },
+					  Food = 0.7f, Town = 0.9f, Trail = 0.6f, Territory = 0.7f },
 				Faction.Dungeon => new ScentProfile
 					{ Sensitivity = 0.65f, Death = 0.6f, Danger = -0.3f,
-					  Food = 0.1f, Town = 0.5f },
+					  Food = 0.1f, Town = 0.5f, Trail = -0.2f, Territory = -0.3f },
 				Faction.Hallow => new ScentProfile
 					{ Sensitivity = 0.65f, Death = -0.8f, Danger = -0.5f,
-					  Food = 0.3f, Town = 0.4f },
+					  Food = 0.3f, Town = 0.4f, Trail = -0.2f, Territory = -0.3f },
 				Faction.Underworld => new ScentProfile
 					{ Sensitivity = 0.55f, Death = 0.5f, Danger = 0.2f,
-					  Food = 0f, Town = 0.6f },
+					  Food = 0f, Town = 0.6f, Trail = 0.4f, Territory = 0.5f },
 				Faction.Jungle => new ScentProfile
 					{ Sensitivity = 0.5f, Death = 0.3f, Danger = -0.6f,
-					  Food = 0.8f, Town = 0.3f },
+					  Food = 0.8f, Town = 0.3f, Trail = 0.4f, Territory = 0.5f },
 				Faction.Ocean => new ScentProfile
 					{ Sensitivity = 0.45f, Death = 0.2f, Danger = -0.5f,
-					  Food = 0.7f, Town = 0.2f },
+					  Food = 0.7f, Town = 0.2f, Trail = 0.3f, Territory = 0.4f },
 				Faction.Snow => new ScentProfile
 					{ Sensitivity = 0.4f, Death = 0.1f, Danger = -0.7f,
-					  Food = 0.6f, Town = 0.3f },
+					  Food = 0.6f, Town = 0.3f, Trail = 0.3f, Territory = 0.4f },
 				Faction.Desert => new ScentProfile
 					{ Sensitivity = 0.4f, Death = 0f, Danger = -0.6f,
-					  Food = 0.5f, Town = 0.4f },
+					  Food = 0.5f, Town = 0.4f, Trail = 0.3f, Territory = 0.4f },
 				_ => new ScentProfile // Wilds: weak, animal reading
 					{ Sensitivity = 0.3f, Death = -0.2f, Danger = -0.8f,
-					  Food = 0.9f, Town = 0.2f },
+					  Food = 0.9f, Town = 0.2f, Trail = 0.5f, Territory = 0.3f },
 			};
 
 		// Intelligence bends the faction profile. Dumb follows
@@ -315,6 +372,8 @@ namespace MoonlitNeighbors.Common.NPCs
 					p.Danger = Math.Max(0f, p.Danger);
 					p.Food = Math.Max(0f, p.Food);
 					p.Town = Math.Max(0f, p.Town);
+					p.Trail = Math.Max(0f, p.Trail);
+					p.Territory = Math.Max(0f, p.Territory);
 					p.Sensitivity *= 0.8f;
 					break;
 				case Intelligence.Cunning:
@@ -322,11 +381,15 @@ namespace MoonlitNeighbors.Common.NPCs
 					p.Danger = p.Danger < 0f ? p.Danger * 1.4f : p.Danger * 0.6f;
 					p.Food *= 0.6f;
 					p.Town *= 0.8f;
+					p.Trail *= 0.6f;
+					p.Territory *= 0.6f;
 					break;
 				case Intelligence.Tactician:
 					p.Death = p.Death < 0f ? p.Death * 1.6f : p.Death * 0.5f;
 					p.Danger = p.Danger < 0f ? p.Danger * 1.6f : p.Danger * 0.5f;
 					p.Food *= 0.4f;
+					p.Trail *= 0.5f;
+					p.Territory *= 0.5f;
 					// Town stays full: deliberate.
 					break;
 			}
@@ -344,7 +407,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				Cell cell = kv.Value;
 				Decay(ref cell, now);
 				if (cell.Death < floor && cell.Danger < floor &&
-					cell.Food < floor && cell.Town < floor)
+					cell.Food < floor && cell.Town < floor &&
+					cell.Trail < floor && cell.Territory < floor)
 					PruneScratch.Add(kv.Key);
 				else if (cell.Tick != kv.Value.Tick)
 					Grid[kv.Key] = cell;
@@ -366,8 +430,18 @@ namespace MoonlitNeighbors.Common.NPCs
 		public override bool InstancePerEntity => true;
 
 		private int lastDangerDepositTick = -100000;
+		// Trail deposit throttle state (#336): last deposit tick and
+		// position, so we only lay down a new trail segment when the
+		// creature has moved far enough.
+		private int lastTrailDepositTick = -100000;
+		private Vector2 lastTrailPosition = Vector2.Zero;
 
-		private void ResetState() => lastDangerDepositTick = -100000;
+		private void ResetState()
+		{
+			lastDangerDepositTick = -100000;
+			lastTrailDepositTick = -100000;
+			lastTrailPosition = Vector2.Zero;
+		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
 		public override void OnSpawn(NPC npc, IEntitySource source) =>
@@ -379,6 +453,30 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 				return config != null && config.ScentEnabled &&
+					config.Level != MoonlitNeighborsLevel.Calm;
+			}
+		}
+
+		// Trail channel kill switch (#336): quick-fading path traffic.
+		private static bool TrailEnabled
+		{
+			get
+			{
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				return config != null && config.ScentEnabled &&
+					config.ScentTrailEnabled &&
+					config.Level != MoonlitNeighborsLevel.Calm;
+			}
+		}
+
+		// Territory channel kill switch (#336): slow-fading claim marker.
+		private static bool TerritoryEnabled
+		{
+			get
+			{
+				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				return config != null && config.ScentEnabled &&
+					config.ScentTerritoryEnabled &&
 					config.Level != MoonlitNeighborsLevel.Calm;
 			}
 		}
@@ -527,6 +625,21 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (traits.Handling == Handling.Exempt || traits.IsSegment ||
 				traits.IsEventEnemy || traits.IsBoss || traits.IsFriendly)
 				return;
+			// Trail deposit (#336): a moving creature leaves trace traffic
+			// behind it. Throttled per-source: only deposit when the creature
+			// has moved far enough to make a new trail segment. One deposit
+			// per think tick at most.
+			if (TrailEnabled && traits.Handling != Handling.AmbientOnly)
+			{
+				if (now - lastTrailDepositTick >= 60 &&
+					(npc.Center - lastTrailPosition).LengthSquared() > 160f * 160f)
+				{
+					Scent.DepositTrail(npc.Center, 0.25f);
+					lastTrailDepositTick = now;
+					lastTrailPosition = npc.Center;
+				}
+			}
+
 			var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
 			if (morale.IsFleeing || morale.IsLeader || morale.IsScout ||
 				npc.GetGlobalNPC<RaidNPC>().IsRaid)
