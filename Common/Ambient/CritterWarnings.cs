@@ -437,6 +437,10 @@ namespace MoonlitNeighbors.Common.Ambient
 		// new for a while, so this is a territory, not a leash.
 		private void DriftHome(NPC npc, CritterClass cls)
 		{
+			// Ambient homeward movement must yield to native landing and
+			// terrain contact. Genuine threat responses use their own path.
+			if (cls == CritterClass.Flyer && (npc.collideY || npc.collideX))
+				return;
 			Vector2 toHome = _home - npc.Center;
 			float dist = toHome.Length();
 			if (dist < 8f * 16f)
