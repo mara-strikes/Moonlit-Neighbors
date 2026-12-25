@@ -997,6 +997,7 @@ namespace MoonlitNeighbors.Common.UI
 				|| setting >= InspectPreview.SettingCount(
 					KindOf(selectedType)))
 				return;
+			ClearPendingPaste();
 			pendingSetting = setting;
 			editRevision = AiPolicy.Revision;
 		}

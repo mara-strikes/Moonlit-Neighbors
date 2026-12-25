@@ -160,8 +160,10 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			else if (!hasUnknown && unknownRecentIndex >= 0)
 			{
+				// The synthetic row is appended after the real index.
+				Array.Resize(ref entries, unknownRecentIndex);
 				unknownRecentIndex = -1;
-				Build(builtForCount, builtForLanguage);
+				indexRevision++;
 			}
 		}
 
@@ -452,12 +454,11 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			for (int i = 0; i < entries.Length; i++)
 			{
+				if (i == unknownRecentIndex)
+					continue;
 				CatalogEntry e = entries[i];
 				if (category != CreatureCategory.None &&
 					(e.Category & category) == 0)
-					continue;
-				if (recentOnly &&
-					(recentTypes == null || !recentTypes.Contains(e.Type)))
 					continue;
 				if (changedOnly && !HasExplicitRule(e.Type, e.Category))
 					continue;

@@ -180,14 +180,16 @@ namespace MoonlitNeighbors.Common.Debug
 					Hearing.TierEar(Intelligence.Dumb) == 0f &&
 					Hearing.TierEar(Intelligence.Cunning) > Hearing.TierEar(Intelligence.Instinct));
 				int now = (int)Main.GameUpdateCount;
-				Hearing.Raise(new Vector2(5000f, 5000f), 1.15f, 0);
+				Vector2 noisePosition = new Vector2(5000f, 5000f);
+				Vector2 noiseCenter = Hearing.Coarsen(noisePosition);
+				Hearing.Raise(noisePosition, 1.15f, 0);
 				Check("ring-has-event", Hearing.Count == 1);
-				// A zombie 300px from the coarse cell hears it; one at
+				// A zombie 240px from the raised noise cell hears it; one at
 				// 4000px does not. Query is read-only for perception.
 				int idx = NPC.NewNPC(new EntitySource_Misc("hystest-hearing"),
-					(int)coarse.X + 300, (int)coarse.Y, NPCID.Zombie);
+					(int)noiseCenter.X + 240, (int)noiseCenter.Y, NPCID.Zombie);
 				int farIdx = NPC.NewNPC(new EntitySource_Misc("hystest-hearing"),
-					(int)coarse.X + 4000, (int)coarse.Y, NPCID.Zombie);
+					(int)noiseCenter.X + 4000, (int)noiseCenter.Y, NPCID.Zombie);
 				Check("spawned", idx >= 0 && idx < Main.maxNPCs && farIdx >= 0 && farIdx < Main.maxNPCs);
 				if (idx >= 0 && idx < Main.maxNPCs && farIdx >= 0 && farIdx < Main.maxNPCs)
 				{
@@ -206,7 +208,7 @@ namespace MoonlitNeighbors.Common.Debug
 					// Anchor handed to the steer is the coarse cell,
 					// within one cell of the true noise position.
 					bool coarseOnly = heardNear &&
-						Vector2.Distance(got.CoarsePos, new Vector2(5000f, 5000f)) <= 128f;
+						got.CoarsePos == noiseCenter;
 					Check("near-hears-coarse-only", coarseOnly);
 					Check("far-does-not-hear", !heardFar);
 					// If the zombie is tier-gated dumb, ear is 0 and
@@ -2579,6 +2581,17 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("dirty-state-staged",
 					state.SearchFocused && marks.Count == 1 &&
 					CatalogClipboard.Copied.Has);
+				CreatureCatalog.EnsureIndex();
+				Set("selectedType", NPCID.Zombie);
+				var edit = typeof(CatalogUIState).GetMethod("EditSetting", priv);
+				edit.Invoke(state, new object[] { -1 });
+				Check("invalid-edit-keeps-paste-preview", Get("pendingPaste") != null);
+				edit.Invoke(state, new object[] { (int)HostileSetting.Cunning });
+				Check("deliberate-edit-cancels-paste-preview",
+					Get("pendingPaste") == null && (string)Get("pendingPreview") == ""
+					&& (int)Get("pendingSetting") == (int)HostileSetting.Cunning);
+				Set("pendingPaste", new AiChangeRequest[1]);
+				Set("pendingPreview", "Paste preview (World):");
 
 				// World exit (panel closed / never initialized
 				// here): reset must not throw and must clear all.
@@ -3293,8 +3306,33 @@ namespace MoonlitNeighbors.Common.Debug
 				bool hasAlias = CreatureCatalog.TryEntry(
 					NPCID.GreenSlime, out CatalogEntry alias);
 				Check("negative-alias-policy-type",
-					!hasAlias || (alias.IsPolicyAlias
-						&& alias.PolicyType > 0));
+					hasAlias && alias.IsPolicyAlias && alias.PolicyType == NPCID.BlueSlime);
+				AiPolicy.Session.Compile(NPCLoader.NPCCount,
+					new int[] { NPCID.BlueSlime, NPCID.GreenSlime },
+					new[] { HostileSetting.Cunning, HostileSetting.Vanilla });
+				Check("alias-copy-uses-visible-base-rule",
+					hasAlias && CatalogClipboard.CopyFrom(alias.Type, alias.Category)
+					&& CatalogClipboard.Copied.SourceType == NPCID.BlueSlime
+					&& CatalogClipboard.Copied.Hostile == (int)HostileSetting.Cunning);
+				CatalogClipboard.Clear();
+				AiPolicy.Session.Clear();
+				RecentCreatures.Clear();
+				var unknownRows = new System.Collections.Generic.List<int>();
+				CreatureCatalog.Filter("unknown creature", CreatureCategory.None,
+					false, true, null, unknownRows);
+				int originalCount = CreatureCatalog.Count;
+				RecentCreatures.Record(0, false, 100);
+				CreatureCatalog.Filter("unknown creature", CreatureCategory.None,
+					false, true, null, unknownRows);
+				Check("unknown-only-in-recent", unknownRows.Count == 1);
+				CreatureCatalog.Filter("unknown creature", CreatureCategory.None,
+					false, false, null, unknownRows);
+				Check("unknown-excluded-from-all", unknownRows.Count == 0);
+				RecentCreatures.Clear();
+				CreatureCatalog.Filter("unknown creature", CreatureCategory.None,
+					false, true, null, unknownRows);
+				Check("unknown-expiry-restores-real-index", CreatureCatalog.Count == originalCount
+					&& unknownRows.Count == 0 && CreatureCatalog.TryEntry(NPCID.DemonEye, out _));
 				// Preview classification never primes live cache:
 				// eye/bat probes read Fly, live spawn agrees.
 				TraitClassifier.ClearCache();

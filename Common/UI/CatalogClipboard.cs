@@ -129,6 +129,16 @@ namespace MoonlitNeighbors.Common.UI
 		// exists to copy.
 		public static bool CopyFrom(int type, CreatureCategory category)
 		{
+			// Variants display the shared runtime rule, never a dormant alias rule.
+			if (type < 0)
+			{
+				if (!CreatureCatalog.TryEntry(type, out CatalogEntry entry) || !entry.IsPolicyAlias)
+				{
+					Copied = default;
+					return false;
+				}
+				type = entry.PolicyType;
+			}
 			var copy = new CopiedSettings
 			{
 				SourceType = type,
