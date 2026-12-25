@@ -119,30 +119,14 @@ namespace MoonlitNeighbors.Common.Systems
 
 		public override void PostSetupContent() => RefreshServer();
 
-		public override void ClearWorld()
-		{
-			WorldHostileRules.Clear();
-			WorldTownRules.Clear();
-			WorldCritterRules.Clear();
-			WorldNumericRules.Clear();
-			worldHostileAll = HostileSetting.Inherit;
-			FriendlyPolicy.ClearWorld();
-			ClearSession();
-			CompileWorld();
-			WorldNumeric.Clear();
-		}
+		public override void ClearWorld() => ResetWorldSettings();
 
-		public override void OnWorldUnload()
+		public override void OnWorldUnload() => ResetWorldSettings();
+
+		// SaveWorldData has already run by unload. Both lifecycle
+		// paths must discard the same world and session state.
+		private static void ResetWorldSettings()
 		{
-			// Clean reset (#74): the world layer dies with the
-			// world, exactly like the session layer and the
-			// world numeric rules. Leaving the stored hostile/
-			// town/critter deltas (and their compiled tables)
-			// alive past unload meant the menu and the next
-			// world's pre-load window ran on the previous
-			// world's rules with a stale revision. SaveWorldData
-			// has already run by unload, so clearing here
-			// cannot eat the saved deltas.
 			ClearSession();
 			WorldHostileRules.Clear();
 			WorldTownRules.Clear();
@@ -271,18 +255,7 @@ namespace MoonlitNeighbors.Common.Systems
 			tag["aiAll"] = (int)worldHostileAll;
 			tag["aiTownAll"] = (int)FriendlyPolicy.WorldTownAll;
 			tag["aiCritterAll"] = (int)FriendlyPolicy.WorldCritterAll;
-			var list = new List<TagCompound>();
-			for (int i = 0; i < WorldHostileRules.Count; i++)
-			{
-				StoredAiRule r = WorldHostileRules[i];
-				list.Add(new TagCompound
-				{
-					["mod"] = r.Mod ?? "",
-					["name"] = r.Name ?? "",
-					["setting"] = r.Setting
-				});
-			}
-			tag["aiRules"] = list;
+			tag["aiRules"] = StoreList(WorldHostileRules);
 			tag["aiTownRules"] = StoreList(WorldTownRules);
 			tag["aiCritterRules"] = StoreList(WorldCritterRules);
 			// World numeric rules are world-scoped like the
@@ -502,9 +475,8 @@ namespace MoonlitNeighbors.Common.Systems
 			}
 			if (n != ids.Length)
 			{
-				var tIds = new int[n]; Array.Copy(ids, tIds, n);
-				var tSettings = new int[n]; Array.Copy(settings, tSettings, n);
-				ids = tIds; settings = tSettings;
+				ids = Trim(ids, n);
+				settings = Trim(settings, n);
 			}
 			if (town)
 				FriendlyPolicy.CompileTown(layer, capacity, ids, settings);

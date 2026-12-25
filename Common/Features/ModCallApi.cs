@@ -214,9 +214,7 @@ namespace MoonlitNeighbors.Common.Features
 		// then the ledger's vanilla seed table, then Wilds.
 		public static Faction FactionFor(NPC npc)
 		{
-			if (npc != null && FactionOverrides.TryGetValue(npc.type, out Faction faction))
-				return faction;
-			return npc != null ? ThreatLedger.FactionForNPC(npc) : Faction.Wilds;
+			return npc != null ? FactionForType(npc.type) : Faction.Wilds;
 		}
 
 		public static Faction FactionForType(int npcType)

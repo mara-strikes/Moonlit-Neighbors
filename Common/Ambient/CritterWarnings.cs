@@ -131,6 +131,12 @@ namespace MoonlitNeighbors.Common.Ambient
 			return _touchedThisTick++ < MaxTouchedPerTick;
 		}
 
+		private void ClearAmbientPose()
+		{
+			_freezeTicks = 0;
+			_grazeTicks = 0;
+		}
+
 		public override void PostAI(NPC npc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -140,7 +146,7 @@ namespace MoonlitNeighbors.Common.Ambient
 			var config = Config;
 			if (config == null || !config.CritterWarningsEnabled)
 			{
-				_grazeTicks = 0; // live disable ends a graze
+				ClearAmbientPose(); // live disable releases both poses
 				return;
 			}
 			// Per-type critter policy (#76): Vanilla releases
@@ -151,8 +157,7 @@ namespace MoonlitNeighbors.Common.Ambient
 				FriendlyPolicy.EffectiveCritterFor(npc.type);
 			if (critterSetting == CritterSetting.Vanilla)
 			{
-				_freezeTicks = 0;
-				_grazeTicks = 0;
+				ClearAmbientPose();
 				return;
 			}
 			bool warningsOnly = critterSetting == CritterSetting.WarningsOnly;
@@ -170,8 +175,7 @@ namespace MoonlitNeighbors.Common.Ambient
 				// (#49), critters just turn to face nearby
 				// trouble. No velocity, no fake warning.
 				// Grazing stands down on Calm too (#165).
-				_freezeTicks = 0;
-				_grazeTicks = 0;
+				ClearAmbientPose();
 				if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 30 != 0)
 					return;
 				if (npc.SpawnedFromStatue || IsPenned(npc))
@@ -231,9 +235,19 @@ namespace MoonlitNeighbors.Common.Ambient
 			// skips the stagger so the scatter is never delayed.
 			if (_freezeTicks > 0)
 			{
-				_freezeTicks--;
-				npc.velocity.X *= 0.8f;
-				return;
+				// A warning pose must yield to escalating danger.
+				// Recheck on the existing stagger, not every frame.
+				bool dangerEscalated =
+					(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 == 0 &&
+					ThreatCache.TrySample(npc.Center, out Vector2 _, out float alertStrength) &&
+					alertStrength >= 0.45f;
+				if (!dangerEscalated)
+				{
+					_freezeTicks--;
+					npc.velocity.X *= 0.8f;
+					return;
+				}
+				_freezeTicks = 0;
 			}
 			if (!grazePreempted &&
 				(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 != 0)
@@ -241,7 +255,11 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Statue-spawned and penned critters are decor/farm,
 			// not a warning language. Never panic them out.
 			if (npc.SpawnedFromStatue || IsPenned(npc))
+			{
+				ClearAmbientPose();
+				_hasHome = false;
 				return;
+			}
 			if (!_hasHome)
 			{
 				_home = npc.Center;
@@ -250,9 +268,10 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
 			{
-				if (!warningsOnly && TryStartGraze(npc, config))
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick &&
+					TryStartGraze(npc, config))
 					return;
-				if (!warningsOnly)
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick)
 					DriftHome(npc, cls);
 				return;
 			}
@@ -276,6 +295,11 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.velocity.X *= 0.5f;
 				return;
 			}
+
+			// Keep the existing warning cooldown as a short settling window:
+			// do not pull fleeing wildlife straight back into its old territory.
+			_freezeCooldownUntilTick = Math.Max(_freezeCooldownUntilTick,
+				(int)Main.GameUpdateCount + 60 * 3);
 
 			// Panic tier: capped flee bias. Horizontal for ground types
 			// (vanilla hop AI owns Y), full 2D for flyers, down for
@@ -433,6 +457,10 @@ namespace MoonlitNeighbors.Common.Ambient
 		// new for a while, so this is a territory, not a leash.
 		private void DriftHome(NPC npc, CritterClass cls)
 		{
+			// Ambient homeward movement must yield to native landing and
+			// terrain contact. Genuine threat responses use their own path.
+			if (cls == CritterClass.Flyer && (npc.collideY || npc.collideX))
+				return;
 			Vector2 toHome = _home - npc.Center;
 			float dist = toHome.Length();
 			if (dist < 8f * 16f)
