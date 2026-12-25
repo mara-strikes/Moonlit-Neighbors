@@ -235,9 +235,19 @@ namespace MoonlitNeighbors.Common.Ambient
 			// skips the stagger so the scatter is never delayed.
 			if (_freezeTicks > 0)
 			{
-				_freezeTicks--;
-				npc.velocity.X *= 0.8f;
-				return;
+				// A warning pose must yield to escalating danger.
+				// Recheck on the existing stagger, not every frame.
+				bool dangerEscalated =
+					(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 == 0 &&
+					ThreatCache.TrySample(npc.Center, out Vector2 _, out float alertStrength) &&
+					alertStrength >= 0.45f;
+				if (!dangerEscalated)
+				{
+					_freezeTicks--;
+					npc.velocity.X *= 0.8f;
+					return;
+				}
+				_freezeTicks = 0;
 			}
 			if (!grazePreempted &&
 				(Main.GameUpdateCount + (uint)npc.whoAmI) % 15 != 0)
@@ -245,7 +255,11 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Statue-spawned and penned critters are decor/farm,
 			// not a warning language. Never panic them out.
 			if (npc.SpawnedFromStatue || IsPenned(npc))
+			{
+				ClearAmbientPose();
+				_hasHome = false;
 				return;
+			}
 			if (!_hasHome)
 			{
 				_home = npc.Center;
@@ -254,9 +268,10 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
 			{
-				if (!warningsOnly && TryStartGraze(npc, config))
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick &&
+					TryStartGraze(npc, config))
 					return;
-				if (!warningsOnly)
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick)
 					DriftHome(npc, cls);
 				return;
 			}
@@ -280,6 +295,11 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.velocity.X *= 0.5f;
 				return;
 			}
+
+			// Keep the existing warning cooldown as a short settling window:
+			// do not pull fleeing wildlife straight back into its old territory.
+			_freezeCooldownUntilTick = Math.Max(_freezeCooldownUntilTick,
+				(int)Main.GameUpdateCount + 60 * 3);
 
 			// Panic tier: capped flee bias. Horizontal for ground types
 			// (vanilla hop AI owns Y), full 2D for flyers, down for
