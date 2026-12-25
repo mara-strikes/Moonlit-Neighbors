@@ -11,6 +11,7 @@ using Terraria;
 using Terraria.GameContent.UI.Elements;
 using Terraria.ID;
 using Terraria.ModLoader;
+using Terraria.ModLoader.Config;
 using Terraria.UI;
 
 namespace MoonlitNeighbors.Common.UI
@@ -421,6 +422,13 @@ namespace MoonlitNeighbors.Common.UI
 		private UITextPanel<string> copyButton;
 		private UITextPanel<string> pasteButton;
 		private UITextPanel<string> markButton;
+		private UITextPanel<string> addSetButton;
+		private UITextPanel<string> nameSetButton;
+		private UITextPanel<string> saveSetButton;
+		private UITextPanel<string> nextSetButton;
+		private UITextPanel<string> useSetButton;
+		private UITextPanel<string> deleteSetButton;
+		private UITextPanel<string> clearSetButton;
 
 		private string query = "";
 		public bool SearchFocused { get; private set; }
@@ -430,16 +438,32 @@ namespace MoonlitNeighbors.Common.UI
 		// captured as the first search characters.
 		public void FocusSearch()
 		{
+			editingSetName = false;
 			if (SearchFocused)
 				return;
 			SearchFocused = true;
 			Main.clrInput();
 		}
 
+		// The set-name field (#178) shares the search
+		// field's text-entry ownership: one focused field
+		// at a time, same Escape/blur/shortcut rules.
+		public void FocusSetName()
+		{
+			bool wasFocused = SearchFocused;
+			editingSetName = true;
+			SearchFocused = true;
+			if (!wasFocused)
+				Main.clrInput();
+			SetStatus("Type a name for the tweak set, "
+				+ "then Enter and Save.");
+		}
+
 		// Hand input ownership back (blur, close, unload).
 		public void BlurSearch()
 		{
 			SearchFocused = false;
+			editingSetName = false;
 			Terraria.GameInput.PlayerInput.WritingText = false;
 		}
 		private CreatureCategory filterCategory = CreatureCategory.None;
@@ -477,6 +501,19 @@ namespace MoonlitNeighbors.Common.UI
 		private readonly CatalogClipboard.PasteSelection pasteSelection =
 			new CatalogClipboard.PasteSelection();
 		private int selectionVersion;
+		// Named tweak sets (#178): the draft being built
+		// entry by entry, its name, the saved set chosen
+		// with Next, and a previewed apply awaiting its
+		// confirming second press. Draft and name are
+		// personal, not world state: they survive a world
+		// boundary so a set can be built in one world and
+		// saved or used in the next. Saved sets themselves
+		// live in the client config (TweakSetStore).
+		private TweakSet draftSet = new TweakSet("draft");
+		private string setName = "";
+		private bool editingSetName;
+		private int savedSetIndex = -1;
+		private TweakSet.Plan pendingSetPlan;
 		private int lastRowSelectionVersion = -1;
 		private string pendingPreview = "";
 		private int lastRevision = -1;
@@ -554,6 +591,7 @@ namespace MoonlitNeighbors.Common.UI
 			editRevision = -1;
 			pasteSelection.Clear();
 			selectionVersion++;
+			editingSetName = false;
 			ClearPendingPaste();
 			lastRevision = -1;
 			lastQuery = null;
@@ -613,13 +651,28 @@ namespace MoonlitNeighbors.Common.UI
 			pendingPreview = "";
 			if (pasteButton != null)
 				pasteButton.SetText("Paste");
+			ClearPendingSetPlan();
+		}
+
+		// Cancel a previewed tweak-set apply (#178)
+		// without writing; selection, scope, close and
+		// world-boundary changes all drop it, exactly as
+		// they drop a paste preview.
+		private void ClearPendingSetPlan()
+		{
+			if (pendingSetPlan == null)
+				return;
+			pendingSetPlan = null;
+			pendingPreview = "";
+			if (useSetButton != null)
+				useSetButton.SetText("Use set");
 		}
 
 		public override void OnInitialize()
 		{
 			panel = new UIPanel();
 			panel.Width.Set(560f, 0f);
-			panel.Height.Set(500f, 0f);
+			panel.Height.Set(540f, 0f);
 			panel.HAlign = 0.5f;
 			panel.VAlign = 0.5f;
 			Append(panel);
@@ -774,9 +827,34 @@ namespace MoonlitNeighbors.Common.UI
 			applyButton.Top.Set(452f, 0f);
 			tryButton.Top.Set(452f, 0f);
 
+			// Named tweak-set row (#178): Add the selected
+			// creature's explicit setting to a draft, Name
+			// and Save it to the client profile, then Next
+			// through saved sets and Use one (preview, then
+			// confirm) in any world. Del removes the chosen
+			// saved set; Clear empties the draft.
+			addSetButton = MakeButton(12f, "Add",
+				(evt, el) => AddToDraftSet());
+			nameSetButton = MakeButton(78f, "Name",
+				(evt, el) => FocusSetName());
+			saveSetButton = MakeButton(144f, "Save",
+				(evt, el) => SaveDraftSet());
+			nextSetButton = MakeButton(210f, "Next",
+				(evt, el) => CycleSavedSet());
+			useSetButton = MakeButton(276f, "Use set",
+				(evt, el) => UseSavedSet());
+			deleteSetButton = MakeButton(342f, "Del",
+				(evt, el) => DeleteSavedSet());
+			clearSetButton = MakeButton(408f, "Clear",
+				(evt, el) => ClearDraftSet());
+			foreach (var b in new[] { addSetButton, nameSetButton,
+				saveSetButton, nextSetButton, useSetButton,
+				deleteSetButton, clearSetButton })
+				b.Top.Set(484f, 0f);
+
 			status = new UIText("", 0.8f);
 			status.Left.Set(12f, 0f);
-			status.Top.Set(478f, 0f);
+			status.Top.Set(514f, 0f);
 			panel.Append(status);
 		}
 
@@ -1136,9 +1214,10 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (!hasSelection)
 			{
-				detail.SetText(results.Count == 0
+				detail.SetText((results.Count == 0
 					? "No creatures match. Try clearing the search or filter."
-					: "Select a creature to see and change its behaviour.");
+					: "Select a creature to see and change its behaviour.")
+					+ "\n" + TweakSetSummary() + pendingPreview);
 				SetSettingButtons(CreatureCategory.None, null, 0);
 				SyncDetailCache();
 				return;
@@ -1252,6 +1331,7 @@ namespace MoonlitNeighbors.Common.UI
 				"\n" + InspectPreview.PermissionLine(
 					Main.netMode == NetmodeID.SinglePlayer) +
 				(cleanup.Length > 0 ? " " + cleanup : "") +
+				"\n" + TweakSetSummary() +
 				pendingPreview +
 				(restriction == null ? "" : "\n" + restriction) +
 				doorLine);
@@ -1595,6 +1675,7 @@ namespace MoonlitNeighbors.Common.UI
 				RefreshDetail();
 				return;
 			}
+			ClearPendingSetPlan();
 			if (!CatalogClipboard.Copied.Has)
 			{
 				SetStatus("Nothing copied yet.");
@@ -1691,7 +1772,8 @@ namespace MoonlitNeighbors.Common.UI
 			return;
 		}
 
-		private void ApplyPasteBatch(AiChangeRequest[] batch)
+		private void ApplyPasteBatch(AiChangeRequest[] batch,
+			string operation = "Paste")
 		{
 			if (AiMutationSystem.LocalAuthority)
 			{
@@ -1709,7 +1791,7 @@ namespace MoonlitNeighbors.Common.UI
 					// publish (#97); no-op single-player.
 					AiMutationSystem.BroadcastAppliedBatch(batch);
 				}
-				SetStatus(InspectPreview.AckLine("Paste", result));
+				SetStatus(InspectPreview.AckLine(operation, result));
 			}
 			else
 			{
@@ -1718,15 +1800,291 @@ namespace MoonlitNeighbors.Common.UI
 				// per kind only when it is a single change.
 				if (batch.Length == 1)
 				{
-					lastSentOperation = "Paste";
+					lastSentOperation = operation;
 					lastSentKind = batch[0].Kind;
 					AiMutationSystem.SendApply(batch[0]);
-					SetStatus("Paste sent; waiting for host acknowledgement...");
+					SetStatus(operation + " sent; waiting for host acknowledgement...");
 				}
 				else
-					SetStatus("Multi-field paste is host/single-player only for now.");
+					SetStatus("Multi-change " + operation.ToLowerInvariant()
+						+ " is host/single-player only for now.");
 			}
 			lastRevision = -1;
+		}
+
+		// ---- named tweak sets (#178) ----
+
+		private static List<string> StoredTweakSets()
+		{
+			var config = ModContent
+				.GetInstance<MoonlitNeighborsClientConfig>();
+			return config?.TweakSets == null
+				? new List<string>()
+				: new List<string>(config.TweakSets);
+		}
+
+		private string TweakSetSummary()
+		{
+			List<string> stored = StoredTweakSets();
+			string selected = savedSetIndex >= 0
+					&& savedSetIndex < stored.Count
+				? " selected '" + TweakSetStore.NameAt(
+					stored, savedSetIndex) + "'"
+				: "";
+			return "Tweak draft: " + draftSet.Count
+				+ " entries, name '"
+				+ (setName.Trim().Length > 0
+					? setName.Trim() : "(unnamed)") + "'"
+				+ "   Saved sets: " + stored.Count + selected;
+		}
+
+		// Persist a replacement stored list through the
+		// client config's own save path, so the sets land
+		// in the local profile file, never a world file.
+		private bool PersistTweakSets(List<string> next,
+			out string message)
+		{
+			message = null;
+			var config = ModContent
+				.GetInstance<MoonlitNeighborsClientConfig>();
+			if (config == null)
+			{
+				message = "client config unavailable";
+				return false;
+			}
+			var pending = (MoonlitNeighborsClientConfig)
+				ConfigManager.GeneratePopulatedClone(config);
+			pending.TweakSets = new List<string>(next);
+			config.SaveChanges(pending,
+				(text, color) => message = text);
+			return config.TweakSets != null
+				&& config.TweakSets.Count == next.Count;
+		}
+
+		// Add the selected creature's explicitly selected
+		// setting to the draft: the armed pending choice
+		// when there is one, otherwise the current scope's
+		// explicit rule. Inherit is not a tweak and is
+		// refused, as are protected/limited creatures.
+		private void AddToDraftSet()
+		{
+			if (!hasSelection
+				|| !EntryOf(selectedType, out CatalogEntry entry))
+			{
+				SetStatus("Select a creature to add to the tweak draft.");
+				return;
+			}
+			string restriction = ControlRestriction(entry);
+			if (restriction != null
+				&& (restriction.StartsWith("Protected:", StringComparison.Ordinal)
+					|| restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+			{
+				SetStatus(restriction);
+				return;
+			}
+			AiRuleKind kind = KindOf(selectedType);
+			int explicitSetting = CurrentScopeSetting(selectedType);
+			int setting = editRevision == AiPolicy.Revision
+					&& pendingSetting != explicitSetting
+				? pendingSetting : explicitSetting;
+			if (setting == 0)
+			{
+				SetStatus("Nothing explicit to add for "
+					+ entry.DisplayName
+					+ "; choose a setting first.");
+				return;
+			}
+			TweakSet.AddResult result = draftSet.AddExplicit(
+				entry.PolicyType, kind, setting);
+			SetStatus(result == TweakSet.AddResult.Added
+				? "Added " + entry.DisplayName + " "
+					+ InspectPreview.SettingLabel(kind, setting)
+					+ " to the draft (" + draftSet.Count
+					+ " entries). Name and Save when ready."
+				: result == TweakSet.AddResult.Duplicate
+					? entry.DisplayName + " is already in the draft "
+						+ "with that setting."
+					: result == TweakSet.AddResult.Conflict
+						? entry.DisplayName + " is already in the draft "
+							+ "with a different setting; Clear to redo it."
+						: result == TweakSet.AddResult.Full
+							? "Tweak draft is full (" + TweakSet.MaxEntries
+								+ " max). Save or Clear it first."
+							: "Could not add " + entry.DisplayName
+								+ " to the draft.");
+			RefreshDetail();
+		}
+
+		private void ClearDraftSet()
+		{
+			draftSet = new TweakSet("draft");
+			SetStatus("Tweak draft cleared.");
+			RefreshDetail();
+		}
+
+		// Save the draft under its typed name into the
+		// client profile; re-saving a name replaces it.
+		private void SaveDraftSet()
+		{
+			string name = setName.Trim();
+			if (name.Length == 0)
+			{
+				SetStatus("Name the set first (Name button), then Save.");
+				return;
+			}
+			if (draftSet.Count == 0)
+			{
+				SetStatus("Draft is empty; Add a creature setting first.");
+				return;
+			}
+			var named = new TweakSet(name);
+			for (int i = 0; i < draftSet.Count; i++)
+			{
+				TweakSet.Entry e = draftSet.EntryAt(i);
+				if (named.AddEntry(e.Mod, e.Name, e.Kind,
+						e.Setting) != TweakSet.AddResult.Added)
+				{
+					SetStatus("Draft could not be saved as '" + name + "'.");
+					return;
+				}
+			}
+			List<string> stored = StoredTweakSets();
+			TweakSetStore.SaveResult result =
+				TweakSetStore.Save(stored, named);
+			if (result == TweakSetStore.SaveResult.Full)
+			{
+				SetStatus("Saved sets are full (" + TweakSetStore.MaxSets
+					+ " max); Del one first.");
+				return;
+			}
+			if (result == TweakSetStore.SaveResult.Invalid)
+			{
+				SetStatus("'" + name + "' is not a usable set name.");
+				return;
+			}
+			if (!PersistTweakSets(stored, out string message))
+			{
+				SetStatus("Could not save tweak set '" + name + "'"
+					+ (message == null ? "." : ": " + message));
+				return;
+			}
+			for (int i = 0; i < stored.Count; i++)
+				if (TweakSetStore.NameAt(stored, i) == name)
+					savedSetIndex = i;
+			SetStatus((result == TweakSetStore.SaveResult.Replaced
+					? "Replaced saved set '" : "Saved tweak set '")
+				+ name + "' (" + named.Count
+				+ " entries) to your client profile.");
+			RefreshDetail();
+		}
+
+		private void CycleSavedSet()
+		{
+			ClearPendingSetPlan();
+			List<string> stored = StoredTweakSets();
+			if (stored.Count == 0)
+			{
+				savedSetIndex = -1;
+				SetStatus("No saved tweak sets yet; Add, Name and Save one.");
+				RefreshDetail();
+				return;
+			}
+			savedSetIndex = TweakSetStore.NextIndex(
+				savedSetIndex, stored.Count);
+			if (TweakSetStore.TryLoad(stored, savedSetIndex,
+					out TweakSet set, out string error))
+				SetStatus("Saved set " + (savedSetIndex + 1) + "/"
+					+ stored.Count + ": '" + set.Name + "' ("
+					+ set.Count + " entries). Use set to preview.");
+			else
+				SetStatus("Saved set " + (savedSetIndex + 1) + "/"
+					+ stored.Count + " is unreadable (" + error
+					+ "); Del removes it.");
+			RefreshDetail();
+		}
+
+		private void DeleteSavedSet()
+		{
+			List<string> stored = StoredTweakSets();
+			if (savedSetIndex < 0 || savedSetIndex >= stored.Count)
+			{
+				SetStatus("Next to a saved set first, then Del.");
+				return;
+			}
+			string name = TweakSetStore.NameAt(stored, savedSetIndex);
+			ClearPendingSetPlan();
+			TweakSetStore.RemoveAt(stored, savedSetIndex);
+			if (!PersistTweakSets(stored, out string message))
+			{
+				SetStatus("Could not delete '" + name + "'"
+					+ (message == null ? "." : ": " + message));
+				return;
+			}
+			savedSetIndex = stored.Count == 0 ? -1
+				: Math.Min(savedSetIndex, stored.Count - 1);
+			SetStatus("Deleted saved tweak set '" + name + "'.");
+			RefreshDetail();
+		}
+
+		// Preview the chosen saved set at the panel scope
+		// (Session unless World was deliberately chosen),
+		// then apply on the confirming second press. The
+		// plan names missing mods/creatures, conflicts and
+		// before/after values; cancelling writes nothing,
+		// and the batch itself keeps the cap, host
+		// permission and one-step undo of a paste.
+		private void UseSavedSet()
+		{
+			if (pendingSetPlan != null)
+			{
+				TweakSet.Plan plan = pendingSetPlan;
+				ClearPendingSetPlan();
+				if (plan.Batch.Length == 0)
+				{
+					SetStatus("Tweak set '" + plan.SetName
+						+ "': nothing applies in this world.");
+					RefreshDetail();
+					return;
+				}
+				if (CatalogClipboard.PreviewIsNoOp(plan.Batch))
+				{
+					SetStatus("Tweak set '" + plan.SetName
+						+ "' already in force; nothing changed.");
+					RefreshDetail();
+					return;
+				}
+				ApplyPasteBatch(plan.Batch, "Tweak set");
+				RefreshDetail();
+				return;
+			}
+			ClearPendingPaste();
+			List<string> stored = StoredTweakSets();
+			if (stored.Count == 0)
+			{
+				SetStatus("No saved tweak sets yet; Add, Name and Save one.");
+				return;
+			}
+			if (savedSetIndex < 0 || savedSetIndex >= stored.Count)
+				savedSetIndex = 0;
+			if (!TweakSetStore.TryLoad(stored, savedSetIndex,
+					out TweakSet set, out string error))
+			{
+				SetStatus("Saved set is unreadable (" + error
+					+ "); Del removes it.");
+				return;
+			}
+			pendingSetPlan = set.BuildPlan(
+				AiMutationSystem.ExpectedRevisionForUi, scope);
+			pendingPreview = "\n" + pendingSetPlan.FormatPreview();
+			useSetButton.SetText("Confirm");
+			RefreshDetail();
+			SetStatus("Tweak set '" + set.Name + "' previewed ("
+				+ scope + "): " + pendingSetPlan.Batch.Length
+				+ " to apply, " + pendingSetPlan.Skips.Length
+				+ " skipped, " + pendingSetPlan.Overwrites
+				+ " overwriting explicit rules. "
+				+ "Press Use set again or Enter to apply; "
+				+ "Escape cancels.");
 		}
 
 		private void SetStatus(string text) => status.SetText(text);
@@ -1754,27 +2112,41 @@ namespace MoonlitNeighbors.Common.UI
 				// the system's edge gate, not handled here.
 				Terraria.GameInput.PlayerInput.WritingText = true;
 				Main.instance.HandleIME();
+				string current = editingSetName ? setName : query;
 				string entered = CatalogSearchInput.SanitizeQuery(
-					Main.GetInputText(query));
-				if (entered != query)
+					Main.GetInputText(current));
+				if (entered != current)
 				{
-					query = entered;
-					scroll = 0;
-					lastQuery = null;
+					if (editingSetName)
+					{
+						setName = entered;
+						SetStatus("Set name: " + setName
+							+ " (Enter to finish, then Save)");
+					}
+					else
+					{
+						query = entered;
+						scroll = 0;
+						lastQuery = null;
+					}
 				}
 				if (keys.IsKeyDown(Keys.Enter) &&
 					!previousKeys.IsKeyDown(Keys.Enter))
 					BlurSearch();
 			}
-			else if (pendingPaste != null
+			else if ((pendingPaste != null || pendingSetPlan != null)
 				&& keys.IsKeyDown(Keys.Enter)
 				&& !previousKeys.IsKeyDown(Keys.Enter))
 			{
-				// Enter confirms a previewed paste (#103);
-				// Escape cancels it by closing the panel.
-				// While search owns text entry Enter only
-				// blurs, above, and never confirms.
-				PasteToSelection();
+				// Enter confirms a previewed paste (#103)
+				// or tweak-set apply (#178); Escape cancels
+				// by closing the panel. While a text field
+				// owns entry Enter only blurs, above, and
+				// never confirms.
+				if (pendingSetPlan != null)
+					UseSavedSet();
+				else
+					PasteToSelection();
 			}
 			previousKeys = keys;
 			Refresh(false);
