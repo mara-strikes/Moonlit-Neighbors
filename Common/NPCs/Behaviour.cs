@@ -2076,8 +2076,9 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				packAlarmRaised = BehaviourSystem.TryRaisePackAlarm(npc, target);
 			}
-			if (verdict.State == PerceptionState.Unperceived &&
-				Panic == PanicMode.None)
+			// No actionable observation: even panic must not steer toward
+			// or away from an unknown (potentially default) anchor.
+			if (verdict.State == PerceptionState.Unperceived)
 				return;
 			if (verdict.State == PerceptionState.LostTrack &&
 				Panic == PanicMode.None)
