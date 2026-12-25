@@ -4358,6 +4358,34 @@ namespace MoonlitNeighbors.Common.Debug
 					!AiMutationSystem.LocalAuthority &&
 					AiMutationSystem.SendUndo() ==
 						MutationResult.Denied);
+				// Snapshot-request throttle (#77): first ask
+				// served, repeats inside the interval dropped
+				// (the amplification case), other senders
+				// unaffected, service resumes after the
+				// interval, forged sender indices never served.
+				AiMutationSystem.ResetSnapshotThrottleForTest();
+				int snapInterval =
+					AiMutationSystem.SnapshotRequestMinIntervalTicks;
+				Check("snapshot-throttle-first-served",
+					AiMutationSystem.TryConsumeSnapshotRequestForTest(
+						3, 1000));
+				Check("snapshot-throttle-repeat-dropped",
+					!AiMutationSystem.TryConsumeSnapshotRequestForTest(
+						3, 1001) &&
+					!AiMutationSystem.TryConsumeSnapshotRequestForTest(
+						3, 1000 + snapInterval - 1));
+				Check("snapshot-throttle-other-sender",
+					AiMutationSystem.TryConsumeSnapshotRequestForTest(
+						4, 1001));
+				Check("snapshot-throttle-after-interval",
+					AiMutationSystem.TryConsumeSnapshotRequestForTest(
+						3, 1000 + snapInterval));
+				Check("snapshot-throttle-bad-sender",
+					!AiMutationSystem.TryConsumeSnapshotRequestForTest(
+						-1, 5000) &&
+					!AiMutationSystem.TryConsumeSnapshotRequestForTest(
+						9999, 5000));
+				AiMutationSystem.ResetSnapshotThrottleForTest();
 				AiSettingsSystem.ClearSession();
 				Check("cleared",
 					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);
