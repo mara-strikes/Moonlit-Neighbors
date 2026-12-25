@@ -360,7 +360,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (!PackAlarmEligible(caller, config))
 				return false;
 			Faction faction = ModCallApi.FactionFor(caller);
-			if (faction == Faction.None || threat == null || !threat.active)
+			if (faction == Faction.None || threat == null || !threat.active || threat.dead)
 				return false;
 			string threatKey = threat.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			if (string.IsNullOrEmpty(threatKey))
@@ -2084,6 +2084,19 @@ namespace MoonlitNeighbors.Common.NPCs
 			// stale last-seen point is actionable, at Normal
 			// priority, same order Affinities issues.
 			PerceptionVerdict verdict = Perception.Evaluate(npc, target);
+			var raidState = npc.GetGlobalNPC<RaidNPC>();
+			ThreatLedger ledger = ThreatLedger.Instance;
+			Faction faction = raidState.IsRaid ? raidState.Faction : ModCallApi.FactionFor(npc);
+			bool atTruce = ledger != null && !raidState.IsRaid &&
+				ledger.Of(faction).IsAtTruce(
+					target.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey);
+			// A truce must also stop ordinary last-known-position pursuit.
+			// Preserve existing panic and raid exceptions.
+			if (atTruce && Panic == PanicMode.None)
+			{
+				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Behaviour);
+				return;
+			}
 			// Pack Alarm: first confirmed perception raises the alarm for nearby allies
 			if (!packAlarmRaised &&
 				(verdict.State == PerceptionState.Perceived ||
@@ -2145,14 +2158,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				return; // not engaged, do not spend thought
 			ObserveLocally(npc, target, traits, dist, now);
 
-			// Truce: this faction leaves this player alone ambiently.
-			ThreatLedger ledger = ThreatLedger.Instance;
-			Faction faction = npc.GetGlobalNPC<RaidNPC>().IsRaid
-				? npc.GetGlobalNPC<RaidNPC>().Faction
-				: ModCallApi.FactionFor(npc);
-			if (ledger != null && !npc.GetGlobalNPC<RaidNPC>().IsRaid &&
-				ledger.Of(faction).IsAtTruce(
-				target.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
+			// Ordinary tactics use the same truce decision as lost-track search.
+			if (atTruce)
 				return;
 
 			// Leader discipline: fall into line. Cohesion toward a
