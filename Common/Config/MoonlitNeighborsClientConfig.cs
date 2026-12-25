@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.ComponentModel;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.Ledger;
@@ -40,6 +41,27 @@ namespace MoonlitNeighbors.Common.Config
 		[Slider]
 		[DefaultValue(100)]
 		public int PersonalIncomingPvEDamage;
+
+		// Named tweak sets (#178): one serialized
+		// moonlit-tweakset/1 text per set, saved from the
+		// creature browser. Client-side only, so a set
+		// follows the player between worlds and is never
+		// written into a world file or shared. The panel
+		// edits this through SaveChanges; the config UI
+		// list is the manual delete/rename escape hatch.
+		[Header("PersonalTweakSets")]
+		public List<string> TweakSets = new List<string>();
+
+		// Reference-type field: clone the list, or the
+		// config UI would edit the live sets in place.
+		public override ModConfig Clone()
+		{
+			var clone = (MoonlitNeighborsClientConfig)base.Clone();
+			clone.TweakSets = TweakSets == null
+				? new List<string>()
+				: new List<string>(TweakSets);
+			return clone;
+		}
 
 		public string EffectiveOutgoingPvEDamage =>
 			DamageControl.FormatClientEffectiveOutgoing(this, Main.LocalPlayer);

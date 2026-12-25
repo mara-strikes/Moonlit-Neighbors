@@ -4915,6 +4915,52 @@ namespace MoonlitNeighbors.Common.Debug
 						HostileSetting.Cunning &&
 					FriendlyPolicy.CritterTypeRule(2, bunny) ==
 						CritterSetting.Inherit);
+				// Local-profile store (#178): save, replace
+				// by name, cycle, unreadable entry stays
+				// visible and deletable, full store refuses.
+				var storedSets = new System.Collections.Generic.List<string>();
+				Check("tweak-store-save-load",
+					TweakSetStore.Save(storedSets, loaded) ==
+						TweakSetStore.SaveResult.Saved &&
+					TweakSetStore.TryLoad(storedSets, 0,
+						out TweakSet storedLoaded, out _) &&
+					storedLoaded.Serialize() == tweakText &&
+					TweakSetStore.NameAt(storedSets, 0) == "calm nights");
+				var renamed = new TweakSet("Calm Nights");
+				renamed.AddEntry("", "Zombie",
+					AiRuleKind.Hostile, (int)HostileSetting.Vanilla);
+				Check("tweak-store-replace-by-name",
+					TweakSetStore.Save(storedSets, renamed) ==
+						TweakSetStore.SaveResult.Replaced &&
+					storedSets.Count == 1 &&
+					TweakSetStore.TryLoad(storedSets, 0,
+						out TweakSet replaced, out _) &&
+					replaced.Count == 1);
+				storedSets.Add("not a tweak set");
+				Check("tweak-store-unreadable-visible",
+					!TweakSetStore.TryLoad(storedSets, 1, out _, out _) &&
+					TweakSetStore.NameAt(storedSets, 1) ==
+						"(unreadable set)" &&
+					TweakSetStore.NextIndex(0, storedSets.Count) == 1 &&
+					TweakSetStore.NextIndex(1, storedSets.Count) == 0 &&
+					TweakSetStore.NextIndex(-1, 0) == -1 &&
+					TweakSetStore.RemoveAt(storedSets, 1) &&
+					storedSets.Count == 1);
+				var fullSets = new System.Collections.Generic.List<string>();
+				for (int i = 0; i < TweakSetStore.MaxSets; i++)
+				{
+					var filler = new TweakSet("set " + i);
+					filler.AddEntry("", "Zombie",
+						AiRuleKind.Hostile, (int)HostileSetting.Vanilla);
+					TweakSetStore.Save(fullSets, filler);
+				}
+				Check("tweak-store-full-refused",
+					fullSets.Count == TweakSetStore.MaxSets &&
+					TweakSetStore.Save(fullSets, loaded) ==
+						TweakSetStore.SaveResult.Full &&
+					TweakSetStore.Save(fullSets,
+						new TweakSet("")) ==
+						TweakSetStore.SaveResult.Invalid);
 				AiSettingsSystem.ClearSession();
 				CatalogClipboard.Clear();
 			}

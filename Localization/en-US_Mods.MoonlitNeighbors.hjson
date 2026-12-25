@@ -399,6 +399,7 @@ Mods: {
 				Headers: {
 					PersonalPressure: Just you
 					PersonalBalance: Personal balance
+					PersonalTweakSets: Named tweak sets
 				}
 				PersonalPressure: {
 					Label: Personal pressure
@@ -419,6 +420,10 @@ Mods: {
 				PersonalIncomingPvEDamage: {
 					Label: Personal incoming PvE damage
 					Tooltip: Damage enemies deal to you, as a percentage. 100 is normal. Only matters while the override is on.
+				}
+				TweakSets: {
+					Label: Saved tweak sets
+					Tooltip: Named sets of creature tweaks saved from the creature browser, stored only on this client so they follow you between worlds. Applying a set always previews first and defaults to session scope. Deleting a row here deletes that set.
 				}
 				ChattinessLevel: {
 					Label: Chattiness
