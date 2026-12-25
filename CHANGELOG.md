@@ -13,6 +13,11 @@ release says otherwise.
   thresholds unchanged), so sustained weak hits reposition an
   enemy the way one heavy hit always did.
 
+- Bestiary inspect (#79): pressing the inspect key while dead or a
+  ghost now opens the catalog on Recent with the newest known
+  creature preselected at Session scope, instead of doing nothing;
+  an unknown-only ring selects nothing rather than guessing.
+
 ## 0.1.0 — first staged build (package stamp 26.12.15)
 
 - Morale: skeleton archers now break off at 45% HP instead of 25% via a per-type retreat threshold (issue #122); other types unchanged.

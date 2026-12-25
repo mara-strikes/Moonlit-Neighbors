@@ -152,6 +152,16 @@ namespace MoonlitNeighbors.Common.UI
 			return line;
 		}
 
+		// Dead/ghost inspect (#79): the keypress must not
+		// become ghost scouting that names creatures the
+		// corpse cannot see, so it opens Recent (what
+		// already hurt or was inspected) instead of
+		// scanning under the cursor. No local player at
+		// all opens nothing.
+		public static bool InspectOpensRecent(bool hasPlayer,
+			bool dead, bool ghost) =>
+			hasPlayer && (dead || ghost);
+
 		// Inspect may only reveal what is already visible
 		// under the cursor: an inactive, hidden (worm
 		// segment, staged spawn) or fully invisible NPC is
