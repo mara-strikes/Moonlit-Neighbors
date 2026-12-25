@@ -131,6 +131,12 @@ namespace MoonlitNeighbors.Common.Ambient
 			return _touchedThisTick++ < MaxTouchedPerTick;
 		}
 
+		private void ClearAmbientPose()
+		{
+			_freezeTicks = 0;
+			_grazeTicks = 0;
+		}
+
 		public override void PostAI(NPC npc)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
@@ -140,7 +146,7 @@ namespace MoonlitNeighbors.Common.Ambient
 			var config = Config;
 			if (config == null || !config.CritterWarningsEnabled)
 			{
-				_grazeTicks = 0; // live disable ends a graze
+				ClearAmbientPose(); // live disable releases both poses
 				return;
 			}
 			// Per-type critter policy (#76): Vanilla releases
@@ -151,8 +157,7 @@ namespace MoonlitNeighbors.Common.Ambient
 				FriendlyPolicy.EffectiveCritterFor(npc.type);
 			if (critterSetting == CritterSetting.Vanilla)
 			{
-				_freezeTicks = 0;
-				_grazeTicks = 0;
+				ClearAmbientPose();
 				return;
 			}
 			bool warningsOnly = critterSetting == CritterSetting.WarningsOnly;
@@ -170,8 +175,7 @@ namespace MoonlitNeighbors.Common.Ambient
 				// (#49), critters just turn to face nearby
 				// trouble. No velocity, no fake warning.
 				// Grazing stands down on Calm too (#165).
-				_freezeTicks = 0;
-				_grazeTicks = 0;
+				ClearAmbientPose();
 				if ((Main.GameUpdateCount + (uint)npc.whoAmI) % 30 != 0)
 					return;
 				if (npc.SpawnedFromStatue || IsPenned(npc))
