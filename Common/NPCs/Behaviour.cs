@@ -1511,6 +1511,15 @@ namespace MoonlitNeighbors.Common.NPCs
 			woundExhausted = false;
 		}
 
+		// Native target bookkeeping is not proof of current knowledge.
+		private static bool CanStartWoundResponse(NPC npc, Player target)
+		{
+			if (target == null)
+				return false;
+			var state = Perception.Evaluate(npc, target).State;
+			return state == PerceptionState.Perceived || state == PerceptionState.Disabled;
+		}
+
 		private void UpdateRestraint(NPC npc, int now)
 		{
 			float hpFrac = npc.lifeMax > 0
@@ -1559,6 +1568,13 @@ namespace MoonlitNeighbors.Common.NPCs
 					now - rushPendingSince >=
 						RushGapGate.WaitExpiryTicks)
 				{
+					ReleaseRush(npc, now);
+				}
+				else if (!CanStartWoundResponse(npc, target))
+				{
+					// A queued attack has not committed yet. Losing
+					// contact cancels it rather than granting a fresh
+					// lunge toward a hidden player's current position.
 					ReleaseRush(npc, now);
 				}
 				else if (RequestRush(npc, target, now,
@@ -1693,12 +1709,13 @@ namespace MoonlitNeighbors.Common.NPCs
 				WoundResponse.Crossed(lastHpFrac, hpFrac) &&
 				now >= restraintCooldownUntilTick)
 			{
+				bool targetKnown = CanStartWoundResponse(npc, target);
 				WoundAction action = WoundResponse.Decide(
 					WoundResponse.Enabled,
 					WoundResponse.SettingFor(npc.type),
 					lastHpFrac, hpFrac, woundEpisodeDone,
 					mandatoryRetreat: false, leaderDied: false,
-					perceivedTarget: target != null,
+					perceivedTarget: targetKnown,
 					safetyActive: false,
 					grounded: traits.Movement ==
 						MovementFamily.Ground);
@@ -1795,7 +1812,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Frenzy factions and instinct beasts lunge after;
 			// cunning/tactician hold ground, then tire.
 			if (!woundEpisodeDone && lastHpFrac >= 0.30f &&
-				hpFrac < 0.30f && target != null &&
+				hpFrac < 0.30f && CanStartWoundResponse(npc, target) &&
 				now >= restraintCooldownUntilTick)
 			{
 				woundEpisodeDone = true;
@@ -1853,7 +1870,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					traits.Movement == MovementFamily.Ground,
 					traits.Attack == AttackStyle.Contact,
 					dx, dy, npc.velocity.X, now,
-					restraintCooldownUntilTick))
+					restraintCooldownUntilTick) && CanStartWoundResponse(npc, target))
 				{
 					chargeArmedTick = now;
 					chargeDir = Math.Sign(dx);
@@ -1869,7 +1886,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			chargeArmedTick = 0;
 			chargeTarget = -1;
-			if (outcome != ChargeMissOutcome.Recover)
+			if (outcome != ChargeMissOutcome.Recover || !CanStartWoundResponse(npc, target))
 				return;
 			restraintPhase = 3;
 			chargeStage = 1;
