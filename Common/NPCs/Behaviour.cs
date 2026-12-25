@@ -299,53 +299,42 @@ namespace MoonlitNeighbors.Common.NPCs
 			PackAlarmCandidates.Clear();
 		}
 
-		// Pack Alarm (#125): per-type gate. Inherit follows the
-		// global PackAlarmEnabled; Enabled/Disabled force the
-		// decision regardless of the global.
-		private static bool PackAlarmTypeAllowed(NPC npc)
-		{
-			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config == null)
-				return false;
-			if (!config.PackAlarmEnabled)
-				return false;
-			NPCDefinition def = new NPCDefinition(npc.type);
-			foreach (var rule in config.PackAlarmTypeRules)
-			{
-				if (rule.Matches(def))
-				{
-					if (rule.Enabled == OverrideTriState.Enabled)
-						return true;
-					if (rule.Enabled == OverrideTriState.Disabled)
-						return false;
-					break; // Inherit: fall through to global
-				}
-			}
-			return config.PackAlarmEnabled;
-		}
-
 		// Both callers and responders obey the same live policy.
+		// Preserve first matching enable rule and first explicit tier rule.
 		private static bool PackAlarmEligible(NPC npc, MoonlitNeighborsServerConfig config)
 		{
-			if (!Usable(npc) || !PackAlarmTypeAllowed(npc))
+			if (!Usable(npc) || !config.PackAlarmEnabled)
 				return false;
 			EnemyTraits traits = TraitClassifier.Classify(npc);
 			if (traits.IsSegment || traits.IsEventEnemy ||
 				(traits.Handling != Handling.Steerable && traits.Handling != Handling.MayFlee))
 				return false;
-			if (Behaviour.IsReleased(npc, traits))
+			var policy = AiPolicy.Resolve(npc, traits);
+			if (policy.Released)
 				return false;
 			Intelligence minTier = config.PackAlarmMinTier;
+			bool enableResolved = false;
+			bool tierResolved = false;
 			NPCDefinition def = new NPCDefinition(npc.type);
 			foreach (var rule in config.PackAlarmTypeRules)
 			{
-				if (rule.Matches(def) && rule.MinTier != Intelligence.Inherit)
+				if (!rule.Matches(def))
+					continue;
+				if (!enableResolved)
+				{
+					enableResolved = true;
+					if (rule.Enabled == OverrideTriState.Disabled)
+						return false;
+				}
+				if (!tierResolved && rule.MinTier != Intelligence.Inherit)
 				{
 					minTier = rule.MinTier;
-					break;
+					tierResolved = true;
 				}
+				if (enableResolved && tierResolved)
+					break;
 			}
-			if (Behaviour.TierFor(npc, traits) < minTier || npc.GetGlobalNPC<RaidNPC>().IsRaid)
+			if (policy.Tier < minTier || npc.GetGlobalNPC<RaidNPC>().IsRaid)
 				return false;
 			var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
 			return !morale.IsLeader && !morale.IsScout && !morale.IsFleeing &&
