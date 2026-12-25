@@ -214,6 +214,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			public Vector2 Position;
 			public Faction Faction;
 			public int Recruited;
+			public string ThreatKey;
 			public readonly HashSet<int> Seen = new HashSet<int>();
 		}
 		private static readonly List<LocalPackAlarm> PackAlarms = new List<LocalPackAlarm>(MaxPackAlarmEvents);
@@ -349,7 +350,7 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		// Signals within one faction and half a recruitment radius coalesce.
 		// Keep the original anchor and expiry; saturation drops new events.
-		public static void TryRaisePackAlarm(NPC caller, Vector2 position)
+		public static void TryRaisePackAlarm(NPC caller, Player threat)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
@@ -359,14 +360,21 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (!PackAlarmEligible(caller, config))
 				return;
 			Faction faction = ModCallApi.FactionFor(caller);
-			if (faction == Faction.None)
+			if (faction == Faction.None || threat == null || !threat.active)
 				return;
+			string threatKey = threat.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
+			if (string.IsNullOrEmpty(threatKey))
+				return;
+			ThreatLedger ledger = ThreatLedger.Instance;
+			if (ledger != null && ledger.Of(faction).IsAtTruce(threatKey))
+				return;
+			Vector2 position = threat.Center;
 			int now = (int)Main.GameUpdateCount;
 			ExpirePackAlarms(now, config.PackAlarmDuration);
 			float mergeRadius = config.PackAlarmRadius * 0.5f;
 			foreach (var alarm in PackAlarms)
 			{
-				if (alarm.Faction == faction &&
+				if (alarm.Faction == faction && alarm.ThreatKey == threatKey &&
 					Vector2.DistanceSquared(alarm.Position, position) <= mergeRadius * mergeRadius)
 				{
 					alarm.Seen.Add(caller.whoAmI);
@@ -375,7 +383,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 			if (PackAlarms.Count >= MaxPackAlarmEvents)
 				return;
-			var created = new LocalPackAlarm { Tick = now, Position = position, Faction = faction };
+			var created = new LocalPackAlarm { Tick = now, Position = position, Faction = faction, ThreatKey = threatKey };
 			created.Seen.Add(caller.whoAmI);
 			PackAlarms.Add(created);
 		}
@@ -398,19 +406,10 @@ namespace MoonlitNeighbors.Common.NPCs
 			int remaining = config.PackAlarmMaxResponders - alarm.Recruited;
 			if (remaining <= 0)
 				return;
-			// Preserve the conservative truce policy, evaluated once per scan.
+			// Recheck the reported threat's relationship, not unrelated players.
 			ThreatLedger ledger = ThreatLedger.Instance;
-			if (ledger != null)
-			{
-				for (int p = 0; p < Main.maxPlayers; p++)
-				{
-					Player player = Main.player[p];
-					if (player != null && player.active &&
-						ledger.Of(alarm.Faction).IsAtTruce(
-							player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
-						return;
-				}
-			}
+			if (ledger != null && ledger.Of(alarm.Faction).IsAtTruce(alarm.ThreatKey))
+				return;
 			int radius = config.PackAlarmRadius;
 			float radiusSq = radius * radius;
 			PackAlarmCandidates.Clear();
@@ -1156,7 +1155,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (!packAlarmRaised)
 			{
 				packAlarmRaised = true;
-				BehaviourSystem.TryRaisePackAlarm(npc, p.Center);
+				BehaviourSystem.TryRaisePackAlarm(npc, p);
 			}
 			EnsureTier(npc);
 			if (released)
@@ -2078,7 +2077,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				 verdict.State == PerceptionState.Disabled))
 			{
 				packAlarmRaised = true;
-				BehaviourSystem.TryRaisePackAlarm(npc, target.Center);
+				BehaviourSystem.TryRaisePackAlarm(npc, target);
 			}
 			if (verdict.State == PerceptionState.Unperceived &&
 				Panic == PanicMode.None)
