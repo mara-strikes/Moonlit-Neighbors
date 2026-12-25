@@ -37,6 +37,19 @@ Defer new ecology, persistent off-screen creatures, NPC personality and
 additional learning systems until the existing behaviors are perceptible,
 fair and counterable. Reuse existing issues and execution infrastructure.
 
+## Upstream-first consolidation (2026-12-25)
+
+The existing scent trails already implement decaying spatial signals; extend them rather than building a second pheromone grid. Existing faction memory, director, perception and policy remain the integration owners. See #279, #293, #262, #336 and #337.
+
+| Area | Candidate references | Decision gate |
+| --- | --- | --- |
+| Movement | BrainAI, Nez AI | Native obstacle recovery and attack completion |
+| Decisions | Mountain GOAP, MistreevousSharp | Observable choices with less complexity |
+| Collective behavior | G33kColony, AntSim V2 | Extend existing scent and faction signals; no second director |
+| Social memory | Ensemble, Talk of the Town, A-Life SDK | Post-release bounded memory and persistence |
+
+Candidates are research leads, not approved dependencies. Record exact upstream revision, license compatibility, attribution, transitive footprint, baseline/head native measurements and superseded code before adoption. Prefer retain, reuse, small port, then custom implementation in that order. No new runtime or repository. Maximum difficulty should eventually feel like a coordinated ecology, with local knowledge and counterplay; this is a post-release direction, not a shipped claim. Preserve all current release gates and human holds.
+
 ## Done, with evidence
 
 - [x] Full planned scope built. ~21,700 lines: director, probes, raids,
