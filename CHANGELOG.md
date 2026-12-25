@@ -7,16 +7,16 @@ release says otherwise.
 
 ## Unreleased
 
-- Bestiary inspect (#79): pressing the inspect key while dead or a
-  ghost now opens the catalog on Recent with the newest known
-  creature preselected at Session scope, instead of doing nothing;
-  an unknown-only ring selects nothing rather than guessing.
-
 - Tactics tuning (#120): repositioning now triggers on damage
   taken from one attacker inside a 1 second window instead of
   one hit (Instinct 10% of max life, Cunning/Tactician 6%,
   thresholds unchanged), so sustained weak hits reposition an
   enemy the way one heavy hit always did.
+
+- Bestiary inspect (#79): pressing the inspect key while dead or a
+  ghost now opens the catalog on Recent with the newest known
+  creature preselected at Session scope, instead of doing nothing;
+  an unknown-only ring selects nothing rather than guessing.
 
 ## 0.1.0 — first staged build (package stamp 26.12.15)
 
