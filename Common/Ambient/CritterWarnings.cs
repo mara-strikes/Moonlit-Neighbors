@@ -255,7 +255,11 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Statue-spawned and penned critters are decor/farm,
 			// not a warning language. Never panic them out.
 			if (npc.SpawnedFromStatue || IsPenned(npc))
+			{
+				ClearAmbientPose();
+				_hasHome = false;
 				return;
+			}
 			if (!_hasHome)
 			{
 				_home = npc.Center;
@@ -264,9 +268,10 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Sample before spending budget: calm critters are free.
 			if (!ThreatCache.TrySample(npc.Center, out Vector2 awayFromThreat, out float strength))
 			{
-				if (!warningsOnly && TryStartGraze(npc, config))
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick &&
+					TryStartGraze(npc, config))
 					return;
-				if (!warningsOnly)
+				if (!warningsOnly && (int)Main.GameUpdateCount >= _freezeCooldownUntilTick)
 					DriftHome(npc, cls);
 				return;
 			}
@@ -290,6 +295,11 @@ namespace MoonlitNeighbors.Common.Ambient
 				npc.velocity.X *= 0.5f;
 				return;
 			}
+
+			// Keep the existing warning cooldown as a short settling window:
+			// do not pull fleeing wildlife straight back into its old territory.
+			_freezeCooldownUntilTick = Math.Max(_freezeCooldownUntilTick,
+				(int)Main.GameUpdateCount + 60 * 3);
 
 			// Panic tier: capped flee bias. Horizontal for ground types
 			// (vanilla hop AI owns Y), full 2D for flyers, down for
