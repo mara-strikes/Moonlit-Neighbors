@@ -442,16 +442,17 @@ namespace MoonlitNeighbors.Common.NPCs
 				return distance != 0 ? distance : a.whoAmI.CompareTo(b.whoAmI);
 			});
 			int maxResponders = remaining;
-			for (int i = 0; i < PackAlarmCandidates.Count && i < maxResponders; i++)
+			for (int i = 0; i < PackAlarmCandidates.Count && maxResponders > 0; i++)
 			{
 				NPC npc = PackAlarmCandidates[i];
+				// Only accepted steering consumes the lifetime budget.
+				if (!SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+					alarm.Position, 0.22f, 65, 120f,
+					SteerPriority.Normal, SteerOwner.Behaviour))
+					continue;
 				alarm.Seen.Add(npc.whoAmI);
 				alarm.Recruited++;
-				// Steer toward alarm position at Normal priority.
-				// Duration: think interval + 5, range: 120f hold.
-				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
-					alarm.Position, 0.22f, 65, 120f,
-					SteerPriority.Normal, SteerOwner.Behaviour);
+				maxResponders--;
 			}
 		}
 
