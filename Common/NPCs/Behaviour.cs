@@ -504,7 +504,8 @@ namespace MoonlitNeighbors.Common.NPCs
 					continue;
 				if (traits.IsSegment || traits.IsEventEnemy)
 					continue;
-				if (Behaviour.TierFor(npc, traits) == Intelligence.Dumb)
+				var policy = AiPolicy.Resolve(npc, traits);
+				if (policy.Released || policy.Tier == Intelligence.Dumb)
 					continue;
 				// Theatre never diverts an enemy with an actual job:
 				// raid members, leaders, scouts, and anything
@@ -1974,6 +1975,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					(!MoraleSystem.IsPlayerIdle(target.whoAmI) &&
 					target.GetModPlayer<MoonlitNeighborsPlayer>()
 						.TargetWeight >= 0.3f));
+			bool targetKnown = eligible && CanStartWoundResponse(npc, target);
 			bool lightPresent = Affinities.TryCachedLightAt(
 				npc.Center, out float light);
 			StillnessStep step = Stillness.Evaluate(
@@ -1986,8 +1988,8 @@ namespace MoonlitNeighbors.Common.NPCs
 						NetmodeID.MultiplayerClient,
 					Eligible = eligible,
 					VanillaReleased = released,
-					HasTarget = target != null,
-					TargetDistance = target == null ? 0f :
+					HasTarget = targetKnown,
+					TargetDistance = !targetKnown ? 0f :
 						Vector2.Distance(npc.Center, target.Center),
 					CoverAdjacent = StillnessCoverAdjacent(npc),
 					LightPresent = lightPresent,
@@ -2029,7 +2031,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					// Slight native turn + one short step
 					// toward the target: the readable cue
 					// before ordinary pursuit.
-					if (target != null)
+					if (targetKnown)
 					{
 						float dx = target.Center.X - npc.Center.X;
 						if (dx != 0f)
