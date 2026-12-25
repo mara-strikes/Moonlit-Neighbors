@@ -4555,6 +4555,11 @@ namespace MoonlitNeighbors.Common.Debug
 					InspectPreview.AckLine("Apply",
 						MutationResult.Denied)
 						.Contains("only the host"));
+				Check("inspect-dead-opens-recent",
+					InspectPreview.InspectOpensRecent(true, true, false) &&
+					InspectPreview.InspectOpensRecent(true, false, true) &&
+					!InspectPreview.InspectOpensRecent(true, false, false) &&
+					!InspectPreview.InspectOpensRecent(false, true, true));
 				Check("inspect-visible-only",
 					InspectPreview.IsInspectable(true, false, 0, true) &&
 					!InspectPreview.IsInspectable(true, true, 0, true) &&
