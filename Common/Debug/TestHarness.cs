@@ -4358,6 +4358,181 @@ namespace MoonlitNeighbors.Common.Debug
 					!AiMutationSystem.LocalAuthority &&
 					AiMutationSystem.SendUndo() ==
 						MutationResult.Denied);
+
+				// Staged batch commit (#104): final capacity,
+				// duplicates and no-ops are resolved on sparse
+				// copies before anything lands, changed tables
+				// compile once, one revision is published, and
+				// a rejection touches neither the stored rules
+				// nor the previous undo entry.
+				AiSettingsSystem.ClearSession();
+				AiChangeRequest TownReq(int type, TownSetting setting) =>
+					new AiChangeRequest
+					{
+						Type = type, Kind = AiRuleKind.Town,
+						Scope = AiScope.Session,
+						Setting = (int)setting,
+						ExpectedRevision = AiPolicy.Revision
+					};
+				int storedBeforeFill = AiSettingsSystem.StoredRuleCount;
+				var fill = new AiChangeRequest[AiSettingsSystem.MaxTypeRules];
+				for (int i = 0; i < fill.Length; i++)
+					fill[i] = TownReq(i + 1, TownSetting.ShelterOnly);
+				int revisionBeforeFill = AiPolicy.Revision;
+				Check("batch-fill-512",
+					AiSettingsSystem.TryApplyRuleBatch(fill,
+						out AiChangeRequest[] fillEffective, out _) &&
+					fillEffective.Length == AiSettingsSystem.MaxTypeRules &&
+					AiPolicy.Revision == revisionBeforeFill + 1 &&
+					AiSettingsSystem.StoredRuleCount ==
+						storedBeforeFill + AiSettingsSystem.MaxTypeRules &&
+					AiSettingsSystem.TryCollectSnapshot(
+						out AiSnapshotData filled) &&
+					filled.Rules.FindAll(r =>
+						r.Kind == AiRuleKind.Town &&
+						r.Scope == AiScope.Session).Count ==
+						AiSettingsSystem.MaxTypeRules);
+				// A valid change first, so sender 6 holds an undo
+				// entry the rejection below must not touch.
+				Check("batch-pre-reject-change",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(1, TownSetting.Vanilla)
+					}, 6) == MutationResult.Applied);
+				int revisionBeforeReject = AiPolicy.Revision;
+				Check("batch-full-plus-one-rejected",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(600, TownSetting.ShelterOnly)
+					}, 6) == MutationResult.Invalid &&
+					AiPolicy.Revision == revisionBeforeReject &&
+					AiSettingsSystem.StoredRuleCount ==
+						storedBeforeFill + AiSettingsSystem.MaxTypeRules &&
+					AiMutation.CurrentSetting(600, AiRuleKind.Town,
+						AiScope.Session) == (int)TownSetting.Inherit);
+				Check("batch-reject-keeps-undo",
+					AiMutation.UndoValidated(6) == MutationResult.Applied &&
+					AiMutation.CurrentSetting(1, AiRuleKind.Town,
+						AiScope.Session) == (int)TownSetting.ShelterOnly);
+				// Mixed batch at the limit, add listed before the
+				// removal that makes room: final capacity is
+				// what counts, not member order.
+				int revisionBeforeMixed = AiPolicy.Revision;
+				Check("batch-mixed-at-limit",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(600, TownSetting.ShelterOnly),
+						TownReq(2, TownSetting.Inherit)
+					}, 6) == MutationResult.Applied &&
+					AiPolicy.Revision == revisionBeforeMixed + 1 &&
+					AiSettingsSystem.StoredRuleCount ==
+						storedBeforeFill + AiSettingsSystem.MaxTypeRules &&
+					AiMutation.CurrentSetting(600, AiRuleKind.Town,
+						AiScope.Session) ==
+						(int)TownSetting.ShelterOnly &&
+					AiMutation.CurrentSetting(2, AiRuleKind.Town,
+						AiScope.Session) == (int)TownSetting.Inherit);
+				Check("batch-mixed-undo",
+					AiMutation.UndoValidated(6) == MutationResult.Applied &&
+					AiMutation.CurrentSetting(600, AiRuleKind.Town,
+						AiScope.Session) == (int)TownSetting.Inherit &&
+					AiMutation.CurrentSetting(2, AiRuleKind.Town,
+						AiScope.Session) ==
+						(int)TownSetting.ShelterOnly);
+				// Retry after undo: the same batch lands again.
+				Check("batch-mixed-retry",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(600, TownSetting.ShelterOnly),
+						TownReq(2, TownSetting.Inherit)
+					}, 6) == MutationResult.Applied &&
+					AiMutation.UndoValidated(6) == MutationResult.Applied &&
+					AiMutation.CurrentSetting(2, AiRuleKind.Town,
+						AiScope.Session) ==
+						(int)TownSetting.ShelterOnly);
+				// Failure on the last item: remove one, add two
+				// at the limit. The whole batch rejects and the
+				// removal must not be lost to a rollback that
+				// cannot restore it at capacity.
+				int revisionBeforeLastFail = AiPolicy.Revision;
+				Check("batch-last-item-failure-atomic",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(3, TownSetting.Inherit),
+						TownReq(601, TownSetting.ShelterOnly),
+						TownReq(602, TownSetting.ShelterOnly)
+					}, 6) == MutationResult.Invalid &&
+					AiPolicy.Revision == revisionBeforeLastFail &&
+					AiMutation.CurrentSetting(3, AiRuleKind.Town,
+						AiScope.Session) ==
+						(int)TownSetting.ShelterOnly &&
+					AiMutation.CurrentSetting(601, AiRuleKind.Town,
+						AiScope.Session) == (int)TownSetting.Inherit &&
+					AiMutation.CurrentSetting(602, AiRuleKind.Town,
+						AiScope.Session) == (int)TownSetting.Inherit);
+				// Two changes to the same key: last wins, one
+				// revision, undo restores the original value.
+				int revisionBeforeSameKey = AiPolicy.Revision;
+				Check("batch-same-key-last-wins",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(4, TownSetting.Vanilla),
+						TownReq(4, TownSetting.FullReactions)
+					}, 6) == MutationResult.Applied &&
+					AiPolicy.Revision == revisionBeforeSameKey + 1 &&
+					AiMutation.CurrentSetting(4, AiRuleKind.Town,
+						AiScope.Session) ==
+						(int)TownSetting.FullReactions);
+				Check("batch-same-key-undo",
+					AiMutation.UndoValidated(6) == MutationResult.Applied &&
+					AiMutation.CurrentSetting(4, AiRuleKind.Town,
+						AiScope.Session) ==
+						(int)TownSetting.ShelterOnly);
+				// No-op batch: succeeds, publishes no revision,
+				// and leaves the previous undo entry valid.
+				Check("batch-noop-setup",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(5, TownSetting.Vanilla)
+					}, 6) == MutationResult.Applied);
+				int revisionBeforeNoop = AiPolicy.Revision;
+				Check("batch-noop-skipped",
+					AiMutation.ApplyBatchValidated(new[]
+					{
+						TownReq(5, TownSetting.Vanilla)
+					}, 6) == MutationResult.Applied &&
+					AiPolicy.Revision == revisionBeforeNoop);
+				Check("batch-noop-keeps-undo",
+					AiMutation.UndoValidated(6) == MutationResult.Applied &&
+					AiMutation.CurrentSetting(5, AiRuleKind.Town,
+						AiScope.Session) ==
+						(int)TownSetting.ShelterOnly);
+				// Allocation for a full 64-edit batch, recorded
+				// for the #104 evidence requirement: staged
+				// copies are bounded by the touched lists, so
+				// this is the number to watch, not a gate.
+				AiSettingsSystem.ClearSession();
+				var edits64 = new AiChangeRequest[AiMutation.MaxBatchChanges];
+				for (int i = 0; i < edits64.Length; i++)
+				{
+					edits64[i] = new AiChangeRequest
+					{
+						Type = i + 1, Kind = AiRuleKind.Hostile,
+						Scope = AiScope.Session,
+						Setting = (int)HostileSetting.Cunning,
+						ExpectedRevision = AiPolicy.Revision
+					};
+				}
+				long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+				MutationResult edits64Result =
+					AiMutation.ApplyBatchValidated(edits64, 6);
+				long alloc64 =
+					GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+				Log($"MUTATIONFIXTURE ALLOC batch64-bytes={alloc64}");
+				Check("batch-64-applied",
+					edits64Result == MutationResult.Applied &&
+					AiPolicy.Session.ForType(64) ==
+						HostileSetting.Cunning);
 				AiSettingsSystem.ClearSession();
 				Check("cleared",
 					AiPolicy.Session.ForType(slime) == HostileSetting.Inherit);

@@ -104,24 +104,37 @@ namespace MoonlitNeighbors.Common.Systems
 			if (request.ExpectedRevision != AiPolicy.Revision)
 				return MutationResult.StaleRevision;
 
-			int previous = CurrentSetting(request.Type, request.Kind, request.Scope);
-			if (!ApplySetting(request.Type, request.Kind, request.Scope,
-					request.Setting))
+			// One staged commit (#104), same as a batch of one:
+			// a no-op succeeds without a revision bump and
+			// without replacing the sender's undo entry, and a
+			// capacity rejection touches nothing.
+			if (!AiSettingsSystem.TryApplyRuleBatch(new[] { request },
+					out AiChangeRequest[] effective,
+					out int[] previous))
 				return MutationResult.Invalid;
-
-			UndoBySender[sender] = new UndoEntry
+			if (effective.Length > 0)
 			{
-				Changes = new[] { request },
-				PreviousSettings = new[] { previous },
-				RevisionAfter = AiPolicy.Revision
-			};
+				UndoBySender[sender] = new UndoEntry
+				{
+					Changes = effective,
+					PreviousSettings = previous,
+					RevisionAfter = AiPolicy.Revision
+				};
+			}
 			return MutationResult.Applied;
 		}
 
-		// Atomic batch (#80): every change is validated before
-		// any is applied; one undo entry covers the whole batch.
-		// A stale or invalid member rejects the batch whole, so
-		// a copy/paste can never half-land.
+		// Atomic batch (#80/#104): every change is validated
+		// before any is applied, then the batch is staged into
+		// bounded sparse copies and committed once - final
+		// capacity and duplicates resolved on the copies,
+		// no-ops skipped, changed tables compiled once, one
+		// revision published. A stale, invalid or over-capacity
+		// member rejects the batch whole with the previous undo
+		// entry untouched, so a copy/paste can never half-land
+		// and a rejected batch never eats the undo before it.
+		// One undo entry covers the effective (deduped,
+		// non-no-op) changes.
 		public static MutationResult ApplyBatchValidated(
 			AiChangeRequest[] requests, int sender)
 		{
@@ -139,35 +152,19 @@ namespace MoonlitNeighbors.Common.Systems
 				if (r.ExpectedRevision != AiPolicy.Revision)
 					return MutationResult.StaleRevision;
 			}
-			var previous = new int[requests.Length];
-			// One revision for the whole batch on success, none
-			// on rollback (#80): the per-change setters would
-			// otherwise bump once per member.
-			AiPolicy.BeginRevisionBatch();
-			for (int i = 0; i < requests.Length; i++)
+			if (!AiSettingsSystem.TryApplyRuleBatch(requests,
+					out AiChangeRequest[] effective,
+					out int[] previous))
+				return MutationResult.Invalid;
+			if (effective.Length > 0)
 			{
-				previous[i] = CurrentSetting(requests[i].Type,
-					requests[i].Kind, requests[i].Scope);
-				if (!ApplySetting(requests[i].Type, requests[i].Kind,
-						requests[i].Scope, requests[i].Setting))
+				UndoBySender[sender] = new UndoEntry
 				{
-					// Roll back the partial batch: settings are
-					// plain table writes, so restoring the
-					// captured values is exact.
-					for (int j = 0; j < i; j++)
-						ApplySetting(requests[j].Type, requests[j].Kind,
-							requests[j].Scope, previous[j]);
-					AiPolicy.EndRevisionBatch(false);
-					return MutationResult.Invalid;
-				}
+					Changes = effective,
+					PreviousSettings = previous,
+					RevisionAfter = AiPolicy.Revision
+				};
 			}
-			AiPolicy.EndRevisionBatch(true);
-			UndoBySender[sender] = new UndoEntry
-			{
-				Changes = requests,
-				PreviousSettings = previous,
-				RevisionAfter = AiPolicy.Revision
-			};
 			return MutationResult.Applied;
 		}
 
@@ -195,18 +192,20 @@ namespace MoonlitNeighbors.Common.Systems
 			// state: any later accepted change makes it stale.
 			if (entry.RevisionAfter != AiPolicy.Revision)
 				return MutationResult.StaleRevision;
-			AiPolicy.BeginRevisionBatch();
-			for (int i = entry.Changes.Length - 1; i >= 0; i--)
+			// The revert is itself one staged batch (#104):
+			// final capacity is validated before anything
+			// moves, so a revert that cannot land whole
+			// changes nothing and keeps its entry, instead of
+			// half-restoring through the live setters.
+			var reverted = new AiChangeRequest[entry.Changes.Length];
+			for (int i = 0; i < entry.Changes.Length; i++)
 			{
-				AiChangeRequest change = entry.Changes[i];
-				if (!ApplySetting(change.Type, change.Kind, change.Scope,
-						entry.PreviousSettings[i]))
-				{
-					AiPolicy.EndRevisionBatch(true);
-					return MutationResult.Invalid;
-				}
+				reverted[i] = entry.Changes[i];
+				reverted[i].Setting = entry.PreviousSettings[i];
 			}
-			AiPolicy.EndRevisionBatch(true);
+			if (!AiSettingsSystem.TryApplyRuleBatch(reverted,
+					out _, out _))
+				return MutationResult.Invalid;
 			UndoBySender.Remove(sender);
 			return MutationResult.Applied;
 		}
@@ -271,33 +270,6 @@ namespace MoonlitNeighbors.Common.Systems
 			}
 		}
 
-		private static bool ApplySetting(int type, AiRuleKind kind,
-			AiScope scope, int setting)
-		{
-			switch (kind)
-			{
-				case AiRuleKind.Hostile:
-					if (scope == AiScope.World)
-						return AiSettingsSystem.SetWorldTypeRule(type,
-							(HostileSetting)setting);
-					return AiSettingsSystem.SetSessionTypeRule(type,
-						(HostileSetting)setting);
-				case AiRuleKind.Town:
-					if (scope == AiScope.World)
-						return AiSettingsSystem.SetWorldTownTypeRule(type,
-							(TownSetting)setting);
-					return AiSettingsSystem.SetSessionTownTypeRule(type,
-						(TownSetting)setting);
-				case AiRuleKind.Critter:
-					if (scope == AiScope.World)
-						return AiSettingsSystem.SetWorldCritterTypeRule(type,
-							(CritterSetting)setting);
-					return AiSettingsSystem.SetSessionCritterTypeRule(type,
-						(CritterSetting)setting);
-				default:
-					return false;
-			}
-		}
 	}
 
 	// Packet surface for #77/#98. One packet id (0xD4), sub-ops:
@@ -797,11 +769,13 @@ namespace MoonlitNeighbors.Common.Systems
 		}
 
 		// Mirror one accepted server action into the local
-		// layers. The whole batch is validated before any of
-		// it lands, a revision already applied (duplicate, or
-		// included in a snapshot) lands zero times, and the
-		// local revision bumps exactly once per packet -
-		// however many changes it carried.
+		// layers. The whole batch is staged and committed
+		// once (#104), a revision already applied (duplicate,
+		// or included in a snapshot) lands zero times, and
+		// the local revision bumps exactly once per packet
+		// that changes anything - however many changes it
+		// carried. An all-no-op delta still advances the
+		// delta revision so its duplicate stays rejected.
 		private static bool ApplyDeltaBatch(AiChangeRequest[] changes,
 			int revision)
 		{
@@ -819,51 +793,13 @@ namespace MoonlitNeighbors.Common.Systems
 					!AiSettingsSystem.TryIdentity(c.Type, out _, out _))
 					return false;
 			}
-			var previous = new int[changes.Length];
-			AiPolicy.BeginRevisionBatch();
-			for (int i = 0; i < changes.Length; i++)
-			{
-				previous[i] = AiMutation.CurrentSetting(changes[i].Type,
-					changes[i].Kind, changes[i].Scope);
-				if (!ApplyDelta(changes[i].Type, changes[i].Kind,
-						changes[i].Scope, changes[i].Setting))
-				{
-					for (int j = 0; j < i; j++)
-						ApplyDelta(changes[j].Type, changes[j].Kind,
-							changes[j].Scope, previous[j]);
-					AiPolicy.EndRevisionBatch(false);
-					return false;
-				}
-			}
-			AiPolicy.EndRevisionBatch(true);
+			if (!AiSettingsSystem.TryApplyRuleBatch(changes,
+					out _, out _))
+				return false;
 			DeltaRevision = revision;
 			if (revision > AuthoritativeRevision)
 				AuthoritativeRevision = revision;
 			return true;
-		}
-
-		private static bool ApplyDelta(int type, AiRuleKind kind,
-			AiScope scope, int setting)
-		{
-			// Ranges and identity were rechecked by the batch
-			// validator; the setters recheck identity again.
-			switch (kind)
-			{
-				case AiRuleKind.Hostile:
-					return scope == AiScope.World
-						? AiSettingsSystem.SetWorldTypeRule(type, (HostileSetting)setting)
-						: AiSettingsSystem.SetSessionTypeRule(type, (HostileSetting)setting);
-				case AiRuleKind.Town:
-					return scope == AiScope.World
-						? AiSettingsSystem.SetWorldTownTypeRule(type, (TownSetting)setting)
-						: AiSettingsSystem.SetSessionTownTypeRule(type, (TownSetting)setting);
-				case AiRuleKind.Critter:
-					return scope == AiScope.World
-						? AiSettingsSystem.SetWorldCritterTypeRule(type, (CritterSetting)setting)
-						: AiSettingsSystem.SetSessionCritterTypeRule(type, (CritterSetting)setting);
-				default:
-					return false;
-			}
 		}
 
 		private static void SendSnapshot(int toWho)
