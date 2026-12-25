@@ -1570,6 +1570,13 @@ namespace MoonlitNeighbors.Common.NPCs
 				{
 					ReleaseRush(npc, now);
 				}
+				else if (!CanStartWoundResponse(npc, target))
+				{
+					// A queued attack has not committed yet. Losing
+					// contact cancels it rather than granting a fresh
+					// lunge toward a hidden player's current position.
+					ReleaseRush(npc, now);
+				}
 				else if (RequestRush(npc, target, now,
 					rushAction, rushWoundPhase))
 				{
