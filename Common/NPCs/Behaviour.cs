@@ -324,6 +324,35 @@ namespace MoonlitNeighbors.Common.NPCs
 			return config.PackAlarmEnabled;
 		}
 
+		// Both callers and responders obey the same live policy.
+		private static bool PackAlarmEligible(NPC npc, MoonlitNeighborsServerConfig config)
+		{
+			if (!Usable(npc) || !PackAlarmTypeAllowed(npc))
+				return false;
+			EnemyTraits traits = TraitClassifier.Classify(npc);
+			if (traits.IsSegment || traits.IsEventEnemy ||
+				(traits.Handling != Handling.Steerable && traits.Handling != Handling.MayFlee))
+				return false;
+			if (Behaviour.IsReleased(npc, traits))
+				return false;
+			Intelligence minTier = config.PackAlarmMinTier;
+			NPCDefinition def = new NPCDefinition(npc.type);
+			foreach (var rule in config.PackAlarmTypeRules)
+			{
+				if (rule.Matches(def) && rule.MinTier != Intelligence.Inherit)
+				{
+					minTier = rule.MinTier;
+					break;
+				}
+			}
+			if (Behaviour.TierFor(npc, traits) < minTier || npc.GetGlobalNPC<RaidNPC>().IsRaid)
+				return false;
+			var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
+			return !morale.IsLeader && !morale.IsScout && !morale.IsFleeing &&
+				npc.GetGlobalNPC<BehaviourGlobalNPC>().Panic == PanicMode.None &&
+				!npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering;
+		}
+
 		// Pack Alarm (#125): tries to raise a new alarm event. The
 		// caller is added to Responded immediately so it cannot
 		// respond to its own call. A new event replaces any active
@@ -334,48 +363,13 @@ namespace MoonlitNeighbors.Common.NPCs
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null || !config.PackAlarmEnabled)
 				return;
-			if (!PackAlarmTypeAllowed(caller))
-				return;
 			// Calm stops everything ambiently.
 			if (config.Level == MoonlitNeighborsLevel.Calm)
 				return;
-			// Event enemies never raise or respond.
-			EnemyTraits traits = TraitClassifier.Classify(caller);
-			if (traits.IsEventEnemy)
+			if (!PackAlarmEligible(caller, config))
 				return;
-			// Must be a steerable type (not Exempt/AmbientOnly).
-			if (traits.Handling != Handling.Steerable &&
-				traits.Handling != Handling.MayFlee)
-				return;
-			// Faction and tier from policy (respects leader floor).
-			Faction faction = caller.GetGlobalNPC<RaidNPC>().IsRaid
-				? caller.GetGlobalNPC<RaidNPC>().Faction
-				: ModCallApi.FactionFor(caller);
-			Intelligence tier = Behaviour.TierFor(caller, traits);
-			Intelligence minTier = config.PackAlarmMinTier;
-			// Per-type MinTier override if set.
-			NPCDefinition def = new NPCDefinition(caller.type);
-			foreach (var rule in config.PackAlarmTypeRules)
-			{
-				if (rule.Matches(def) && rule.MinTier != Intelligence.Inherit)
-				{
-					minTier = rule.MinTier;
-					break;
-				}
-			}
-			if (tier < minTier)
-				return;
-			// Raid enemies do not raise ambient alarms.
-			if (caller.GetGlobalNPC<RaidNPC>().IsRaid)
-				return;
-			// Leaders/scouts/fleeing/panicking/steering do not raise.
-			var morale = caller.GetGlobalNPC<MoraleGlobalNPC>();
-			if (morale.IsLeader || morale.IsScout || morale.IsFleeing)
-				return;
-			var behaviour = caller.GetGlobalNPC<BehaviourGlobalNPC>();
-			if (behaviour.Panic != PanicMode.None)
-				return;
-			if (caller.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
+			Faction faction = ModCallApi.FactionFor(caller);
+			if (faction == Faction.None)
 				return;
 
 			// New event: increment ID, record position/faction/tick.
@@ -396,9 +390,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		private static void PackAlarm()
 		{
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config == null || !config.PackAlarmEnabled)
-				return;
-			if (config.Level == MoonlitNeighborsLevel.Calm)
+			if (config == null || !config.PackAlarmEnabled || config.Level == MoonlitNeighborsLevel.Calm)
 			{
 				ResetPackAlarm();
 				return;
@@ -430,37 +422,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				// Distance check.
 				if (Vector2.DistanceSquared(npc.Center, PackAlarmEventPos) > radiusSq)
 					continue;
-				// Must be steerable.
-				EnemyTraits traits = TraitClassifier.Classify(npc);
-				if (traits.Handling != Handling.Steerable &&
-					traits.Handling != Handling.MayFlee)
-					continue;
-				if (traits.IsSegment || traits.IsEventEnemy)
-					continue;
-				// Tier check.
-				Intelligence tier = Behaviour.TierFor(npc, traits);
-				Intelligence minTier = config.PackAlarmMinTier;
-				NPCDefinition def = new NPCDefinition(npc.type);
-				foreach (var rule in config.PackAlarmTypeRules)
-				{
-					if (rule.Matches(def) && rule.MinTier != Intelligence.Inherit)
-					{
-						minTier = rule.MinTier;
-						break;
-					}
-				}
-				if (tier < minTier)
-					continue;
-				// Exclude raid, leaders, scouts, fleeing, panicking, already steering.
-				if (npc.GetGlobalNPC<RaidNPC>().IsRaid)
-					continue;
-				var morale = npc.GetGlobalNPC<MoraleGlobalNPC>();
-				if (morale.IsLeader || morale.IsScout || morale.IsFleeing)
-					continue;
-				var behaviour = npc.GetGlobalNPC<BehaviourGlobalNPC>();
-				if (behaviour.Panic != PanicMode.None)
-					continue;
-				if (npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering)
+				if (!PackAlarmEligible(npc, config))
 					continue;
 				// Truce check against the player who triggered the alarm
 				// (we don't track which player, so skip if any truce).
