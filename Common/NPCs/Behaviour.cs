@@ -422,9 +422,9 @@ namespace MoonlitNeighbors.Common.NPCs
 				if (alarm.Seen.Contains(npc.whoAmI))
 					continue; // already responded (includes caller)
 				// Same faction check.
-				Faction npcFaction = npc.GetGlobalNPC<RaidNPC>().IsRaid
-					? npc.GetGlobalNPC<RaidNPC>().Faction
-					: ModCallApi.FactionFor(npc);
+				if (npc.GetGlobalNPC<RaidNPC>().IsRaid)
+					continue;
+				Faction npcFaction = ModCallApi.FactionFor(npc);
 				if (npcFaction != alarm.Faction)
 					continue;
 				// Distance check.
@@ -542,7 +542,9 @@ namespace MoonlitNeighbors.Common.NPCs
 					NPC y = candidates[b];
 					if (booked.Contains(y.whoAmI))
 						continue;
-					if (SkirmishFactions[a] == SkirmishFactions[b])
+					if (SkirmishFactions[a] == Faction.None ||
+						SkirmishFactions[b] == Faction.None ||
+						SkirmishFactions[a] == SkirmishFactions[b])
 						continue;
 					float distSq = Vector2.DistanceSquared(x.Center, y.Center);
 					if (distSq < 200f * 200f || distSq > 1100f * 1100f)
@@ -1513,9 +1515,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		}
 
 		// Native target bookkeeping is not proof of current knowledge.
-		private static bool CanStartWoundResponse(NPC npc, Player target)
+		private static bool HasCurrentTargetKnowledge(NPC npc, Player target)
 		{
-			if (target == null)
+			if (target == null || !target.active || target.dead)
 				return false;
 			var state = Perception.Evaluate(npc, target).State;
 			return state == PerceptionState.Perceived || state == PerceptionState.Disabled;
@@ -1571,7 +1573,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				{
 					ReleaseRush(npc, now);
 				}
-				else if (!CanStartWoundResponse(npc, target))
+				else if (!HasCurrentTargetKnowledge(npc, target))
 				{
 					// A queued attack has not committed yet. Losing
 					// contact cancels it rather than granting a fresh
@@ -1710,7 +1712,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				WoundResponse.Crossed(lastHpFrac, hpFrac) &&
 				now >= restraintCooldownUntilTick)
 			{
-				bool targetKnown = CanStartWoundResponse(npc, target);
+				bool targetKnown = HasCurrentTargetKnowledge(npc, target);
 				WoundAction action = WoundResponse.Decide(
 					WoundResponse.Enabled,
 					WoundResponse.SettingFor(npc.type),
@@ -1813,7 +1815,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Frenzy factions and instinct beasts lunge after;
 			// cunning/tactician hold ground, then tire.
 			if (!woundEpisodeDone && lastHpFrac >= 0.30f &&
-				hpFrac < 0.30f && CanStartWoundResponse(npc, target) &&
+				hpFrac < 0.30f && HasCurrentTargetKnowledge(npc, target) &&
 				now >= restraintCooldownUntilTick)
 			{
 				woundEpisodeDone = true;
@@ -1871,7 +1873,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					traits.Movement == MovementFamily.Ground,
 					traits.Attack == AttackStyle.Contact,
 					dx, dy, npc.velocity.X, now,
-					restraintCooldownUntilTick) && CanStartWoundResponse(npc, target))
+					restraintCooldownUntilTick) && HasCurrentTargetKnowledge(npc, target))
 				{
 					chargeArmedTick = now;
 					chargeDir = Math.Sign(dx);
@@ -1887,7 +1889,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			chargeArmedTick = 0;
 			chargeTarget = -1;
-			if (outcome != ChargeMissOutcome.Recover || !CanStartWoundResponse(npc, target))
+			if (outcome != ChargeMissOutcome.Recover || !HasCurrentTargetKnowledge(npc, target))
 				return;
 			restraintPhase = 3;
 			chargeStage = 1;
@@ -1975,7 +1977,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					(!MoraleSystem.IsPlayerIdle(target.whoAmI) &&
 					target.GetModPlayer<MoonlitNeighborsPlayer>()
 						.TargetWeight >= 0.3f));
-			bool targetKnown = eligible && CanStartWoundResponse(npc, target);
+			bool targetKnown = eligible && HasCurrentTargetKnowledge(npc, target);
 			bool lightPresent = Affinities.TryCachedLightAt(
 				npc.Center, out float light);
 			StillnessStep step = Stillness.Evaluate(
