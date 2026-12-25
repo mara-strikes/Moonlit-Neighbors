@@ -224,31 +224,32 @@ namespace MoonlitNeighbors.Common.NPCs
 				Grid[key] = cell;
 			}
 
-			// Deposit a trail marker at a recent path position. Quick-fading
-			// channel: creatures passing through leave trace traffic behind.
-			// Returns false if the channel is disabled.
-			public static bool DepositTrail(Vector2 pos, float amount)
-			{
-				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-				if (config == null || !config.ScentEnabled || !config.ScentTrailEnabled ||
-					config.Level == MoonlitNeighborsLevel.Calm)
-					return false;
-				Deposit(pos, ScentKind.Trail, amount);
-				return true;
-			}
+		}
 
-			// Deposit a territory claim marker at a creature's home position.
-			// Slow-fading channel: marks ground a creature holds.
-			// Returns false if the channel is disabled.
-			public static bool DepositTerritory(Vector2 pos, float amount)
-			{
-				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-				if (config == null || !config.ScentEnabled || !config.ScentTerritoryEnabled ||
-					config.Level == MoonlitNeighborsLevel.Calm)
-					return false;
-				Deposit(pos, ScentKind.Territory, amount);
-				return true;
-			}
+		// Deposit a trail marker at a recent path position. Quick-fading
+		// channel: creatures passing through leave trace traffic behind.
+		// Returns false if the channel is disabled.
+		public static bool DepositTrail(Vector2 pos, float amount)
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || !config.ScentEnabled || !config.ScentTrailEnabled ||
+				config.Level == MoonlitNeighborsLevel.Calm)
+				return false;
+			Deposit(pos, ScentKind.Trail, amount);
+			return true;
+		}
+
+		// Deposit a territory claim marker at a creature's home position.
+		// Slow-fading channel: marks ground a creature holds.
+		// Returns false if the channel is disabled.
+		public static bool DepositTerritory(Vector2 pos, float amount)
+		{
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || !config.ScentEnabled || !config.ScentTerritoryEnabled ||
+				config.Level == MoonlitNeighborsLevel.Calm)
+				return false;
+			Deposit(pos, ScentKind.Territory, amount);
+			return true;
 		}
 
 		// Raw decayed channel values at a position. Missing
@@ -400,6 +401,15 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 			if (traits.Handling == Handling.AmbientOnly)
 				p.Sensitivity = Math.Min(p.Sensitivity, 0.35f);
+			// Disabled channels must not leak through a previously
+			// deposited marker: zero the profile term when the kill
+			// switch is off, so disabled signals score zero instead
+			// of their lingering value.
+			var cfg = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (cfg == null || !cfg.ScentTrailEnabled)
+				p.Trail = 0f;
+			if (cfg == null || !cfg.ScentTerritoryEnabled)
+				p.Territory = 0f;
 			return p;
 		}
 
@@ -470,18 +480,6 @@ namespace MoonlitNeighbors.Common.NPCs
 				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 				return config != null && config.ScentEnabled &&
 					config.ScentTrailEnabled &&
-					config.Level != MoonlitNeighborsLevel.Calm;
-			}
-		}
-
-		// Territory channel kill switch (#336): slow-fading claim marker.
-		private static bool TerritoryEnabled
-		{
-			get
-			{
-				var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-				return config != null && config.ScentEnabled &&
-					config.ScentTerritoryEnabled &&
 					config.Level != MoonlitNeighborsLevel.Calm;
 			}
 		}
