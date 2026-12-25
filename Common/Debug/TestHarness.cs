@@ -4989,6 +4989,25 @@ namespace MoonlitNeighbors.Common.Debug
 						withRule.Water == without.Water &&
 						withRule.Lava == without.Lava &&
 						withRule.Honey == without.Honey);
+					var holder = new Player();
+					holder.Center = new Vector2(Main.spawnTileX * 16f, (Main.spawnTileY + 160) * 16f);
+					npc.Center = holder.Center + new Vector2(500f, 0f);
+					holder.selectedItem = 0;
+					holder.inventory[0] = new Item();
+					holder.inventory[0].SetDefaults(ItemID.WoodenSword);
+					Affinities.ClearLightCache();
+					float unlit = Affinities.PerceptionRange(npc, holder, baseProfile);
+					holder.inventory[0].SetDefaults(ItemID.Torch);
+					float heldTorch = Affinities.PerceptionRange(npc, holder, baseProfile);
+					holder.wet = true;
+					float submerged = Affinities.PerceptionRange(npc, holder, baseProfile);
+					int waterTorch = Array.FindIndex(ItemID.Sets.WaterTorches, value => value);
+					holder.inventory[0].SetDefaults(waterTorch);
+					float waterproof = Affinities.PerceptionRange(npc, holder, baseProfile);
+					Log($"AFFINITYFIXTURE held light ranges unlit={unlit:F0} torch={heldTorch:F0} wet={submerged:F0} waterTorch={waterproof:F0}");
+					Check("held-torch-visible-on-server", unlit < 400f && heldTorch > unlit + 250f);
+					Check("wet-standard-torch-not-a-beacon", Math.Abs(submerged - unlit) < 1f);
+					Check("water-torch-visible", waterTorch > 0 && waterproof > unlit + 250f);
 					npc.active = false;
 				}
 			}
@@ -6472,11 +6491,21 @@ namespace MoonlitNeighbors.Common.Debug
 						if (Main.tile[x, yy].TileType == TileID.Torches)
 							Clear(x, yy);
 				Affinities.ClearLightCache();
-				if (darkPhase == 1)
-					Main.tile[sx - 3, darkCaveY].ResetToType(TileID.Torches);
-				if (darkPhase == 2)
-					Main.tile[sx + 41, darkCaveY].ResetToType(TileID.Torches);
-				Log($"dark phase={darkPhase} torchTiles player={Main.tile[sx - 3, darkCaveY].TileType} enemy={Main.tile[sx + 41, darkCaveY].TileType} torchId={TileID.Torches}");
+				// Torches must sit on the fixture's floor, not float above it.
+				if (darkPhase == 1 || darkPhase == 2)
+				{
+					int torchX = darkPhase == 1 ? sx - 3 : sx + 41;
+					// Fixture-only tile authoring: ensure a true floor-supported torch.
+					Tile floor = Main.tile[torchX, darkCaveY + 2];
+					floor.ResetToType(TileID.StoneSlab);
+					floor.HasTile = true;
+					Tile torch = Main.tile[torchX, darkCaveY + 1];
+					torch.ResetToType(TileID.Torches);
+					torch.HasTile = true;
+					torch.TileFrameX = 0;
+					torch.TileFrameY = 0;
+				}
+				Log($"dark phase={darkPhase} torchTiles player={Main.tile[sx - 3, darkCaveY + 1].TileType} enemy={Main.tile[sx + 41, darkCaveY + 1].TileType} torchId={TileID.Torches}");
 				Affinities.ClearLightCache();
 				darkEnemy = NPC.NewNPC(new EntitySource_Misc("hystest-dark"),
 					sx * 16 + 700, darkCaveY * 16, darkNpcType);
@@ -6519,6 +6548,21 @@ namespace MoonlitNeighbors.Common.Debug
 				return;
 			}
 			darkTick++;
+			if (darkMovementOnly && darkTick == 60)
+			{
+				float playerLight = Affinities.LightAt(player.Center);
+				float enemyAreaLight = Affinities.LightAt(new Vector2((sx + 41) * 16f, darkCaveY * 16f));
+				bool validLight = darkPhase == 1 ? playerLight >= 0.45f && enemyAreaLight < 0.2f
+					: playerLight < 0.2f && (darkPhase == 2 ? enemyAreaLight >= 0.45f : enemyAreaLight < 0.2f);
+				Log($"dark light proof phase={darkPhase} player={playerLight:F2} enemyArea={enemyAreaLight:F2} valid={validLight}");
+				if (!validLight)
+				{
+					Log($"dark INVALID phase={darkPhase} reason=incorrect-light");
+					npc.active = false;
+					EndDarkPhase(false);
+					return;
+				}
+			}
 			float dist = Vector2.Distance(npc.Center, player.Center);
 			darkMinDist = Math.Min(darkMinDist, dist);
 			if (darkTick % 60 == 0)
