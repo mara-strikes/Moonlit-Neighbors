@@ -31,6 +31,11 @@ namespace MoonlitNeighbors.Common.Features
 	//       Returns true on success.
 	//   "OptOut", int npcType
 	//       Hands off entirely, same as Exempt. Returns true.
+	//   "PhaseYieldV1", ModNPC actor, int ticks
+	//       Scripted-phase suspension for one registered
+	//       live instance: 1..600 ticks, 0 releases early,
+	//       a second request only extends. Server/SP only.
+	//       Returns true on success. See PhaseYield.cs.
 	//   "GetFaction", int npcType -> string faction name
 	//   "GetStanding", string faction, string playerName
 	//       -> float[] { grudge, truceProgress, fear }
@@ -209,9 +214,7 @@ namespace MoonlitNeighbors.Common.Features
 		// then the ledger's vanilla seed table, then Wilds.
 		public static Faction FactionFor(NPC npc)
 		{
-			if (npc != null && FactionOverrides.TryGetValue(npc.type, out Faction faction))
-				return faction;
-			return npc != null ? ThreatLedger.FactionForNPC(npc) : Faction.Wilds;
+			return npc != null ? FactionForType(npc.type) : Faction.Wilds;
 		}
 
 		public static Faction FactionForType(int npcType)

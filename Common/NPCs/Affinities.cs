@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using MoonlitNeighbors.Common.Ambient;
 using MoonlitNeighbors.Common.Config;
 using MoonlitNeighbors.Common.Features;
 using MoonlitNeighbors.Common.Ledger;
@@ -104,7 +105,10 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				foreach (AffinityTypeRule rule in rules)
 				{
-					if (rule == null || rule.Npc == null || rule.Npc.Type < 0)
+					// Unloaded content compiles to nothing until it
+					// returns; negative vanilla ids (slime variants)
+					// are loaded content and must compile (#74).
+					if (rule == null || rule.Npc == null || rule.Npc.IsUnloaded)
 						continue;
 					var o = new AffinityOverride {
 						Light = Axis(rule.OverrideLight, rule.Light),
@@ -277,6 +281,31 @@ namespace MoonlitNeighbors.Common.NPCs
 			return v;
 		}
 
+		// Cached-only peek (#149): a fresh cell if one is already
+		// available, otherwise missing. Never samples, never
+		// touches the eviction queue, so idle light seeking adds
+		// zero sampling cost and shares the existing budget
+		// (#135) instead of creating its own.
+		public static bool TryCachedLightAt(Vector2 worldPos,
+			out float value)
+		{
+			value = 0f;
+			int tx = (int)(worldPos.X / 16f);
+			int ty = (int)(worldPos.Y / 16f);
+			if (tx < 0 || ty < 0 || tx >= Main.maxTilesX ||
+				ty >= Main.maxTilesY)
+				return false;
+			long key = ((long)(tx >> 2) << 32) | (uint)(ty >> 2);
+			int now = (int)Main.GameUpdateCount;
+			if (LightCache.TryGetValue(key, out LightCell cell) &&
+				now - cell.Tick < LightTtl)
+			{
+				value = cell.Value;
+				return true;
+			}
+			return false;
+		}
+
 		private static float SampleLight(int tx, int ty)
 		{
 			// Lighting.Brightness is the engine's own answer where
@@ -286,11 +315,13 @@ namespace MoonlitNeighbors.Common.NPCs
 			// liquid glow. The fallback never overrides a strong
 			// engine reading, it only rescues a dead one.
 			float engine = 0f;
-			if (!Main.dedServ)
+			if (!Main.dedServ &&
+				tx >= 0 && ty >= 0 && tx < Main.maxTilesX && ty < Main.maxTilesY)
 			{
 				try { engine = Lighting.Brightness(tx, ty); }
 				catch { engine = 0f; }
 			}
+			if (!float.IsFinite(engine)) engine = 0f;
 			engine = MathHelper.Clamp(engine, 0f, 1.2f);
 
 			float fallback;
@@ -614,6 +645,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		// PickTarget/tactics instead.
 		internal static void DampVanillaHoming(NPC npc)
 		{
+			// A live config toggle takes precedence over any cached verdict.
+			if (!Enabled)
+				return;
 			PerceptionVerdict v = Cached(npc);
 			if (!v.Eligible || !CachedFresh(v))
 				return;
@@ -678,6 +712,13 @@ namespace MoonlitNeighbors.Common.NPCs
 		private int contactPlayer = -1;
 		private int contactTick = -100000;
 		private PerceptionVerdict cachedVerdict;
+		// Idle light seeking (#149) owned state: whether the live
+		// steer is ours to clear, and when the next sampled idle
+		// step may be evaluated. Reset on slot reuse (ResetState)
+		// and cleared on disable/threat below; world exit drops
+		// the entity and ClearLightCache drops the samples.
+		private bool idleLightActive;
+		private int nextIdleLightTick;
 
 		internal int LastSeenPlayerIndex => lastTarget;
 		internal int LastSeenTickValue => lastSeenTick;
@@ -729,6 +770,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			contactPlayer = -1;
 			contactTick = -100000;
 			cachedVerdict = default;
+			idleLightActive = false;
+			nextIdleLightTick = 0;
 		}
 
 		public override void SetDefaults(NPC npc) => ResetState();
@@ -797,8 +840,14 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null || config.Level == MoonlitNeighborsLevel.Calm ||
-				(!config.AffinitiesEnabled && !config.MutualDarknessEnabled))
+				(!config.AffinitiesEnabled && !config.MutualDarknessEnabled &&
+				 !config.IdleLightSeekingEnabled))
+			{
+				// Calm / fully disabled: clear any owned idle step
+				// (#149) instead of letting it run out its duration.
+				ClearIdleLight(npc);
 				return;
+			}
 			if (!npc.active || npc.life <= 0)
 				return;
 			EnemyTraits traits = TraitClassifier.Classify(npc);
@@ -847,49 +896,97 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			}
 			if (orders)
+			{
+				ClearIdleLight(npc); // retreat/orders outrank idle
 				return; // orders and panic outrank taste
-			if (!config.AffinitiesEnabled || strength <= 0f)
-				return;
+			}
 			if (MoraleSystem.NearestPlayerIdle(npc.Center))
 			{
-		// #[149] idle light seeking: calm residents bias idle steps
-		// toward preferred light band using only cached samples.
-		// This is voluntary idle movement, distinct from avoidance
-		// during pursuit. Yield to threat, territorial limits and
-		// retreat. No new light sampling: uses existing LightGradient
-		// calls which read only the 4-tile cached cells.
-		if (config.Level == MoonlitNeighborsLevel.Calm &&
-			config.IdleLightSeekingEnabled &&
-			Math.Abs(profile.Light) > 0.1f &&
-			verdict.State == PerceptionState.Unperceived &&
-			!orders)
-		{
-			// Only apply to calm NPCs; wild enemies still use
-			// vanilla behavior. Use cached neighbor probes (no
-			// new sampling). Bias is scaled by IdleLightBias.
-			float bias = config.IdleLightBias;
-			if (bias > 0f)
-			{
-				// LightGradient uses cached samples: four cardinal
-				// neighbour probes, no new light sampling cost.
-				Vector2 lightDir = LightGradient(npc.Center,
-					profile.Light >= 0f ? 1f : -1f);
-				if (lightDir != Vector2.Zero)
-				{
-					// Apply a gentle bias to the idle step. The
-					// steer priority is Ambient, so this only
-					// applies when no stronger steer (threat,
-					// territory, retreat) is active.
-					SteerGlobalNPC.SetSteer(npc,
-						profile.Light >= 0f ? SteerMode.BiasToward : SteerMode.BiasAway,
-						npc.Center + lightDir * 160f,
-						0.04f * bias, 0, 0f,
-						SteerPriority.Ambient, SteerOwner.Affinity);
-				}
-			}
-		}
+				ClearIdleLight(npc);
 				return; // AFK farm friendly, same as everywhere
 			}
+
+			// --- idle light seeking (#149) ---
+			// A calm (unthreatened, unordered) resident biases one
+			// bounded idle step toward its preferred light band,
+			// from cached samples only. The old block here was
+			// unreachable three ways: it required Level == Calm
+			// below the Calm early-return, an Unperceived verdict
+			// Calm never produces, and a player-idle gate; and its
+			// LightGradient sampled on cache miss. Now: Calm level
+			// stands down like every other system, resident-calm
+			// is the gate, and probes are TryCachedLightAt peeks.
+			if (config.IdleLightSeekingEnabled || idleLightActive)
+			{
+				bool threatened = npc.justHit ||
+					verdict.State == PerceptionState.Perceived ||
+					verdict.State == PerceptionState.LostTrack ||
+					(target != null && bestSq < 700f * 700f &&
+					 verdict.State != PerceptionState.Unperceived);
+				bool returningHome = npc
+					.GetGlobalNPC<TerritoryGlobalNPC>().IsReturningHome;
+				bool released = AiPolicy.Resolve(npc, traits).Released;
+				bool gateOpen = config.IdleLightSeekingEnabled &&
+					config.EcologyEnabled && !threatened &&
+					!returningHome && !released;
+				if (!gateOpen)
+				{
+					// Sudden threat / disable / release / territory:
+					// cancel the owned step this think, not at expiry.
+					ClearIdleLight(npc);
+				}
+				else if (now >= nextIdleLightTick)
+				{
+					int interval = IdleLight.IntervalFor(
+						config.IdleLightInterval);
+					// Stagger across NPCs so ~1,200 residents do
+					// not all read neighbours on the same tick.
+					nextIdleLightTick = now + interval +
+						npc.whoAmI % 15;
+					IdleLightStep step = IdleLight.Evaluate(
+						new IdleLightInput
+						{
+							Enabled = true,
+							EcologyEnabled = true,
+							CalmLevel = false,
+							Server = true,
+							Eligible = true,
+							VanillaReleased = false,
+							Threatened = false,
+							Orders = false,
+							ReturningHome = false,
+							ProfileLight = profile.Light,
+							Bias = config.IdleLightBias,
+							IntervalTicks = interval,
+							Center = CachedSample(npc.Center),
+							East = CachedSample(npc.Center +
+								new Vector2(IdleLight.AnchorDistancePx, 0f)),
+							West = CachedSample(npc.Center -
+								new Vector2(IdleLight.AnchorDistancePx, 0f)),
+							North = CachedSample(npc.Center -
+								new Vector2(0f, IdleLight.AnchorDistancePx)),
+							South = CachedSample(npc.Center +
+								new Vector2(0f, IdleLight.AnchorDistancePx)),
+						});
+					if (step.Active)
+					{
+						idleLightActive = SteerGlobalNPC.SetSteer(npc,
+							SteerMode.BiasToward,
+							npc.Center + new Vector2(step.DirX, step.DirY) *
+								step.AnchorDistance,
+							step.Weight, step.DurationTicks, 0f,
+							SteerPriority.Ambient, SteerOwner.IdleLight);
+						if (idleLightActive)
+							return; // one opinion per think
+					}
+					else
+					{
+						ClearIdleLight(npc);
+					}
+				}
+			}
+			if (!config.AffinitiesEnabled || strength <= 0f)
+				return;
 
 			// --- environmental taste: strongest stimulus wins ---
 			float light = Affinities.LightAt(npc.Center);
@@ -994,6 +1091,22 @@ namespace MoonlitNeighbors.Common.NPCs
 				seek ? SteerMode.BiasToward : SteerMode.BiasAway,
 				stimulus, weight, 35, 0f,
 				SteerPriority.Ambient, SteerOwner.Affinity);
+		}
+
+		private static IdleLightSample CachedSample(Vector2 pos) =>
+			Affinities.TryCachedLightAt(pos, out float value)
+				? IdleLightSample.Of(value)
+				: IdleLightSample.Missing;
+
+		// Cancel only our own idle steer (#149): the dedicated
+		// SteerOwner means taste/flee/territory orders are never
+		// cleared by idle bookkeeping.
+		private void ClearIdleLight(NPC npc)
+		{
+			if (!idleLightActive)
+				return;
+			idleLightActive = false;
+			SteerGlobalNPC.ClearSteer(npc, SteerOwner.IdleLight);
 		}
 
 		// Direction of increasing (sign=+1) or decreasing light,

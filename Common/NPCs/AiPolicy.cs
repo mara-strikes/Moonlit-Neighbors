@@ -45,7 +45,8 @@ namespace MoonlitNeighbors.Common.NPCs
 		AmbientOnlyCap, // unknown / unsupported: at most Instinct
 		SlimeFamily,   // slime aiStyle or tiny body: at most Instinct
 		CapabilityCap, // deliberate promotion beyond compatible traits
-		PlayerCap      // explicit player cap, applied after leader floor
+		PlayerCap,     // explicit player cap, applied after leader floor
+		Protected      // segment / event / boss instance: no promotion
 	}
 
 	// Coarse creature group for group-level rules. Derived from
@@ -164,7 +165,35 @@ namespace MoonlitNeighbors.Common.NPCs
 		// at the next AI update (#73/#75).
 		public static int Revision { get; private set; }
 
-		public static void BumpRevision() => Revision++;
+		// Atomic batches (#80) publish exactly one revision:
+		// setters inside a batch only mark it dirty, and the
+		// batch end bumps once on commit, or not at all when
+		// the batch rolled back to its starting state.
+		private static int revisionBatchDepth;
+		private static bool revisionBatchDirty;
+
+		public static void BumpRevision()
+		{
+			if (revisionBatchDepth > 0)
+				revisionBatchDirty = true;
+			else
+				Revision++;
+		}
+
+		public static void BeginRevisionBatch() =>
+			revisionBatchDepth++;
+
+		public static void EndRevisionBatch(bool commit)
+		{
+			if (revisionBatchDepth > 0)
+				revisionBatchDepth--;
+			if (revisionBatchDepth == 0 && revisionBatchDirty)
+			{
+				revisionBatchDirty = false;
+				if (commit)
+					Revision++;
+			}
+		}
 
 		public static AiGroup GroupFor(EnemyTraits traits)
 		{
@@ -289,6 +318,21 @@ namespace MoonlitNeighbors.Common.NPCs
 				aiStyle != 1 && traits.LifeMax >= 40)
 				result.Tier = Intelligence.Cunning;
 
+			// Segment, event and boss instances are protected
+			// (#73): a deliberate rule may demote or release
+			// them, but never promote them above their native
+			// tier. The AmbientOnly capability cap alone would
+			// still lift a native-Dumb segment to Instinct, and
+			// steering a worm segment or event prop fights the
+			// encounter script. Instance flags are read from
+			// traits per call, never cached by type.
+			if ((traits.IsSegment || traits.IsEventEnemy ||
+					traits.IsBoss) && result.Tier > nativeTier)
+			{
+				result.Tier = nativeTier;
+				result.Clamp = PolicyClamp.Protected;
+			}
+
 			// Capability cap clamps deliberate promotions (and
 			// a floor that would exceed what the body supports).
 			Intelligence cap = CapabilityCap(aiStyle, traits);
@@ -320,7 +364,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		}
 
 		private static bool TryLayer(PolicyLayerRules rules, PolicyLayer layer,
-			int npcType, AiGroup group, ref HostileSetting winning,
+			int npcType, AiGroup? group, ref HostileSetting winning,
 			ref PolicyLayer winLayer, ref PolicySourceKind winKind)
 		{
 			HostileSetting byType = rules.ForType(npcType);
@@ -330,7 +374,8 @@ namespace MoonlitNeighbors.Common.NPCs
 				winKind = PolicySourceKind.Type;
 				return true;
 			}
-			HostileSetting byGroup = rules.Groups[(int)group];
+			HostileSetting byGroup = group.HasValue
+				? rules.Groups[(int)group.Value] : HostileSetting.Inherit;
 			if (byGroup != HostileSetting.Inherit)
 			{
 				winning = byGroup; winLayer = layer;
@@ -366,25 +411,16 @@ namespace MoonlitNeighbors.Common.NPCs
 		// moment it spawns, it is just not pre-filtered.
 		public static bool TypeSetToVanilla(int npcType)
 		{
-			if (LayerDecides(Session, npcType))
-				return LayerVanillaValue(Session, npcType);
-			if (LayerDecides(World, npcType))
-				return LayerVanillaValue(World, npcType);
-			if (LayerDecides(Server, npcType))
-				return LayerVanillaValue(Server, npcType);
-			return false;
-		}
-
-		private static bool LayerDecides(PolicyLayerRules rules, int npcType) =>
-			rules.ForType(npcType) != HostileSetting.Inherit ||
-			rules.All != HostileSetting.Inherit;
-
-		private static bool LayerVanillaValue(PolicyLayerRules rules, int npcType)
-		{
-			HostileSetting byType = rules.ForType(npcType);
-			if (byType != HostileSetting.Inherit)
-				return byType == HostileSetting.Vanilla;
-			return rules.All == HostileSetting.Vanilla;
+			HostileSetting winning = HostileSetting.Inherit;
+			PolicyLayer layer = PolicyLayer.None;
+			PolicySourceKind kind = PolicySourceKind.Inherited;
+			if (!TryLayer(Session, PolicyLayer.Session, npcType, null,
+					ref winning, ref layer, ref kind) &&
+				!TryLayer(World, PolicyLayer.World, npcType, null,
+					ref winning, ref layer, ref kind))
+				TryLayer(Server, PolicyLayer.Server, npcType, null,
+					ref winning, ref layer, ref kind);
+			return winning == HostileSetting.Vanilla;
 		}
 	}
 }

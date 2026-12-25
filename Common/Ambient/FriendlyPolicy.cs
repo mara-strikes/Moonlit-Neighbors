@@ -144,6 +144,8 @@ namespace MoonlitNeighbors.Common.Ambient
 		public static TownSetting EffectiveTownFor(int type) =>
 			EffectiveTownFor(type, out _, out _);
 
+		// Source-reporting form (#100): the panel names the
+		// layer and kind that actually won, not just the value.
 		public static TownSetting EffectiveTownFor(int type,
 			out PolicyLayer sourceLayer, out PolicySourceKind sourceKind)
 		{

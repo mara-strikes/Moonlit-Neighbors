@@ -1,32 +1,32 @@
 # Mod.Call integration guide
 
-## Scripted phases on a registered enemy
-
-From a live ModNPC on the server or in single player, call once when
-the scripted phase starts. Pass the instance itself, not its type ID.
-
-```cs
-if (ModLoader.TryGetMod("MoonlitNeighbors", out var moonlit))
-{
-    bool accepted = moonlit.Call("PhaseYieldV1", this, 90) is true;
-}
-```
-
-The duration is 1–600 simulation ticks. Another request extends the
-deadline only if it ends later. Pass 0 to release early. A successful
-request discards pending steering. The next normal decision uses current
-eligibility, including Vanilla and permanent OptOut. A sibling of the
-same type keeps its own behavior. No registration or state is saved by
-this call. A stale instance, client request or unsupported duration
-returns false. Older versions may return null for the unknown verb.
-This is a cooperative API. Instance checks do not authenticate the caller.
-
 Moonlit Neighbors classifies unknown modded enemies conservatively as
 `AmbientOnly` by default, so other mods work alongside it with zero
 integration code and no hard dependency (`modReferences`). When you want
 your enemies to participate in squad steering, morale fleeing, or a
 specific biome faction—or to opt a custom-AI enemy out completely—use
 `Mod.Call`.
+
+## Quick start
+
+Most mods need no integration. Unknown enemies retain the conservative
+ambient fallback. For optional integration, put this inside your existing
+`ModSystem.PostSetupContent()` (replace `ExampleEnemy` with your NPC):
+
+```csharp
+if (ModLoader.TryGetMod("MoonlitNeighbors", out var moonlit) &&
+    moonlit.Call("Version") is string version && version == "1")
+{
+    moonlit.Call("RegisterEnemy", ModContent.NPCType<ExampleEnemy>(),
+        "Fly", "Contact", "Steerable");
+}
+```
+
+For custom AI that must remain untouched, use
+`moonlit.Call("OptOut", npcType)` instead, inside the same guard.
+Faction registration is optional. Do not add a hard dependency.
+Registration describes capabilities, not behavior scripts; native
+instance safety restrictions still win.
 
 ## Contract
 
@@ -37,7 +37,7 @@ to `ModCallApi.HandleCall(object[] args)` in
 Calls never throw across the mod boundary; unknown verbs return `null`,
 and invalid registration arguments return `false`.
 
-## Minimal working example
+## Complete standalone example
 
 Drop this file into a mod with no `modReferences` entry for
 `MoonlitNeighbors` and no bundled assets (the stub `ModNPC` classes
@@ -119,10 +119,35 @@ case-insensitive.
 | `"RegisterEnemy"` | `int npcType`, `string movement`, `string attack`, `string handling` `[, bool humanoid]` | `bool` | `movement`: `Ground`, `Fly`, `Swim`, `Burrow`, `Stationary`. `attack`: `Contact`, `Ranged`, `Caster`, `Summoner`, `Passive`. `handling`: `AmbientOnly`, `Steerable`, `MayFlee`, `Exempt`. `humanoid` defaults to `false`. |
 | `"RegisterFaction"` | `int npcType`, `string faction` | `bool` | `faction`: `Wilds`, `Corruption`, `Crimson`, `Jungle`, `Snow`, `Desert`, `Ocean`, `Underworld`, `Hallow`, `Dungeon`. |
 | `"OptOut"` | `int npcType` | `bool` | Forces `Handling.Exempt` regardless of `RegisterEnemy` order. |
+| `"PhaseYieldV1"` | `ModNPC actor`, `int ticks` | `bool` | Scripted-phase suspension for one registered live instance (see above): 1–600 ticks, `0` releases early, a second request only extends. Server/singleplayer only; stale instance or unsupported duration returns `false`. |
 | `"GetFaction"` | `int npcType` | `string` | Effective faction name for `npcType` (`"Wilds"` if unregistered and unmapped). |
 | `"GetStanding"` | `string faction`, `string playerName` | `float[]` | `{ grudge, truceProgress, fear }`, or `null` on bad args. |
 | `"AddAttention"` | `float amount` | `bool` | Server/singleplayer only. Clamped to `[-5, 5]`, NaN/Infinity rejected, 60-tick global rate limit. |
 | `"ApplyPreset"` | `string preset` | `bool` | Server/singleplayer only. Applies a `MoonlitNeighborsPreset`. |
+
+## Scripted phases on a registered enemy
+
+Register the enemy type first (`RegisterEnemy`, below); only a
+registered live instance can yield, so unknown content stays on the
+conservative ambient fallback. From that live ModNPC on the server or
+in single player, call once when the scripted phase starts. Pass the
+instance itself, not its type ID.
+
+```cs
+if (ModLoader.TryGetMod("MoonlitNeighbors", out var moonlit))
+{
+    bool accepted = moonlit.Call("PhaseYieldV1", this, 90) is true;
+}
+```
+
+The duration is 1–600 simulation ticks. Another request extends the
+deadline only if it ends later. Pass 0 to release early. A successful
+request discards pending steering. The next normal decision uses current
+eligibility, including Vanilla and permanent OptOut. A sibling of the
+same type keeps its own behavior. No registration or state is saved by
+this call. A stale instance, client request or unsupported duration
+returns false. Older versions may return null for the unknown verb.
+This is a cooperative API. Instance checks do not authenticate the caller.
 
 ## Why non-humanoid `MayFlee` is downgraded
 
@@ -176,7 +201,13 @@ reassigned NPC type IDs after a mod reload.
 In-engine assertions against the real `MoonlitNeighbors.Call` entry
 point live in `RunModCallFixtures` in
 [`Common/Debug/TestHarness.cs`](../Common/Debug/TestHarness.cs)
-(`HYSTEST_ENABLED=1 HYSTEST_MODCALL=1`, also chained from the policy
-fixture run). Running the tModLoader build and dedicated-server fixture
-requires an installed tModLoader environment; public CI runs static
-lexical, localization, and formatting checks only.
+(`HYSTEST_MODCALL=1`, also chained from the policy fixture run). The
+fixture runs the example's registration sequence with fake type ids
+(no real registration is touched), captures the returned values and
+effective classification for valid and rejected registrations, and
+exercises the absent-dependency and wrong-version guards plus
+idempotent re-registration as on reload. Building the exact snippet
+above in an isolated fixture mod, a full unload/reload cycle, and the
+dedicated-server fixture run still require an installed tModLoader
+environment; public CI runs static lexical, localization, and
+formatting checks only.

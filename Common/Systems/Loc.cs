@@ -40,6 +40,7 @@ namespace MoonlitNeighbors.Common.Systems
 			["ForecastFirstNight"] = "Night falls and the town settles in. Watch the treeline; not everything approaches directly.",
 			["ForecastAttention"] = "The wilds may be paying attention to this place.",
 			["RaidDawnRetreat"] = "Dawn is coming, and the raid is pulling back.",
+			["RaidCalmRetreat"] = "The pressure lifts, and the raid is pulling back.",
 			["RaidBreakingOff"] = "The raid is breaking off.",
 			["RaidTownHeld"] = "The town held, and the raiders left some coin behind.",
 			["LeaderBackRemembers"] = "{0} is back, and still remembers {1}.",

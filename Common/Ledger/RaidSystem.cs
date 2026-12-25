@@ -11,6 +11,7 @@ using Terraria.DataStructures;
 using Terraria.ID;
 using Terraria.Localization;
 using Terraria.ModLoader;
+using Terraria.ModLoader.IO;
 
 namespace MoonlitNeighbors.Common.Ledger
 {
@@ -135,14 +136,27 @@ namespace MoonlitNeighbors.Common.Ledger
 		{
 			ResetTransient();
 			lastRaidDay = -100;
-			LastRaidNight = 0;
+			ResetLastRaidRecord();
 		}
 
 		public override void OnWorldUnload()
 		{
 			ResetTransient();
 			lastRaidDay = -100;
+			ResetLastRaidRecord();
+		}
+
+		// The per-world "last raid" record restored by LoadWorldData.
+		// Cleared with the world so world A's record can never leak
+		// into world B (ClearWorld runs before LoadWorldData).
+		private static void ResetLastRaidRecord()
+		{
+			RaidId = 0;
 			LastRaidNight = 0;
+			LastSpawned = 0;
+			LastKilled = 0;
+			LastBoughtOff = false;
+			RaidChallengeMarked = false;
 		}
 
 		private void ResetTransient()
@@ -184,9 +198,44 @@ namespace MoonlitNeighbors.Common.Ledger
 				foreach (FactionMemory mem in ledger.Factions.Values)
 					lastRaidDay = Math.Max(lastRaidDay, mem.LastRaidDay);
 			}
-			LastRaidNight = lastRaidDay >= 0 ? lastRaidDay + 1 : 0;
+			// The saved record (LoadWorldData, which runs first) wins
+			// when it is newer; the ledger derivation above is the
+			// fallback for saves written before it existed.
+			LastRaidNight = Math.Max(LastRaidNight,
+				lastRaidDay >= 0 ? lastRaidDay + 1 : 0);
 			wasDayTime = Main.dayTime;
 			lastTime = Main.time;
+		}
+
+		// Per-world persistence of the last-raid record, following
+		// DirectorSystem's SaveWorldData/LoadWorldData pattern.
+		// IsRaidActive and ScheduledTonight are deliberately NOT
+		// saved: the squad and the dusk schedule do not survive a
+		// reload, so restoring either flag would resurrect a raid
+		// with no squad or a stale schedule for a night that has
+		// already passed. Both start false via ResetTransient.
+		// No NetSend/NetReceive either: every non-test reader of
+		// these statics (DefenceSystem, Fun, DirectorSystem, Sauce)
+		// returns early on MultiplayerClient, and no UI reads them,
+		// so there is no client-side consumer to sync to.
+		public override void SaveWorldData(TagCompound tag)
+		{
+			tag["raidId"] = RaidId;
+			tag["lastRaidNight"] = LastRaidNight;
+			tag["raidLastSpawned"] = LastSpawned;
+			tag["raidLastKilled"] = LastKilled;
+			tag["raidLastBoughtOff"] = LastBoughtOff;
+			tag["raidChallengeMarked"] = RaidChallengeMarked;
+		}
+
+		public override void LoadWorldData(TagCompound tag)
+		{
+			RaidId = Math.Max(0, tag.GetInt("raidId"));
+			LastRaidNight = Math.Max(0, tag.GetInt("lastRaidNight"));
+			LastSpawned = Math.Max(0, tag.GetInt("raidLastSpawned"));
+			LastKilled = Math.Max(0, tag.GetInt("raidLastKilled"));
+			LastBoughtOff = tag.GetBool("raidLastBoughtOff");
+			RaidChallengeMarked = tag.GetBool("raidChallengeMarked");
 		}
 
 		public override void PostUpdateWorld()
@@ -219,7 +268,23 @@ namespace MoonlitNeighbors.Common.Ledger
 				wasDayTime = Main.dayTime;
 				lastTime = Main.time;
 				if (raidActive)
+				{
+					// CalmEndsActiveRaid: Calm is a real off path
+					// for a raid already running, not just for
+					// the next schedule. Wind down through the
+					// dawn forced-retreat path -- waves stop,
+					// survivors pull back, 20s later they
+					// despawn and EndRaid settles the ledger
+					// exactly as a dawn ending does. Toggle
+					// off keeps the old behaviour whole: the
+					// raid finishes on its own terms.
+					if (config != null && ShouldWindDownOnCalm(
+							calm: true,
+							calmEndsActiveRaid: config.CalmEndsActiveRaid,
+							raidActive, forcedRetreat))
+						BeginForcedRetreat("RaidCalmRetreat");
 					UpdateRaid(ledger);
+				}
 				return;
 			}
 
@@ -379,7 +444,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			// per-faction cooldowns on an empty squad. Veto here so
 			// neither the telegraph nor the cooldown is consumed, and
 			// nightfall revalidation cancels the same way.
-			if (!PoolHasEligible(faction))
+			if (!PoolHasEligible(faction) || RaidBudget(config, ledger, faction) <= 0)
 				return false;
 			FactionMemory mem = ledger.Of(faction);
 			if (ledger.DayCount - mem.LastRaidDay < MinGap(config))
@@ -476,6 +541,9 @@ namespace MoonlitNeighbors.Common.Ledger
 		// per-player weights shift it inside the band; fear shrinks it.
 		private int RaidBudget(MoonlitNeighborsServerConfig config, ThreatLedger ledger, Faction faction)
 		{
+			// Zero explicitly disables new raids; positive budgets retain the minimum.
+			if (Features.Presets.Current.RaidBudgetMultiplier <= 0f)
+				return 0;
 			int eraBase = ThreatLedger.CurrentEra() switch {
 				Era.PreBoss => 8,
 				Era.Probing => 14,
@@ -495,7 +563,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			for (int i = 0; i < Main.maxPlayers; i++)
 			{
 				Player player = Main.player[i];
-				if (player == null || !player.active)
+				if (player == null || !player.active || player.dead)
 					continue;
 				var hp = player.GetModPlayer<MoonlitNeighborsPlayer>();
 				playerShare += hp.TargetWeight;
@@ -538,6 +606,14 @@ namespace MoonlitNeighbors.Common.Ledger
 			if (budget <= 0)
 				return;
 
+			// Snapshot the stamps below so an empty first wave can
+			// roll them back whole (#105): a raid nobody spawned
+			// for is unstarted, however it emptied.
+			int priorLastRaidDay = lastRaidDay;
+			int priorFactionLastRaidDay = ledger.Of(faction).LastRaidDay;
+			int priorRaidId = RaidId;
+			int priorLastRaidNight = LastRaidNight;
+			bool priorChallengeMarked = RaidChallengeMarked;
 			anchor = TownAnchor();
 			activeFaction = faction;
 			raidArc = arc;
@@ -581,14 +657,44 @@ namespace MoonlitNeighbors.Common.Ledger
 			waveTimer = 25; // ~12.5s before wave two, same as later waves
 			SpawnWave(ledger, faction, raidArc, AllocateWave(), withLeader: true);
 			wavesLeft--;
-			// Empty first wave (#105): the pool emptied, or every spawn
-			// failed, after the eligibility check above. End now
-			// without payout instead of idling as an active raid with
-			// no squad until dawn forces a retreat nobody can see.
-			// Cooldowns stamped above stay spent: a raid really was
-			// launched and telegraphed at this point.
+			// Empty first wave (#105): every spawn failed after the
+			// eligibility check above (NPC cap full, say). That raid
+			// never started, so roll the stamps back instead of
+			// EndRaid: ending would spend 65% of attention and keep
+			// the cooldowns, raid ID, and last-raid night for a squad
+			// that never existed. No payout, leader mutation, or door
+			// change either -- nothing spawned, and the active flag
+			// never outlived this call for other systems to observe.
 			if (squadSpawned == 0)
-				EndRaid(ledger);
+				AbortUnstartedRaid(ledger, faction, priorLastRaidDay,
+					priorFactionLastRaidDay, priorRaidId, priorLastRaidNight,
+					priorChallengeMarked);
+		}
+
+		// Roll an unstarted raid back to its pre-launch stamps
+		// (#105). Deliberately not EndRaid: no attention spend, no
+		// payout, no leader settlement, no last-raid record update.
+		private void AbortUnstartedRaid(ThreatLedger ledger, Faction faction,
+			int priorLastRaidDay, int priorFactionLastRaidDay, int priorRaidId,
+			int priorLastRaidNight, bool priorChallengeMarked)
+		{
+			raidActive = false;
+			IsRaidActive = false;
+			wavesLeft = 0;
+			waveTimer = 0;
+			squad.Clear();
+			leaderNpc = null;
+			retreating = false;
+			boughtOff = false;
+			forcedRetreat = false;
+			forceEndTick = 0;
+			raidBudgetRemaining = 0;
+			markedAtStart = false;
+			RaidChallengeMarked = priorChallengeMarked;
+			lastRaidDay = priorLastRaidDay;
+			ledger.Of(faction).LastRaidDay = priorFactionLastRaidDay;
+			RaidId = priorRaidId;
+			LastRaidNight = priorLastRaidNight;
 		}
 
 		// This wave's share of the remaining snapshotted budget.
@@ -814,6 +920,34 @@ namespace MoonlitNeighbors.Common.Ledger
 				? null : playerKey;
 		}
 
+		// Pure gate for the Calm wind-down, fixture-provable
+		// without a live world: every condition is required,
+		// and an already-forced retreat never re-triggers
+		// (its despawn deadline already stands).
+		internal static bool ShouldWindDownOnCalm(bool calm,
+			bool calmEndsActiveRaid, bool raidActive,
+			bool forcedRetreat) =>
+			calm && calmEndsActiveRaid && raidActive
+			&& !forcedRetreat;
+
+		// The one forced-retreat path, shared by the dawn /
+		// hard-deadline ending and the Calm wind-down: waves
+		// die, the squad pulls back, and UpdateRaid despawns
+		// survivors and ends the raid 20s later.
+		private void BeginForcedRetreat(string announceKey)
+		{
+			forcedRetreat = true;
+			retreating = true;
+			wavesLeft = 0;
+			forceEndTick = (int)Main.GameUpdateCount + 60 * 20;
+			foreach (NPC npc in squad)
+			{
+				if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
+					npc.GetGlobalNPC<RaidNPC>().Retreating = true;
+			}
+			Announce(Loc.M(announceKey));
+		}
+
 		private void UpdateRaid(ThreatLedger ledger)
 		{
 			int now = (int)Main.GameUpdateCount;
@@ -823,18 +957,7 @@ namespace MoonlitNeighbors.Common.Ledger
 			// block raids, barricade restore, or the night forever.
 			if (!forcedRetreat && (Main.dayTime
 				|| now - raidStartTick > 60 * 60 * 4))
-			{
-				forcedRetreat = true;
-				retreating = true;
-				wavesLeft = 0;
-				forceEndTick = now + 60 * 20;
-				foreach (NPC npc in squad)
-				{
-					if (npc != null && npc.active && npc.GetGlobalNPC<RaidNPC>().IsRaid)
-						npc.GetGlobalNPC<RaidNPC>().Retreating = true;
-				}
-				Announce(Loc.M("RaidDawnRetreat"));
-			}
+				BeginForcedRetreat("RaidDawnRetreat");
 			if (forcedRetreat && now >= forceEndTick)
 			{
 				foreach (NPC npc in squad)
@@ -951,7 +1074,8 @@ namespace MoonlitNeighbors.Common.Ledger
 				int coins = 2000 + squadKilled * 350;
 				if (markedAtStart)
 					coins = (int)(coins * 1.5f);
-				DropCoinsExact(anchor, coins);
+				DropCoinsExact(anchor, ProbeRaidLayer.RewardCopper(
+					ProbeRaidLayer.Enabled, coins));
 				Announce(Loc.M("RaidTownHeld"));
 			}
 
@@ -1014,8 +1138,15 @@ namespace MoonlitNeighbors.Common.Ledger
 			return line;
 		}
 
-		internal static void Announce(LocMsg line) =>
+		// Every raid line funnels through here, so the
+		// rewards/narration layer switch silences raid
+		// narration in one place; raid mechanics never read it.
+		internal static void Announce(LocMsg line)
+		{
+			if (!ProbeRaidLayer.ShouldAnnounce(ProbeRaidLayer.Enabled))
+				return;
 			Announcer.Announce(line, new Color(255, 220, 160));
+		}
 
 		private static void DropCoinsExact(Vector2 pos, int copper)
 		{
@@ -1084,7 +1215,19 @@ namespace MoonlitNeighbors.Common.Ledger
 		public bool IsLeader;
 		public bool Retreating;
 		public Faction Faction = Faction.Wilds;
-		public DoorChoiceSetting DoorChoice = DoorChoiceSetting.Inherit;
+		// Held siege door objective (#134). Only ever set while
+		// the door-choice experiment is on and this type
+		// resolves to Prefer; Inherit and Avoid never hold one,
+		// so default behaviour is untouched. Cleared on raid
+		// end, retreat, disable and slot reuse.
+		private Features.DoorObjective doorObjective;
+		private Vector2 doorApproach;
+		private int doorTimer;
+		private bool doorPhased;
+		private int doorAttemptTicks;
+		private int doorDoneCellX;
+		private int doorDoneCellY;
+		private int doorDoneRaidId;
 
 		internal Vector2 Anchor;
 		private int retreatTicks;
@@ -1107,7 +1250,14 @@ namespace MoonlitNeighbors.Common.Ledger
 			IsLeader = false;
 			Retreating = false;
 			Faction = Faction.Wilds;
-			DoorChoice = DoorChoiceSetting.Inherit;
+			doorObjective = default;
+			doorApproach = Vector2.Zero;
+			doorTimer = 0;
+			doorPhased = false;
+			doorAttemptTicks = 0;
+			doorDoneCellX = 0;
+			doorDoneCellY = 0;
+			doorDoneRaidId = 0;
 			Anchor = Vector2.Zero;
 			retreatTicks = 0;
 			stuckTicks = 0;
@@ -1191,6 +1341,14 @@ namespace MoonlitNeighbors.Common.Ledger
 
 			if (Retreating)
 			{
+				// Retreat withdraws the door objective on the
+				// tick seen (#134); the door block below is
+				// never reached while retreating, so without
+				// this the held objective outlived the raid
+				// role it belonged to.
+				if (doorObjective.Active)
+					Features.DoorChoice.Withdraw(
+						ref doorObjective);
 				retreatTicks++;
 				Vector2 away = npc.Center - Anchor;
 				if (away.LengthSquared() < 1f)
@@ -1222,6 +1380,110 @@ namespace MoonlitNeighbors.Common.Ledger
 				toward.Normalize();
 				Vector2 desired = toward * Math.Max(2.5f, npc.velocity.Length());
 				npc.velocity = Vector2.Lerp(npc.velocity, desired, 0.05f);
+			}
+
+			// Siege door objective (#134): only under an explicit
+			// Prefer does a barricaded door bend the advance.
+			// Selection and revalidation run on a phased 30-tick
+			// timer; withdrawal is not timed -- raid end, retreat
+			// (above), turning the experiment off and a mid-raid
+			// switch to Calm all clear the objective on the tick
+			// they are seen. Steering
+			// is the same capped bias as the anchor advance and
+			// never touches a tile.
+			if (!doorPhased)
+			{
+				doorPhased = true;
+				doorTimer = npc.whoAmI % 30;
+			}
+			bool doorDue = ++doorTimer >= 30;
+			if (doorDue)
+				doorTimer = 0;
+			if (doorObjective.Active || doorDue)
+			{
+				var doorConfig =
+					ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+				DoorChoiceSetting doorSetting = doorConfig == null
+					? DoorChoiceSetting.Inherit
+					: doorConfig.DoorChoiceFor(npc.type);
+				if (Features.DoorChoice.MustWithdraw(
+					doorSetting, RaidSystem.IsRaidActive,
+					doorConfig != null && doorConfig.Level
+						== MoonlitNeighborsLevel.Calm))
+				{
+					Features.DoorChoice.Withdraw(ref doorObjective);
+				}
+				else if (doorDue)
+				{
+					var defence =
+						ModContent.GetInstance<Features.DefenceSystem>();
+					if (defence == null)
+					{
+						Features.DoorChoice.Withdraw(
+							ref doorObjective);
+					}
+					else if (doorObjective.Active
+						&& !defence.DoorObjectiveStillValid(
+							doorObjective, doorSetting))
+					{
+						// Removed, replaced, defence disabled
+						// or raid changed: drop it whole.
+						Features.DoorChoice.Withdraw(
+							ref doorObjective);
+					}
+					if (defence != null && !doorObjective.Active
+						&& defence.TryDoorApproach(npc,
+							out Vector2 approach,
+							out Features.DoorObjective picked)
+						&& !(picked.RaidId == doorDoneRaidId
+							&& picked.CellX == doorDoneCellX
+							&& picked.CellY == doorDoneCellY))
+					{
+						doorObjective = picked;
+						doorApproach = approach;
+						doorAttemptTicks = 0;
+					}
+				}
+			}
+			if (doorObjective.Active)
+			{
+				float doorDist = Vector2.Distance(npc.Center,
+					doorApproach);
+				if (doorDist <= 32f)
+				{
+					// Reached the approach: objective done,
+					// do not re-pin to the same door this raid.
+					doorDoneCellX = doorObjective.CellX;
+					doorDoneCellY = doorObjective.CellY;
+					doorDoneRaidId = doorObjective.RaidId;
+					Features.DoorChoice.Withdraw(ref doorObjective);
+				}
+				else
+				{
+					Vector2 towardDoor = doorApproach - npc.Center;
+					towardDoor.Normalize();
+					Vector2 desiredDoor = towardDoor
+						* Math.Max(2.5f, npc.velocity.Length());
+					npc.velocity = Vector2.Lerp(npc.velocity,
+						desiredDoor, 0.05f);
+					// Bounded retries: a door that stays
+					// unreached through MaxAttempts approach
+					// windows is dropped for this raid.
+					if (++doorAttemptTicks >= 600)
+					{
+						doorAttemptTicks = 0;
+						int cellX = doorObjective.CellX;
+						int cellY = doorObjective.CellY;
+						int raidId = doorObjective.RaidId;
+						if (!Features.DoorChoice.NoteFailedAttempt(
+								ref doorObjective))
+						{
+							doorDoneCellX = cellX;
+							doorDoneCellY = cellY;
+							doorDoneRaidId = raidId;
+						}
+					}
+				}
 			}
 
 			// Target preference bends toward high-pressure and marked
