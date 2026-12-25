@@ -350,24 +350,24 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		// Signals within one faction and half a recruitment radius coalesce.
 		// Keep the original anchor and expiry; saturation drops new events.
-		public static void TryRaisePackAlarm(NPC caller, Player threat)
+		public static bool TryRaisePackAlarm(NPC caller, Player threat)
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
-				return;
+				return false;
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
 			if (config == null || !config.PackAlarmEnabled || config.Level == MoonlitNeighborsLevel.Calm)
-				return;
+				return false;
 			if (!PackAlarmEligible(caller, config))
-				return;
+				return false;
 			Faction faction = ModCallApi.FactionFor(caller);
 			if (faction == Faction.None || threat == null || !threat.active)
-				return;
+				return false;
 			string threatKey = threat.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			if (string.IsNullOrEmpty(threatKey))
-				return;
+				return false;
 			ThreatLedger ledger = ThreatLedger.Instance;
 			if (ledger != null && ledger.Of(faction).IsAtTruce(threatKey))
-				return;
+				return false;
 			Vector2 position = threat.Center;
 			int now = (int)Main.GameUpdateCount;
 			ExpirePackAlarms(now, config.PackAlarmDuration);
@@ -378,14 +378,15 @@ namespace MoonlitNeighbors.Common.NPCs
 					Vector2.DistanceSquared(alarm.Position, position) <= mergeRadius * mergeRadius)
 				{
 					alarm.Seen.Add(caller.whoAmI);
-					return;
+					return true;
 				}
 			}
 			if (PackAlarms.Count >= MaxPackAlarmEvents)
-				return;
+				return false;
 			var created = new LocalPackAlarm { Tick = now, Position = position, Faction = faction, ThreatKey = threatKey };
 			created.Seen.Add(caller.whoAmI);
 			PackAlarms.Add(created);
+			return true;
 		}
 
 		private static void PackAlarm()
@@ -1154,8 +1155,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Pack Alarm: first confirmed hit raises the alarm for nearby allies
 			if (!packAlarmRaised)
 			{
-				packAlarmRaised = true;
-				BehaviourSystem.TryRaisePackAlarm(npc, p);
+				packAlarmRaised = BehaviourSystem.TryRaisePackAlarm(npc, p);
 			}
 			EnsureTier(npc);
 			if (released)
@@ -2076,8 +2076,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				(verdict.State == PerceptionState.Perceived ||
 				 verdict.State == PerceptionState.Disabled))
 			{
-				packAlarmRaised = true;
-				BehaviourSystem.TryRaisePackAlarm(npc, target);
+				packAlarmRaised = BehaviourSystem.TryRaisePackAlarm(npc, target);
 			}
 			if (verdict.State == PerceptionState.Unperceived &&
 				Panic == PanicMode.None)
