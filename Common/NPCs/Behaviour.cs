@@ -1574,6 +1574,21 @@ namespace MoonlitNeighbors.Common.NPCs
 				}
 			}
 
+			// A reserved rush belongs to its original target. Do not
+			// commit or recover against a newly selected player.
+			if (rushHeld && restraintPhase != 0 &&
+				(target == null || target.whoAmI != rushTarget))
+			{
+				restraintPhase = 0;
+				chargeStage = 0;
+				ClearWoundPhase(npc, now);
+				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Behaviour);
+				restraintCooldownUntilTick = Math.Max(restraintCooldownUntilTick, now + 180);
+				lastHpFrac = hpFrac;
+				npc.netUpdate = true;
+				return;
+			}
+
 			// Phase progression (#157/#188): brace, then the
 			// committed lunge or the tired step back. One
 			// episode per wounding; healing re-arms it.
