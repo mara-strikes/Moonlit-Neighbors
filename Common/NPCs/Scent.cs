@@ -215,6 +215,11 @@ namespace MoonlitNeighbors.Common.NPCs
 					case ScentKind.Territory:
 						cell.Territory = Math.Min(CellValueCap, cell.Territory + add);
 						break;
+						default:
+						// Future ScentKind values: silently ignored to avoid
+						// breaking existing deposits; await deliberate
+						// addition of new channels.
+						break;
 				}
 				Grid[key] = cell;
 			}

@@ -201,6 +201,14 @@ Mods: {
 					Label: Scent trails
 					Tooltip: The world remembers where things happened, in smell. Death, danger, food, and town leave trails that decay over minutes. The evils read them strongest and come to killing fields, wild things mostly follow food and flee danger, dumb enemies follow attractive scent and ignore warnings, smart ones read danger and give it room. Works in the dark, never overrides raids, fleeing, or tactics. Off means no scent at all. Optional experimental, on by default; off leaves the core enemy AI game intact.
 				}
+				ScentTrailEnabled: {
+					Label: Trail scent
+					Tooltip: Trail scent marks recent path traffic, fading quickly (30 seconds). Creatures leave trace traffic behind as they move, used to follow routes or avoid freshly-traversed ground. Optional experimental, on by default; off leaves scent at Death/Danger/Food/Town only.
+				}
+				ScentTerritoryEnabled: {
+					Label: Territory scent
+					Tooltip: Territory scent marks claimed ground, lasting while a creature holds the ground (15 minutes). Used to coordinate territory ownership and enforce local recruitment bounds. Optional experimental, on by default; off leaves scent at Death/Danger/Food/Town/Trail only.
+				}
 				ScentStrength: {
 					Label: Scent strength
 					Tooltip: How strongly scent bends enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while scent trails are on.
