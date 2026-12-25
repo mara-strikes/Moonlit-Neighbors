@@ -7,6 +7,12 @@ release says otherwise.
 
 ## Unreleased
 
+- Named tweak sets (#178): the creature browser can now add a
+  creature's explicit setting to a draft set, name and save it
+  to your client profile, then preview and apply a saved set
+  in another world (session scope by default, missing mods
+  named as skips, one-step undo as before).
+
 - Tactics tuning (#120): repositioning now triggers on damage
   taken from one attacker inside a 1 second window instead of
   one hit (Instinct 10% of max life, Cunning/Tactician 6%,
