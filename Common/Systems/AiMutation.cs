@@ -378,6 +378,39 @@ namespace MoonlitNeighbors.Common.Systems
 
 		private const int MaxDeltaChanges = 64;
 
+		// Snapshot-request throttle (#77): a snapshot is the
+		// one large packet here (up to MaxSnapshotRules rule
+		// quads plus numeric entries, tens of KB) and the
+		// request that draws it is two bytes, so an
+		// unthrottled OpSnapshotRequest is an amplification
+		// vector a tampered client can fire every tick. A
+		// legitimate client asks once, on world entry (plus
+		// the bounded retry below), so one served snapshot
+		// per sender per interval costs it nothing.
+		public const int SnapshotRequestMinIntervalTicks = 120;
+		private static readonly int[] LastSnapshotTick =
+			CreateSnapshotTicks();
+
+		private static int[] CreateSnapshotTicks()
+		{
+			var ticks = new int[Main.maxPlayers];
+			for (int i = 0; i < ticks.Length; i++)
+				ticks[i] = -SnapshotRequestMinIntervalTicks;
+			return ticks;
+		}
+
+		// Client snapshot retry (#77): if the join request
+		// was throttled (fast reconnect, slot reuse) or its
+		// snapshot was dropped, re-ask a bounded number of
+		// times instead of running on cleared layers until
+		// the next delta. Spaced well past the server
+		// interval; never per tick, never unbounded.
+		private const int SnapshotRetryIntervalTicks = 180;
+		private const int MaxSnapshotRetries = 2;
+		private static bool snapshotAppliedThisLoad;
+		private static int snapshotRetryTick = -1;
+		private static int snapshotRetries;
+
 		// What the UI sends as ExpectedRevision: the host's
 		// revision when remote, the local one when this
 		// process is the authority (single-player / host).
@@ -436,7 +469,32 @@ namespace MoonlitNeighbors.Common.Systems
 		public override void OnWorldLoad()
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
+			{
+				snapshotAppliedThisLoad = false;
+				snapshotRetries = 0;
+				snapshotRetryTick = (int)Main.GameUpdateCount
+					+ SnapshotRetryIntervalTicks;
 				RequestSnapshot();
+			}
+		}
+
+		public override void PostUpdateWorld()
+		{
+			if (Main.netMode != NetmodeID.MultiplayerClient
+				|| snapshotAppliedThisLoad
+				|| snapshotRetryTick < 0)
+				return;
+			int now = (int)Main.GameUpdateCount;
+			if (now - snapshotRetryTick < 0)
+				return;
+			if (snapshotRetries >= MaxSnapshotRetries)
+			{
+				snapshotRetryTick = -1;
+				return;
+			}
+			snapshotRetries++;
+			snapshotRetryTick = now + SnapshotRetryIntervalTicks;
+			RequestSnapshot();
 		}
 
 		public override void ClearWorld()
@@ -445,6 +503,10 @@ namespace MoonlitNeighbors.Common.Systems
 			AuthoritativeRevision = 0;
 			DeltaRevision = 0;
 			LastAckCurrentSetting = -1;
+			snapshotAppliedThisLoad = false;
+			snapshotRetryTick = -1;
+			snapshotRetries = 0;
+			ResetSnapshotThrottle();
 		}
 
 		public override void OnWorldUnload()
@@ -457,6 +519,10 @@ namespace MoonlitNeighbors.Common.Systems
 			AuthoritativeRevision = 0;
 			DeltaRevision = 0;
 			LastAckCurrentSetting = -1;
+			snapshotAppliedThisLoad = false;
+			snapshotRetryTick = -1;
+			snapshotRetries = 0;
+			ResetSnapshotThrottle();
 			if (Main.netMode != NetmodeID.MultiplayerClient)
 				AiMutation.ClearAllUndo();
 		}
@@ -586,6 +652,42 @@ namespace MoonlitNeighbors.Common.Systems
 			packet.Send();
 		}
 
+		// One served snapshot per sender per interval (#77).
+		// The stamp lands before SendSnapshot runs, so an
+		// over-cap state that sends nothing cannot be probed
+		// at tick rate either. Out-of-range senders (a forged
+		// whoAmI) never consume or draw a snapshot.
+		private static bool TryConsumeSnapshotRequest(int sender,
+			int now)
+		{
+			if (sender < 0 || sender >= LastSnapshotTick.Length)
+				return false;
+			if (now - LastSnapshotTick[sender]
+				< SnapshotRequestMinIntervalTicks)
+				return false;
+			LastSnapshotTick[sender] = now;
+			return true;
+		}
+
+		private static void ResetSnapshotThrottle()
+		{
+			for (int i = 0; i < LastSnapshotTick.Length; i++)
+				LastSnapshotTick[i] =
+					-SnapshotRequestMinIntervalTicks;
+		}
+
+		// Throttle seams for the rig fixtures, same reason as
+		// the delta seam: the packet handler would send a real
+		// snapshot to a player slot the rig does not have.
+		public static bool TryConsumeSnapshotRequestForTest(
+			int sender, int now)
+		{
+			return TryConsumeSnapshotRequest(sender, now);
+		}
+
+		public static void ResetSnapshotThrottleForTest() =>
+			ResetSnapshotThrottle();
+
 		// ---- server / client packet handling ----
 
 		public static void HandlePacket(BinaryReader reader, int whoAmI)
@@ -659,6 +761,14 @@ namespace MoonlitNeighbors.Common.Systems
 					if (Main.netMode == NetmodeID.MultiplayerClient)
 						return;
 					if (reader.BaseStream.Length - reader.BaseStream.Position != 0)
+						return;
+					// Throttled repeats drop silently: an
+					// ack would be one more packet to spam
+					// with, and a legitimate client whose
+					// join request landed inside the window
+					// re-asks on its bounded retry.
+					if (!TryConsumeSnapshotRequest(whoAmI,
+							(int)Main.GameUpdateCount))
 						return;
 					SendSnapshot(whoAmI);
 					break;
@@ -926,6 +1036,10 @@ namespace MoonlitNeighbors.Common.Systems
 			if (!AiSettingsSystem.TryReplaceSnapshot(snapshot))
 				return false;
 			SnapshotRevision = revision;
+			// A snapshot at revision 0 is still a snapshot:
+			// the join retry disarms on this flag, not on the
+			// revision value.
+			snapshotAppliedThisLoad = true;
 			// The snapshot already includes every delta up to
 			// its revision: none of them may land again.
 			if (revision > DeltaRevision)
