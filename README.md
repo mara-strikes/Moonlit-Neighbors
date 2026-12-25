@@ -135,7 +135,7 @@ the mod argues with you only as much as you let it.
 
 ## Status
 
-In development, full planned scope built: director, probes, raids,
+In development. The current source includes: director, probes, raids,
 adaptation, faction memory, behaviour tiers, watchers, affinities,
 mutual darkness, tower defence, presets. Verified on a
 dedicated-server rig across town layouts (shoebox, sky,
@@ -161,7 +161,7 @@ Recent rig evidence, stated plainly so nobody has to guess what
   839 spawned and classified, the rest left safely alone, zero
   exceptions from this mod.
 
-Human playtesting, live multiplayer and a 100-mod smoke test remain open.
+Human playtesting, live multiplayer and a 100-mod smoke test remain open. Treat the current build as a development preview, not a validated daily-play release.
 See [the shipping checklist](SHIPPING.md) for release criteria.
 
 Targets tModLoader stable v2026.10.3.1 (Terraria 1.4.4.9).
