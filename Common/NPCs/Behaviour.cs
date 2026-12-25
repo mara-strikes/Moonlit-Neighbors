@@ -1870,7 +1870,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					traits.Movement == MovementFamily.Ground,
 					traits.Attack == AttackStyle.Contact,
 					dx, dy, npc.velocity.X, now,
-					restraintCooldownUntilTick))
+					restraintCooldownUntilTick) && CanStartWoundResponse(npc, target))
 				{
 					chargeArmedTick = now;
 					chargeDir = Math.Sign(dx);
@@ -1886,7 +1886,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			chargeArmedTick = 0;
 			chargeTarget = -1;
-			if (outcome != ChargeMissOutcome.Recover)
+			if (outcome != ChargeMissOutcome.Recover || !CanStartWoundResponse(npc, target))
 				return;
 			restraintPhase = 3;
 			chargeStage = 1;
