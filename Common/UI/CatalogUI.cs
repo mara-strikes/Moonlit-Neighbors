@@ -128,6 +128,15 @@ namespace MoonlitNeighbors.Common.UI
 			open = true;
 		}
 
+		// Recent after death (#79): open the panel on the
+		// Recent filter with the newest known type focused,
+		// so the change is still setting-click + Apply.
+		public void OpenRecent()
+		{
+			Open();
+			state?.FocusRecent();
+		}
+
 		public void OpenForType(int type)
 		{
 			Open();
@@ -211,9 +220,18 @@ namespace MoonlitNeighbors.Common.UI
 				return;
 			// Dead players open Recent instead (#79): the
 			// cursor scan must not become ghost scouting
-			// that names creatures the corpse cannot see.
-			if (Main.LocalPlayer == null || Main.LocalPlayer.dead ||
-				Main.LocalPlayer.ghost)
+			// that names creatures the corpse cannot see,
+			// but the keypress still lands somewhere useful
+			// -- the bounded ring of what already hurt them.
+			if (InspectPreview.InspectOpensRecent(
+				Main.LocalPlayer != null,
+				Main.LocalPlayer?.dead ?? false,
+				Main.LocalPlayer?.ghost ?? false))
+			{
+				OpenRecent();
+				return;
+			}
+			if (Main.LocalPlayer == null)
 				return;
 			Vector2 mouse = Main.MouseWorld;
 			NPC best = null;
@@ -1019,6 +1037,42 @@ namespace MoonlitNeighbors.Common.UI
 			scope = AiScope.Session;
 			ClearPendingPaste();
 			SelectType(type);
+		}
+
+		// Recent focus (#79): clear any browse narrowing
+		// that could hide the ring, land on the Recent
+		// filter at the safe Session scope, and preselect
+		// the newest known type so a dead player is two
+		// clicks (setting, Apply) from the change. An
+		// unknown-only ring selects nothing and says so;
+		// it never guesses a type to edit.
+		public void FocusRecent()
+		{
+			scope = AiScope.Session;
+			ClearPendingPaste();
+			query = "";
+			searchBox?.SetText("Search: ");
+			filterMod = null;
+			modButton?.SetText("Mod: All");
+			SetFilter(1);
+			for (int i = 0; i < RecentCreatures.Count; i++)
+			{
+				RecentCreatures.RecentEntry recent =
+					RecentCreatures.At(i);
+				if (!recent.Known)
+					continue;
+				SelectType(recent.Type);
+				Refresh(true);
+				return;
+			}
+			hasSelection = false;
+			selectedEntryIndex = -1;
+			liveType = -1;
+			editRevision = -1;
+			Refresh(true);
+			SetStatus(RecentCreatures.Count == 0
+				? "Recent: nothing has hurt or been inspected yet."
+				: "Recent: source unknown; nothing safe to edit.");
 		}
 
 		public void FocusInspect(int type, EnemyTraits traits,
