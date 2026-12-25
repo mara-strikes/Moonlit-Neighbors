@@ -3616,6 +3616,60 @@ namespace MoonlitNeighbors.Common.Debug
 					p.Tier == Intelligence.Dumb &&
 					p.Clamp == PolicyClamp.PlayerCap);
 
+				// Slot reuse / transformation (#73): a type rule
+				// never leaks to the next type in the slot, and
+				// instance eligibility is read per call, never
+				// cached by type -- the same type flips between
+				// protected segment and full fighter and back.
+				AiPolicy.Server.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Tactician });
+				var p42 = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				var p43 = AiPolicy.Resolve(43, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("slot-reuse-type-change",
+					p42.Tier == Intelligence.Tactician
+					&& p43.Tier == Intelligence.Cunning
+					&& p43.SourceKind == PolicySourceKind.Inherited);
+				var flipped = Fighter(); flipped.IsSegment = true;
+				var pSeg = AiPolicy.Resolve(42, 0, flipped,
+					Intelligence.Instinct, false, HostileSetting.Inherit);
+				var pBack = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("transformation-instance-flip",
+					pSeg.Tier == Intelligence.Instinct
+					&& pSeg.Clamp == PolicyClamp.Protected
+					&& pBack.Tier == Intelligence.Tactician);
+				AiPolicy.Server.Compile(100, null, null);
+
+				// A creature with no group (stationary, not
+				// humanoid) never matches a group rule; the All
+				// rule is its only layer entry.
+				AiPolicy.Server.All = HostileSetting.Instinct;
+				AiPolicy.Server.Groups[(int)AiGroup.Ground] =
+					HostileSetting.Tactician;
+				var stationary = Fighter();
+				stationary.Movement = MovementFamily.Stationary;
+				stationary.Humanoid = false;
+				p = AiPolicy.Resolve(42, 0, stationary,
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("group-none-no-leak",
+					AiPolicy.GroupFor(stationary) == AiGroup.None
+					&& p.Tier == Intelligence.Instinct
+					&& p.SourceKind == PolicySourceKind.All);
+				AiPolicy.Server.Groups[(int)AiGroup.Ground] =
+					HostileSetting.Inherit;
+				AiPolicy.Server.All = HostileSetting.Inherit;
+
+				// Revision invalidation: an accepted live change
+				// bumps the revision EnsureTier caches against,
+				// so it applies at the next AI update instead of
+				// waiting out the 300-tick window.
+				int revisionBefore = AiPolicy.Revision;
+				AiPolicy.BumpRevision();
+				Check("revision-bump-invalidates",
+					AiPolicy.Revision == revisionBefore + 1);
+
 				// Orphaned / invalid type ids never index blindly.
 				AiPolicy.World.Compile(10, new[] { -3, 999 },
 					new[] { HostileSetting.Tactician, HostileSetting.Tactician });
