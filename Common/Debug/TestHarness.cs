@@ -58,6 +58,18 @@ namespace MoonlitNeighbors.Common.Debug
 			Environment.GetEnvironmentVariable("HYSTEST_PRESSURE") == "1";
 		private static bool WoundMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WOUND") == "1";
+		private static bool LastStandMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_LASTSTAND") == "1";
+		private static bool StrikeExitMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_STRIKEEXIT") == "1";
+		private static bool ChargeMissMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_CHARGEMISS") == "1";
+		private static bool RushGapMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_RUSHGAP") == "1";
+		private static bool PhaseYieldMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_PHASEYIELD") == "1";
+		private static bool StillnessMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_STILLNESS") == "1";
 		private static bool WatchExpiryMode =>
 			Environment.GetEnvironmentVariable("HYSTEST_WATCHEXPIRY") == "1";
 		private static bool WatchFacingMode =>
@@ -69,6 +81,12 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool DoorChoiceMode => Environment.GetEnvironmentVariable("HYSTEST_DOORCHOICE") == "1";
 		private static bool EventWeightMode => Environment.GetEnvironmentVariable("HYSTEST_EVENTWEIGHT") == "1";
 		private static bool LiveTrialMode => Environment.GetEnvironmentVariable("HYSTEST_LIVETRIAL") == "1";
+		private static bool BrowserPerfMode => Environment.GetEnvironmentVariable("HYSTEST_BROWSERPERF") == "1";
+		private static bool WinningRuleMode => Environment.GetEnvironmentVariable("HYSTEST_WINNINGRULE") == "1";
+		private static bool CatalogStartMode => Environment.GetEnvironmentVariable("HYSTEST_CATALOGSTART") == "1";
+		private static bool DoorstepMode => Environment.GetEnvironmentVariable("HYSTEST_DOORSTEP") == "1";
+		private static bool GrazeMode => Environment.GetEnvironmentVariable("HYSTEST_GRAZE") == "1";
+		private static bool PetOutingMode => Environment.GetEnvironmentVariable("HYSTEST_PETOUTING") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -77,9 +95,10 @@ namespace MoonlitNeighbors.Common.Debug
 				"shoebox" or "sky" or "underground" or "platform") ||
 			PerfMode || ScentMode || TdMode || EconMode || ClassifyMode ||
 			PolicyMode || ModCallMode || DarkMode || EarnedMode || FarMode || RetreatMode ||
-			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode ||
+			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || PhaseYieldMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
+			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode || GrazeMode || PetOutingMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -348,6 +367,25 @@ namespace MoonlitNeighbors.Common.Debug
 				DoorChoice.Withdraw(ref held);
 				Check("withdraw-clears", !held.Active);
 
+				// Per-tick held gate: only Prefer in a live
+				// raid outside Calm keeps steering. A mid-raid
+				// Calm switch withdraws a held objective, it
+				// does not merely block new picks.
+				Check("held-gate-prefer-holds",
+					!DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Prefer, true, false));
+				Check("held-gate-calm-withdraws",
+					DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Prefer, true, true));
+				Check("held-gate-avoid-withdraws",
+					DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Avoid, true, false)
+					&& DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Inherit, true, false));
+				Check("held-gate-raid-ended-withdraws",
+					DoorChoice.MustWithdraw(
+						DoorChoiceSetting.Prefer, false, false));
+
 				// Config surface: off by default resolves
 				// Inherit even with Prefer rules present, and a
 				// per-type rule touches just that type.
@@ -598,6 +636,7 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("expiry-reverts",
 					t.Tick(LiveTrial.DurationTicks, 2) ==
 						LiveTrial.TickResult.ExpiredRevert &&
+					t.Active && t.Revert(2, () => true) &&
 					!t.Active && t.Tick(60, 0) ==
 						LiveTrial.TickResult.Idle);
 				// No-op trial of the rule already in force.
@@ -613,7 +652,7 @@ namespace MoonlitNeighbors.Common.Debug
 					!t.Active);
 				// Cancel/revert now, while owning.
 				Check("revert-while-owning",
-					t.TryStart(10, 0, 0, 2) && t.Revert(2) &&
+					t.TryStart(10, 0, 0, 2) && t.Revert(2, () => true) &&
 					!t.Active);
 				// Same-type superseding edit to a different
 				// value: detected on the next tick, ends with
@@ -622,7 +661,7 @@ namespace MoonlitNeighbors.Common.Debug
 					t.TryStart(10, 0, 0, 2) &&
 					t.Tick(60, 3) ==
 						LiveTrial.TickResult.Superseded &&
-					!t.Active && !t.Revert(3));
+					!t.Active && !t.Revert(3, () => false));
 				// Explicit same-type session edit through the
 				// panel (re-apply same value, or reset) takes
 				// the rule back even though the value matches.
@@ -645,13 +684,63 @@ namespace MoonlitNeighbors.Common.Debug
 				Check("world-boundary-clears-no-revive",
 					!t.Active && t.Tick(3600, 2) ==
 						LiveTrial.TickResult.Idle &&
-					!t.Revert(2) && !t.Keep(2));
+					!t.Revert(2, () => false) && !t.Keep(2));
 				// A fresh trial after the boundary starts from
 				// the new world's own prior rule.
 				Check("fresh-trial-after-boundary",
 					t.TryStart(12, 0, 3, 1) &&
 					t.PriorSetting == 3 &&
 					t.SecondsRemaining == 60);
+				var manual = new LiveTrial();
+				Check("manual-revert-refusal-can-keep",
+					manual.TryStart(10, 0, 1, 2) &&
+					!manual.Revert(2, () => false) && manual.Active &&
+					manual.SecondsRemaining == 0 && manual.Keep(2) && !manual.Active);
+				int staleRestoreCalls = 0;
+				Check("superseded-manual-revert-skips-write",
+					manual.TryStart(10, 0, 1, 2) &&
+					!manual.Revert(3, () => { staleRestoreCalls++; return true; }) &&
+					!manual.Active && staleRestoreCalls == 0);
+				// A trial that frees a slot cannot evict an unrelated rule
+				// when the list fills during the encounter. Keep retry explicit.
+				AiSettingsSystem.ClearSession();
+				try
+				{
+					var capTrial = new LiveTrial();
+					AiChangeRequest Req(int type, HostileSetting setting) => new AiChangeRequest
+					{
+						Type = type, Kind = AiRuleKind.Hostile, Scope = AiScope.Session,
+						Setting = (int)setting, ExpectedRevision = AiPolicy.Revision
+					};
+					int filled = 0;
+					for (int i = 1; i <= AiSettingsSystem.MaxTypeRules; ++i)
+						if (AiSettingsSystem.SetSessionTypeRule(i, HostileSetting.Cunning)) filled++;
+					int prior = AiMutation.CurrentSetting(1, AiRuleKind.Hostile, AiScope.Session);
+					bool started = filled == AiSettingsSystem.MaxTypeRules &&
+						prior == (int)HostileSetting.Cunning &&
+						AiMutation.ApplyValidated(Req(1, HostileSetting.Inherit), 0) == MutationResult.Applied &&
+						capTrial.TryStart(1, (int)AiRuleKind.Hostile, prior, (int)HostileSetting.Inherit);
+					bool unrelatedEdit = AiMutation.ApplyValidated(Req(600, HostileSetting.Cunning), 0) == MutationResult.Applied;
+					int Current() => AiMutation.CurrentSetting(1, AiRuleKind.Hostile, AiScope.Session);
+					int attempts = 0;
+					bool Restore()
+					{
+						attempts++;
+						return AiMutation.ApplyValidated(Req(1, HostileSetting.Cunning), 0) == MutationResult.Applied;
+					}
+					Check("capacity-expiry-revert-blocked-retains-trial", started && unrelatedEdit &&
+						capTrial.Tick(LiveTrial.DurationTicks, Current()) == LiveTrial.TickResult.ExpiredRevert &&
+						!capTrial.Revert(Current(), Restore) && capTrial.Active && capTrial.SecondsRemaining == 0 &&
+						Current() == (int)HostileSetting.Inherit &&
+						AiMutation.CurrentSetting(600, AiRuleKind.Hostile, AiScope.Session) == (int)HostileSetting.Cunning);
+					Check("capacity-blocked-no-automatic-retry", capTrial.Tick(600, Current()) == LiveTrial.TickResult.Running &&
+						attempts == 1 && capTrial.Active);
+					Check("capacity-retry-restores-after-slot-freed",
+						AiMutation.ApplyValidated(Req(600, HostileSetting.Inherit), 0) == MutationResult.Applied &&
+						capTrial.Revert(Current(), Restore) && !capTrial.Active && attempts == 2 &&
+						Current() == (int)HostileSetting.Cunning);
+				}
+				finally { AiSettingsSystem.ClearSession(); AiMutation.ClearAllUndo(); }
 			}
 			catch (Exception e)
 			{
@@ -1055,6 +1144,1373 @@ namespace MoonlitNeighbors.Common.Debug
 			Log("HARNESS DONE");
 		}
 
+
+		// #185 skirmisher strike-exit fixtures: pure
+		// StrikeExit calls, no live fight. Successful
+		// contact breaks diagonally away; a missed pass
+		// earns no exit (that is #184, never stacked);
+		// blocked / platform-edge / second-player openings
+		// are folded by the caller into the clear flags, so
+		// each case below pins the choice that follows.
+		// Next legal approach is the cooldown end: repeat
+		// hits inside it cannot chain exits (no contact
+		// spam, no endless kiting).
+		private static void RunStrikeExitFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"STRIKEEXITFIXTURE PASS {name}"); }
+				else { fail++; Log($"STRIKEEXITFIXTURE FAIL {name}"); }
+			}
+			StrikeExitChoice D(bool contact = true,
+				Intelligence tier = Intelligence.Cunning,
+				bool ground = true, bool contactAttack = true,
+				int phase = 0, int now = 1000, int cooldown = 0,
+				bool preferred = true, bool flipped = true,
+				bool straight = true) =>
+				StrikeExit.Decide(contact, tier, ground,
+					contactAttack, phase, now, cooldown,
+					preferred, flipped, straight);
+			try
+			{
+				// Successful contact: preferred diagonal.
+				Check("successful-contact-preferred",
+					D() == StrikeExitChoice.Preferred);
+				Check("tactician-also-exits",
+					D(tier: Intelligence.Tactician) ==
+						StrikeExitChoice.Preferred);
+				// Missed pass: no exit, whatever is clear.
+				Check("missed-pass-no-exit",
+					D(contact: false) == StrikeExitChoice.None);
+				// Only cunning+ ground contact types pilot it.
+				Check("instinct-and-dumb-swarm",
+					D(tier: Intelligence.Instinct) ==
+						StrikeExitChoice.None &&
+					D(tier: Intelligence.Dumb) ==
+						StrikeExitChoice.None);
+				Check("non-ground-or-ranged-no-exit",
+					D(ground: false) == StrikeExitChoice.None &&
+					D(contactAttack: false) ==
+						StrikeExitChoice.None);
+				// Blocked preferred exit flips the diagonal;
+				// both diagonals blocked falls to straight;
+				// everything blocked is cornered: None, and
+				// (caller-side) no cooldown is spent.
+				Check("blocked-exit-flips",
+					D(preferred: false) ==
+						StrikeExitChoice.Flipped);
+				Check("both-diagonals-blocked-straight",
+					D(preferred: false, flipped: false) ==
+						StrikeExitChoice.Straight);
+				Check("cornered-stays-vulnerable",
+					D(preferred: false, flipped: false,
+						straight: false) ==
+						StrikeExitChoice.None);
+				// Platform edge and second nearby player reach
+				// Decide as a not-clear preferred opening (the
+				// caller probes support / other players), so
+				// both take the flipped opening, never the
+				// unsafe preferred one.
+				Check("platform-edge-avoided",
+					D(preferred: false) !=
+						StrikeExitChoice.Preferred);
+				Check("second-player-avoided",
+					D(preferred: false, flipped: false) ==
+						StrikeExitChoice.Straight);
+				// No stacking with another restraint phase,
+				// and no chaining inside the cooldown.
+				Check("phase-running-no-stack",
+					D(phase: 3) == StrikeExitChoice.None &&
+					D(phase: 1) == StrikeExitChoice.None);
+				int start = 1000;
+				int next = StrikeExit.NextLegalApproach(start);
+				Check("next-legal-approach-is-cooldown-end",
+					next == start + StrikeExit.CooldownTicks &&
+					D(now: next - 1, cooldown: next) ==
+						StrikeExitChoice.None &&
+					D(now: next, cooldown: next) ==
+						StrikeExitChoice.Preferred);
+				// Repeated hits every tick for a full cooldown
+				// produce exactly one exit: no contact spam,
+				// no endless kiting.
+				int exits = 0, cooldownUntil = 0, phase = 0;
+				for (int now = start;
+					now < start + StrikeExit.CooldownTicks; now++)
+				{
+					if (phase != 0 && now >= start +
+						StrikeExit.ExitTicks)
+						phase = 0;
+					if (D(now: now, cooldown: cooldownUntil,
+						phase: phase) != StrikeExitChoice.None)
+					{
+						exits++;
+						phase = 3;
+						cooldownUntil =
+							StrikeExit.NextLegalApproach(now);
+					}
+				}
+				Check("repeat-hits-one-exit-per-cooldown",
+					exits == 1);
+				// Anchor geometry: preferred is the shipped
+				// diagonal (200 away + 160 side), flipped
+				// mirrors it, straight is the plain backstep.
+				Vector2 npc = new Vector2(1000f, 1000f);
+				Vector2 player = new Vector2(900f, 1000f);
+				Vector2 pref = StrikeExit.Anchor(npc, player, 1,
+					1f, StrikeExitChoice.Preferred);
+				Vector2 flip = StrikeExit.Anchor(npc, player, 1,
+					1f, StrikeExitChoice.Flipped);
+				Vector2 straight = StrikeExit.Anchor(npc,
+					player, 1, 1f, StrikeExitChoice.Straight);
+				Check("anchor-preferred-diagonal",
+					Math.Abs(pref.X - 1200f) < 0.01f &&
+					Math.Abs(pref.Y - 1160f) < 0.01f);
+				Check("anchor-flipped-mirrors",
+					Math.Abs(flip.X - 1200f) < 0.01f &&
+					Math.Abs(flip.Y - 840f) < 0.01f);
+				Check("anchor-straight-backstep",
+					Math.Abs(straight.X - 1200f) < 0.01f &&
+					Math.Abs(straight.Y - 1000f) < 0.01f);
+				Check("anchor-overlap-uses-facing",
+					StrikeExit.Anchor(npc, npc, 1, 1f,
+						StrikeExitChoice.Straight).X < npc.X);
+				// Bounded plan: exit shorter than cooldown.
+				Check("bounded-durations",
+					StrikeExit.ExitTicks > 0 &&
+					StrikeExit.ExitTicks <= 90 &&
+					StrikeExit.CooldownTicks >
+						StrikeExit.ExitTicks &&
+					StrikeExit.CooldownTicks <= 600);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"STRIKEEXITFIXTURE EXCEPTION {e}");
+			}
+			Log($"STRIKEEXITFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #184 missed-charge fixtures: pure ChargeMiss
+		// calls, no live fight. Traces wind-up (never
+		// armed by us), commitment (arm), then hit, miss,
+		// wall, knockback and two-target resolutions.
+		// Recovery is brake + retreat inside the cooldown,
+		// which is the counter window after a dodge.
+		private static void RunChargeMissFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CHARGEMISSFIXTURE PASS {name}"); }
+				else { fail++; Log($"CHARGEMISSFIXTURE FAIL {name}"); }
+			}
+			bool Arm(bool ground = true, bool contact = true,
+				float dx = 200f, float dy = 0f, float vx = 5f,
+				int now = 1000, int cooldown = 0) =>
+				ChargeMiss.ShouldArm(ground, contact, dx, dy,
+					vx, now, cooldown);
+			ChargeMissOutcome Eval(int armed = 1000, int dir = 1,
+				int armedTarget = 0, int target = 0,
+				int now = 1030, float dx = -80f, float dy = 0f,
+				float vx = 5f, int contactTick = 0,
+				int damageTick = 0) =>
+				ChargeMiss.Evaluate(armed, dir, armedTarget,
+					target, now, dx, dy, vx, contactTick,
+					damageTick);
+			try
+			{
+				// Commitment arms; wind-up/slow/point-blank,
+				// wrong-way, off-level and cooldown do not.
+				Check("committed-pass-arms", Arm());
+				Check("slow-or-pointblank-no-arm",
+					!Arm(vx: 3f) && !Arm(dx: 30f, vx: 5f));
+				Check("wrong-way-or-offlevel-no-arm",
+					!Arm(vx: -5f) && !Arm(dy: 140f));
+				Check("flier-or-ranged-never-arms",
+					!Arm(ground: false) && !Arm(contact: false));
+				Check("cooldown-blocks-arm",
+					!Arm(now: 1100, cooldown: 1300) &&
+					Arm(now: 1300, cooldown: 1300));
+				// Clean miss: passed the target, still fast.
+				Check("clean-miss-recovers",
+					Eval() == ChargeMissOutcome.Recover);
+				Check("still-approaching-tracks",
+					Eval(dx: 120f) == ChargeMissOutcome.Tracking);
+				Check("barely-past-tracks",
+					Eval(dx: -20f) == ChargeMissOutcome.Tracking);
+				// Wall: stalled short of the target after real
+				// commitment recovers; an instant scrape does not.
+				Check("wall-stall-recovers",
+					Eval(dx: 90f, vx: 0.4f) ==
+						ChargeMissOutcome.Recover);
+				Check("instant-scrape-tracks",
+					Eval(now: 1003, dx: 180f, vx: 0.4f) ==
+						ChargeMissOutcome.Tracking);
+				// Hit is not a miss (#185 owns it); knockback
+				// during the pass already paid the counter.
+				Check("contact-hit-disarms",
+					Eval(contactTick: 1010) ==
+						ChargeMissOutcome.Disarm);
+				Check("knockback-disarms",
+					Eval(dx: 90f, vx: -3f, damageTick: 1012) ==
+						ChargeMissOutcome.Disarm);
+				Check("old-contact-does-not-void",
+					Eval(contactTick: 900, damageTick: 900) ==
+						ChargeMissOutcome.Recover);
+				// Two targets / another level / stale window:
+				// the read is void, skip rather than guess.
+				Check("target-swap-disarms",
+					Eval(target: 1) == ChargeMissOutcome.Disarm);
+				Check("level-drop-disarms",
+					Eval(dy: 200f) == ChargeMissOutcome.Disarm);
+				Check("window-expiry-disarms",
+					Eval(now: 1000 + ChargeMiss.WindowTicks + 1,
+						dx: 120f) == ChargeMissOutcome.Disarm);
+				Check("far-pass-tracks-not-recovers",
+					Eval(dx: -500f) == ChargeMissOutcome.Tracking);
+				// Counter window: brake then retreat, both
+				// inside the cooldown; next charge arms only
+				// at cooldown end (native cooldown preserved
+				// by construction -- nothing here rewrites it).
+				int start = 2000;
+				Check("brake-then-retreat-bounded",
+					ChargeMiss.BrakeTicks > 0 &&
+					ChargeMiss.RetreatTicks > 0 &&
+					ChargeMiss.RecoveryTicks ==
+						ChargeMiss.BrakeTicks +
+						ChargeMiss.RetreatTicks &&
+					ChargeMiss.RecoveryTicks <= 90);
+				Check("counter-window-inside-cooldown",
+					start + ChargeMiss.RecoveryTicks <
+						ChargeMiss.NextLegalCharge(start) &&
+					!Arm(now: start + ChargeMiss.RecoveryTicks,
+						cooldown: ChargeMiss.NextLegalCharge(start)) &&
+					Arm(now: ChargeMiss.NextLegalCharge(start),
+						cooldown: ChargeMiss.NextLegalCharge(start)));
+				// Full trace: arm, track, miss, recover once;
+				// repeated evaluation cannot re-fire because
+				// the caller clears the armed tick and the
+				// cooldown blocks re-arming.
+				int recoveries = 0, armedTick = 0, cooldown = 0;
+				for (int now = 3000; now < 3400; now++)
+				{
+					float dx = 260f - (now - 3000) * 8f;
+					if (armedTick == 0)
+					{
+						if (Arm(dx: dx, now: now,
+							cooldown: cooldown))
+							armedTick = now;
+						continue;
+					}
+					var outcome = Eval(armed: armedTick,
+						now: now, dx: dx);
+					if (outcome == ChargeMissOutcome.Recover)
+					{
+						recoveries++;
+						armedTick = 0;
+						cooldown =
+							ChargeMiss.NextLegalCharge(now);
+					}
+					else if (outcome ==
+						ChargeMissOutcome.Disarm)
+						armedTick = 0;
+				}
+				Check("trace-one-recovery-per-charge",
+					recoveries == 1);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"CHARGEMISSFIXTURE EXCEPTION {e}");
+			}
+			Log($"CHARGEMISSFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+
+		// #169 doorstep-watch fixtures: pure DoorstepWatch
+		// calls, no live scene. Models a passing critter, a
+		// player opening the shop, an alert, a shut door
+		// (the watch is facing only, so the door is never
+		// operated and position never moves) and a crowded
+		// town (one watcher town-wide, then cooldown: no
+		// synchronized crowd turn). Live facing, lookup
+		// rotation and player proximity sit in FriendlyAI
+		// and need the rig; the decision, bounds and gate
+		// pinned here are what every caller shares.
+		private static void RunDoorstepFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"DOORSTEPFIXTURE PASS {name}"); }
+				else { fail++; Log($"DOORSTEPFIXTURE FAIL {name}"); }
+			}
+			DoorstepWatchInput Base() => new DoorstepWatchInput
+			{
+				Enabled = true, Server = true, Housed = true,
+				Idle = true, CritterPresent = true,
+				CritterDx = 5f * 16f, CritterDy = 0f,
+				ChecksUsed = DoorstepWatch.MaxChecks,
+			};
+			try
+			{
+				DoorstepWatch.Reset();
+				// Passing critter: face it, briefly, bounded.
+				var watch = DoorstepWatch.Evaluate(Base());
+				Check("passing-critter-faced",
+					watch.Active && watch.FaceDirection == 1 &&
+					watch.DurationTicks ==
+						DoorstepWatch.MaxDurationTicks &&
+					watch.ChecksUsed <= DoorstepWatch.MaxChecks);
+				var left = Base(); left.CritterDx = -5f * 16f;
+				Check("critter-left-faced-left",
+					DoorstepWatch.Evaluate(left).FaceDirection == -1);
+				// Shut door: facing only by construction, so
+				// zero door operations and unmodified position
+				// (shop access rides on both staying vanilla).
+				Check("shut-door-never-operated",
+					watch.DoorOperations == 0 &&
+					watch.PositionDeltaPx == 0f);
+				// Player opening the shop preempts whole.
+				var shop = Base(); shop.PlayerInteracting = true;
+				Check("player-opening-shop-preempts",
+					!DoorstepWatch.Evaluate(shop).Active);
+				// Alert and local danger preempt whole.
+				var alert = Base(); alert.Alert = true;
+				var danger = Base(); danger.LocalDanger = true;
+				Check("alert-and-danger-preempt",
+					!DoorstepWatch.Evaluate(alert).Active &&
+					!DoorstepWatch.Evaluate(danger).Active);
+				// ShelterOnly/Vanilla, Calm, homeless, moving,
+				// disabled and client all stand down.
+				var shelterOnly = Base();
+				shelterOnly.TownReleased = true;
+				var calm = Base(); calm.CalmLevel = true;
+				var homeless = Base(); homeless.Housed = false;
+				var moving = Base(); moving.Idle = false;
+				var off = Base(); off.Enabled = false;
+				var client = Base(); client.Server = false;
+				Check("released-calm-homeless-moving-off-client",
+					!DoorstepWatch.Evaluate(shelterOnly).Active &&
+					!DoorstepWatch.Evaluate(calm).Active &&
+					!DoorstepWatch.Evaluate(homeless).Active &&
+					!DoorstepWatch.Evaluate(moving).Active &&
+					!DoorstepWatch.Evaluate(off).Active &&
+					!DoorstepWatch.Evaluate(client).Active);
+				// Range bounds: underfoot, across town, a floor
+				// away, absent and over-budget samples refuse.
+				var underfoot = Base(); underfoot.CritterDx = 4f;
+				var far = Base();
+				far.CritterDx = DoorstepWatch.MaxDxPx + 16f;
+				var below = Base();
+				below.CritterDy = DoorstepWatch.MaxDyPx + 16f;
+				var absent = Base(); absent.CritterPresent = false;
+				var overBudget = Base();
+				overBudget.ChecksUsed =
+					DoorstepWatch.MaxChecks + 1;
+				Check("range-and-budget-bounds",
+					!DoorstepWatch.Evaluate(underfoot).Active &&
+					!DoorstepWatch.Evaluate(far).Active &&
+					!DoorstepWatch.Evaluate(below).Active &&
+					!DoorstepWatch.Evaluate(absent).Active &&
+					!DoorstepWatch.Evaluate(overBudget).Active);
+				// Per-type Inherit / Enabled / Disabled layering.
+				Check("per-type-layering",
+					DoorstepWatch.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Inherit) &&
+					!DoorstepWatch.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Disabled) &&
+					DoorstepWatch.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Enabled) &&
+					!DoorstepWatch.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Inherit) &&
+					!DoorstepWatch.Allows(false,
+						OverrideTriState.Enabled,
+						OverrideTriState.Enabled));
+				// Crowded town: twenty eligible neighbours, one
+				// watcher, no synchronized turn; after release
+				// the cooldown keeps the crowd still, then a
+				// later single watcher may begin.
+				int began = 0;
+				for (int i = 0; i < 20; i++)
+					if (DoorstepWatch.TryBegin(i, 22, 1000,
+						DoorstepWatch.MaxDurationTicks))
+						began++;
+				Check("crowded-town-one-watcher", began == 1);
+				DoorstepWatch.Release(0, 22, 1090);
+				Check("cooldown-no-crowd-turn",
+					!DoorstepWatch.TryBegin(1, 22, 1091,
+						DoorstepWatch.MaxDurationTicks) &&
+					DoorstepWatch.TryBegin(1, 22,
+						1090 + DoorstepWatch.CooldownTicks,
+						DoorstepWatch.MaxDurationTicks));
+				// Slot reuse inherits nothing: same slot, new
+				// type is not the holder, and a non-holder
+				// release cannot end the real watch.
+				long t = 1090 + DoorstepWatch.CooldownTicks;
+				Check("slot-reuse-inherits-nothing",
+					DoorstepWatch.IsHolder(1, 22, t) &&
+					!DoorstepWatch.IsHolder(1, 17, t));
+				DoorstepWatch.Release(1, 17, t);
+				Check("non-holder-release-noop",
+					DoorstepWatch.IsHolder(1, 22, t));
+				DoorstepWatch.Reset();
+				Check("world-exit-reset",
+					!DoorstepWatch.IsHolder(1, 22, t) &&
+					DoorstepWatch.TryBegin(2, 22, t,
+						DoorstepWatch.MaxDurationTicks));
+				DoorstepWatch.Reset();
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"DOORSTEPFIXTURE EXCEPTION {e}");
+			}
+			Log($"DOORSTEPFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #165 rabbit-graze fixtures: pure RabbitGraze calls,
+		// no live scene. Compares grass, bare stone, a player
+		// garden, a platform edge and nearby danger; threat
+		// interrupts the first and the last bite with no
+		// delayed scatter; checks stay bounded to the one
+		// sampled feet tile. Live nibble posture, patch
+		// sampling and same-tick scatter sit in
+		// CritterWarnings and need the rig; the decision,
+		// bounds and transient patch memory pinned here are
+		// what every caller shares.
+		// #163 pet-outing fixtures: pure PetOuting calls,
+		// no live scene. Covers the named cases -- chest
+		// sorting (still owner), pause, ledge, closed
+		// door, lava, owner moving mid-step, pet swap and
+		// two owners -- plus the exclusions and the
+		// zero-delta proof fields. The live projectile
+		// wiring and what a second client sees need the
+		// rig; they are not claimed here.
+		private static void RunPetOutingFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"PETOUTINGFIXTURE PASS {name}"); }
+				else { fail++; Log($"PETOUTINGFIXTURE FAIL {name}"); }
+			}
+			PetOutingInput Base() => new PetOutingInput
+			{
+				Enabled = true, OwnerSide = true,
+				SupportedPet = true,
+				OwnerStill = true, OwnerSafe = true,
+				SpotRefusal = PetSpotRefusal.None,
+				SpotDistancePx = 6f * 16f,
+				ChecksUsed = PetOuting.MaxChecks,
+			};
+			try
+			{
+				// Chest sorting: owner still and safe, one
+				// reachable spot -- the outing may start,
+				// bounded, with zero gameplay deltas.
+				var outing = PetOuting.Evaluate(Base());
+				Check("chest-sorting-still-owner-starts",
+					outing.Active &&
+					outing.MaxDistancePx ==
+						PetOuting.MaxDistancePx &&
+					outing.PauseTicks == PetOuting.PauseTicks &&
+					outing.ChecksUsed == PetOuting.MaxChecks);
+				Check("no-buff-damage-pickup-collision-count-change",
+					outing.BuffDelta == 0 &&
+					outing.DamageDelta == 0 &&
+					outing.PickupDelta == 0 &&
+					outing.CollisionDelta == 0 &&
+					outing.ProjectileCountDelta == 0 &&
+					outing.HandbackDelayTicks == 0);
+				// Ledge, closed door, lava, blocked row and
+				// over-distance spots all refuse.
+				var ledge = Base();
+				ledge.SpotRefusal = PetSpotRefusal.Ledge;
+				var door = Base();
+				door.SpotRefusal = PetSpotRefusal.ClosedDoor;
+				var lava = Base();
+				lava.SpotRefusal = PetSpotRefusal.Lava;
+				var blocked = Base();
+				blocked.SpotRefusal = PetSpotRefusal.Blocked;
+				var far = Base();
+				far.SpotDistancePx =
+					PetOuting.MaxDistancePx + 1f;
+				var over = Base();
+				over.ChecksUsed = PetOuting.MaxChecks + 1;
+				Check("ledge-door-lava-blocked-far-refuse",
+					!PetOuting.Evaluate(ledge).Active &&
+					!PetOuting.Evaluate(door).Active &&
+					!PetOuting.Evaluate(lava).Active &&
+					!PetOuting.Evaluate(blocked).Active &&
+					!PetOuting.Evaluate(far).Active &&
+					!PetOuting.Evaluate(over).Active);
+				// Exclusions: minion, sentry, light pet,
+				// modded projectile and an unsupported
+				// (flying/unknown) pet never qualify.
+				var minion = Base(); minion.IsMinion = true;
+				var sentry = Base(); sentry.IsSentry = true;
+				var light = Base(); light.IsLightPet = true;
+				var modded = Base(); modded.IsModded = true;
+				var unsupported = Base();
+				unsupported.SupportedPet = false;
+				Check("minion-sentry-light-modded-excluded",
+					!PetOuting.Evaluate(minion).Active &&
+					!PetOuting.Evaluate(sentry).Active &&
+					!PetOuting.Evaluate(light).Active &&
+					!PetOuting.Evaluate(modded).Active &&
+					!PetOuting.Evaluate(unsupported).Active);
+				// Owner moving, combat, mounting,
+				// recall/teleport and a pet swap all end
+				// it; Calm, Vanilla, safety, disabled and
+				// non-owner side stand down.
+				var moving = Base(); moving.OwnerMoving = true;
+				var combat = Base(); combat.CombatActive = true;
+				var mounted = Base(); mounted.Mounted = true;
+				var recalled = Base();
+				recalled.RecalledOrTeleported = true;
+				var swapped = Base(); swapped.PetSwapped = true;
+				var calm = Base(); calm.CalmLevel = true;
+				var vanilla = Base(); vanilla.VanillaPreset = true;
+				var safety = Base(); safety.SafetyActive = true;
+				var off = Base(); off.Enabled = false;
+				var otherClient = Base();
+				otherClient.OwnerSide = false;
+				var restless = Base(); restless.OwnerStill = false;
+				Check("move-combat-mount-recall-swap-end-it",
+					!PetOuting.Evaluate(moving).Active &&
+					!PetOuting.Evaluate(combat).Active &&
+					!PetOuting.Evaluate(mounted).Active &&
+					!PetOuting.Evaluate(recalled).Active &&
+					!PetOuting.Evaluate(swapped).Active &&
+					!PetOuting.Evaluate(calm).Active &&
+					!PetOuting.Evaluate(vanilla).Active &&
+					!PetOuting.Evaluate(safety).Active &&
+					!PetOuting.Evaluate(off).Active &&
+					!PetOuting.Evaluate(otherClient).Active &&
+					!PetOuting.Evaluate(restless).Active);
+				// Phase walk: outbound, pause for exactly
+				// PauseTicks, return, hand back.
+				var state = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 0, PetType = 1,
+				};
+				PetOuting.Advance(ref state, false, false, false);
+				Check("outbound-walks",
+					state.Phase == PetOutingPhase.Outbound);
+				PetOuting.Advance(ref state, true, false, false);
+				Check("arrives-and-pauses",
+					state.Phase == PetOutingPhase.Pausing);
+				for (int i = 0; i < PetOuting.PauseTicks - 1; i++)
+					PetOuting.Advance(ref state, false, false, false);
+				bool stillPausing =
+					state.Phase == PetOutingPhase.Pausing;
+				PetOuting.Advance(ref state, false, false, false);
+				Check("pause-then-return",
+					stillPausing &&
+					state.Phase == PetOutingPhase.Returning);
+				PetOuting.Advance(ref state, false, true, false);
+				Check("return-hands-back",
+					state.Phase == PetOutingPhase.None &&
+					state.OwnerWhoAmI == -1);
+				// Owner moving mid-step interrupts every
+				// phase the same tick, identity cleared.
+				foreach (PetOutingPhase phase in new[]
+					{
+						PetOutingPhase.Outbound,
+						PetOutingPhase.Pausing,
+						PetOutingPhase.Returning,
+					})
+				{
+					var cut = new PetOutingState
+					{
+						Phase = phase,
+						OwnerWhoAmI = 0, PetType = 1,
+					};
+					PetOuting.Advance(ref cut, false, false, true);
+					if (cut.Phase != PetOutingPhase.None ||
+						cut.OwnerWhoAmI != -1)
+						Check($"interrupt-{phase}", false);
+				}
+				Check("interrupt-every-phase", true);
+				// Pet swap: a live state does not match a
+				// different pet type or owner, so the
+				// wiring resets instead of inheriting.
+				var live = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 3, PetType = 10,
+				};
+				Check("pet-swap-identity-mismatch",
+					live.Matches(3, 10) &&
+					!live.Matches(3, 11) &&
+					!live.Matches(4, 10));
+				// Two owners: independent states advance
+				// without interfering; interrupting one
+				// leaves the other walking.
+				var first = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 0, PetType = 10,
+				};
+				var second = new PetOutingState
+				{
+					Phase = PetOutingPhase.Outbound,
+					OwnerWhoAmI = 1, PetType = 10,
+				};
+				PetOuting.Advance(ref first, true, false, false);
+				PetOuting.Advance(ref second, false, false, true);
+				Check("two-owners-independent",
+					first.Phase == PetOutingPhase.Pausing &&
+					first.OwnerWhoAmI == 0 &&
+					second.Phase == PetOutingPhase.None);
+				// Per-type Inherit / Enabled / Disabled.
+				Check("per-type-layering",
+					PetOuting.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Inherit) &&
+					!PetOuting.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Disabled) &&
+					PetOuting.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Enabled) &&
+					!PetOuting.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Inherit) &&
+					!PetOuting.Allows(false,
+						OverrideTriState.Enabled,
+						OverrideTriState.Enabled));
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"PETOUTINGFIXTURE EXCEPTION {e}");
+			}
+			Log($"PETOUTINGFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		private static void RunGrazeFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"GRAZEFIXTURE PASS {name}"); }
+				else { fail++; Log($"GRAZEFIXTURE FAIL {name}"); }
+			}
+			RabbitGrazeInput Base() => new RabbitGrazeInput
+			{
+				Enabled = true, Server = true,
+				OrdinaryBunny = true, Wild = true,
+				Grounded = true, Idle = true,
+				Surface = GrazeSurface.Grass,
+				BiteElapsedTicks = 0,
+				ChecksUsed = RabbitGraze.MaxChecks,
+			};
+			try
+			{
+				RabbitGraze.Reset();
+				// Safe grass: brief bounded nibble, and the
+				// world is untouched by construction -- no
+				// tile writes, items, crops or catch change.
+				var graze = RabbitGraze.Evaluate(Base());
+				Check("grass-grazes-briefly",
+					graze.Active &&
+					graze.DurationTicks ==
+						RabbitGraze.MaxDurationTicks &&
+					graze.ChecksUsed == 1);
+				Check("no-tiles-drops-crops-catch-change",
+					graze.TileWrites == 0 &&
+					graze.ItemsCreated == 0 &&
+					graze.CropsConsumed == 0 &&
+					graze.CatchabilityDelta == 0);
+				// Bare stone, player garden, platform edge,
+				// no tile and other surfaces all refuse.
+				var stone = Base();
+				stone.Surface = GrazeSurface.BareStone;
+				var garden = Base();
+				garden.Surface = GrazeSurface.PlayerGarden;
+				var platform = Base();
+				platform.Surface = GrazeSurface.Platform;
+				var none = Base(); none.Surface = GrazeSurface.None;
+				var other = Base();
+				other.Surface = GrazeSurface.Other;
+				Check("stone-garden-platform-refuse",
+					!RabbitGraze.Evaluate(stone).Active &&
+					!RabbitGraze.Evaluate(garden).Active &&
+					!RabbitGraze.Evaluate(platform).Active &&
+					!RabbitGraze.Evaluate(none).Active &&
+					!RabbitGraze.Evaluate(other).Active);
+				// Nearby danger interrupts the first bite and
+				// the last bite alike, with zero scatter delay;
+				// an active safety response does the same.
+				var firstBite = Base();
+				firstBite.ThreatPresent = true;
+				firstBite.BiteElapsedTicks = 0;
+				var lastBite = Base();
+				lastBite.ThreatPresent = true;
+				lastBite.BiteElapsedTicks =
+					RabbitGraze.MaxDurationTicks - 1;
+				var safety = Base(); safety.SafetyActive = true;
+				var first = RabbitGraze.Evaluate(firstBite);
+				var last = RabbitGraze.Evaluate(lastBite);
+				Check("threat-interrupts-first-and-last-bite",
+					!first.Active && !last.Active &&
+					first.ScatterDelayTicks == 0 &&
+					last.ScatterDelayTicks == 0 &&
+					!RabbitGraze.Evaluate(safety).Active);
+				// Calm, Vanilla/WarningsOnly, statue/penned,
+				// variant, airborne, moving, disabled and
+				// client all stand down.
+				var calm = Base(); calm.CalmLevel = true;
+				var released = Base();
+				released.CritterReleased = true;
+				var penned = Base(); penned.Wild = false;
+				var variant = Base();
+				variant.OrdinaryBunny = false;
+				var airborne = Base(); airborne.Grounded = false;
+				var moving = Base(); moving.Idle = false;
+				var off = Base(); off.Enabled = false;
+				var client = Base(); client.Server = false;
+				Check("calm-released-penned-variant-off-client",
+					!RabbitGraze.Evaluate(calm).Active &&
+					!RabbitGraze.Evaluate(released).Active &&
+					!RabbitGraze.Evaluate(penned).Active &&
+					!RabbitGraze.Evaluate(variant).Active &&
+					!RabbitGraze.Evaluate(airborne).Active &&
+					!RabbitGraze.Evaluate(moving).Active &&
+					!RabbitGraze.Evaluate(off).Active &&
+					!RabbitGraze.Evaluate(client).Active);
+				// Bounded to the sampled feet tile: a sample
+				// that read more (or none) refuses whole, and
+				// a bite past the bound is over.
+				var over = Base();
+				over.ChecksUsed = RabbitGraze.MaxChecks + 1;
+				var under = Base(); under.ChecksUsed = 0;
+				var past = Base();
+				past.BiteElapsedTicks =
+					RabbitGraze.MaxDurationTicks;
+				Check("feet-tile-bound",
+					!RabbitGraze.Evaluate(over).Active &&
+					!RabbitGraze.Evaluate(under).Active &&
+					!RabbitGraze.Evaluate(past).Active);
+				// Per-type Inherit / Enabled / Disabled layering.
+				Check("per-type-layering",
+					RabbitGraze.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Inherit) &&
+					!RabbitGraze.Allows(true,
+						OverrideTriState.Inherit,
+						OverrideTriState.Disabled) &&
+					RabbitGraze.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Enabled) &&
+					!RabbitGraze.Allows(true,
+						OverrideTriState.Disabled,
+						OverrideTriState.Inherit) &&
+					!RabbitGraze.Allows(false,
+						OverrideTriState.Enabled,
+						OverrideTriState.Enabled));
+				// Patch cooldown is transient memory only: a
+				// cooled patch refuses, a neighbour patch is
+				// free, expiry frees it, and the map is bounded.
+				Check("patch-cools-down",
+					RabbitGraze.CoolPatch(100, 50, 1000) &&
+					RabbitGraze.IsPatchCoolingDown(100, 50, 1001) &&
+					!RabbitGraze.CoolPatch(100, 50, 1001) &&
+					!RabbitGraze.IsPatchCoolingDown(101, 50, 1001));
+				var cooling = Base();
+				cooling.PatchCoolingDown = true;
+				Check("cooling-patch-refuses",
+					!RabbitGraze.Evaluate(cooling).Active);
+				Check("patch-cooldown-expires",
+					!RabbitGraze.IsPatchCoolingDown(100, 50,
+						1000 + RabbitGraze.PatchCooldownTicks));
+				for (int i = 0;
+					i < RabbitGraze.MaxRememberedPatches + 50; i++)
+					RabbitGraze.CoolPatch(i, 900, 2000 + i);
+				Check("patch-memory-bounded",
+					RabbitGraze.RememberedPatches <=
+						RabbitGraze.MaxRememberedPatches);
+				RabbitGraze.Reset();
+				Check("world-exit-reset",
+					RabbitGraze.RememberedPatches == 0 &&
+					!RabbitGraze.IsPatchCoolingDown(100, 50, 1001));
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"GRAZEFIXTURE EXCEPTION {e}");
+			}
+			Log($"GRAZEFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #174 phase-yield fixtures: pure PhaseYield calls,
+		// no live fight. Models one actor alternating
+		// normal movement, a scripted dash, invulnerability
+		// and recovery while a same-type sibling stays
+		// active, plus slot reuse, two requests, expiry,
+		// early release (disable) and an author opt-out /
+		// player Vanilla release landing during the pause.
+		// The live instance-identity, registration and
+		// client gates sit in RequestPhaseYield and need
+		// the rig; the deadline arithmetic pinned here is
+		// the part every caller shares.
+		private static void RunPhaseYieldFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"PHASEYIELDFIXTURE PASS {name}"); }
+				else { fail++; Log($"PHASEYIELDFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// Normal movement, then the scripted dash
+				// asks for 90 ticks at t=1000.
+				int actor = 0, sibling = 0;
+				Check("dash-yield-accepted",
+					PhaseYield.TryApply(actor, 1000, 90,
+						out actor) && actor == 1090 &&
+					PhaseYield.IsYieldedAt(actor, 1000) &&
+					PhaseYield.IsYieldedAt(actor, 1089) &&
+					!PhaseYield.IsYieldedAt(actor, 1090));
+				// Same-type sibling never yielded.
+				Check("sibling-stays-active",
+					!PhaseYield.IsYieldedAt(sibling, 1045) &&
+					PhaseYield.ResumeAllowed(sibling, 1045,
+						true, false, false));
+				// Two requests: a shorter second request
+				// cannot shorten the announced suspension;
+				// a longer one extends it (invulnerability
+				// into recovery).
+				Check("second-request-never-shortens",
+					PhaseYield.TryApply(actor, 1030, 10,
+						out int shorter) && shorter == 1090);
+				Check("second-request-extends",
+					PhaseYield.TryApply(actor, 1030, 120,
+						out actor) && actor == 1150);
+				// Bounds are refused whole, never clamped:
+				// negative and over-max leave the deadline
+				// exactly as announced.
+				Check("out-of-range-refused-whole",
+					!PhaseYield.TryApply(actor, 1040, -1,
+						out int neg) && neg == actor &&
+					!PhaseYield.TryApply(actor, 1040,
+						PhaseYield.MaxTicks + 1,
+						out int over) && over == actor &&
+					PhaseYield.TryApply(0, 1040,
+						PhaseYield.MaxTicks, out int max) &&
+					max == 1040 + PhaseYield.MaxTicks);
+				// Expiry alone does not resume: fresh
+				// eligibility is required, and an author
+				// opt-out or player Vanilla release during
+				// the pause stays stronger afterwards.
+				Check("expiry-resume-needs-eligibility",
+					!PhaseYield.ResumeAllowed(actor, 1149,
+						true, false, false) &&
+					PhaseYield.ResumeAllowed(actor, 1150,
+						true, false, false) &&
+					!PhaseYield.ResumeAllowed(actor, 1150,
+						false, false, false));
+				Check("optout-and-vanilla-stay-stronger",
+					!PhaseYield.ResumeAllowed(actor, 1150,
+						true, true, false) &&
+					!PhaseYield.ResumeAllowed(actor, 1150,
+						true, false, true));
+				// Disable mid-phase: 0 releases early, and
+				// releasing an unyielded actor is a no-op
+				// success, not an error.
+				Check("zero-releases-early",
+					PhaseYield.TryApply(actor, 1100, 0,
+						out int released) && released == 1100 &&
+					!PhaseYield.IsYieldedAt(released, 1100) &&
+					PhaseYield.TryApply(0, 1100, 0,
+						out int idle) && idle == 1100);
+				// Slot reuse: spawn resets the deadline to
+				// 0 (SteerGlobalNPC.ResetState), so the
+				// replacement inherits no suspension even
+				// inside the old window.
+				int reusedSlot = 0;
+				Check("slot-reuse-inherits-nothing",
+					!PhaseYield.IsYieldedAt(reusedSlot, 1045) &&
+					PhaseYield.ResumeAllowed(reusedSlot,
+						1045, true, false, false));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log($"PHASEYIELDFIXTURE EXCEPTION {e}");
+			}
+			Log($"PHASEYIELDFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #189 rush-gap fixtures: pure RushGapGate calls, no
+		// live fight. Reserve = brace 45 + commit 35 = 80.
+		// Reports overlap, wait times, native attack counts
+		// (modelled ungated: every attacker keeps its native
+		// cadence whether queued or not) and recovery gaps
+		// for solo, six attackers, two split players and a
+		// charging actor despawning mid-rush.
+		private static void RunRushGapFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"RUSHGAPFIXTURE PASS {name}"); }
+				else { fail++; Log($"RUSHGAPFIXTURE FAIL {name}"); }
+			}
+			const int Reserve = 80;
+			try
+			{
+				// Solo: granted at once, no queue, release
+				// starts exactly the brief gap.
+				var solo = new RushGapGate();
+				Check("solo-granted-at-once",
+					solo.TryRequest(0, 10, 1000, Reserve) ==
+						RushVerdict.Granted &&
+					solo.ActiveNpc(0) == 10 &&
+					solo.QueuedCount(0) == 0);
+				solo.Release(0, 10, 1080);
+				Check("solo-gap-after-release",
+					solo.GapUntil(0) ==
+						1080 + RushGapGate.GapTicks &&
+					solo.TryRequest(0, 11, 1080, Reserve) ==
+						RushVerdict.Queued &&
+					solo.TryRequest(0, 11,
+						1080 + RushGapGate.GapTicks, Reserve) ==
+						RushVerdict.Granted);
+
+				// Six attackers, one player, all asking at
+				// t=0; each holder releases at grant+Reserve,
+				// waiters poll every tick. Native attacks are
+				// counted on a fixed 30-tick cadence for all
+				// six regardless of queue state.
+				var gate = new RushGapGate();
+				int[] grants = new int[6];
+				for (int i = 0; i < 6; i++) grants[i] = -1;
+				int nativeAttacks = 0, maxOverlap = 0;
+				int holder = -1, holderUntil = -1;
+				for (int now = 0; now < 700; now++)
+				{
+					if (now % 30 == 0) nativeAttacks += 6;
+					if (holder >= 0 && now >= holderUntil)
+					{
+						gate.Release(0, holder, now);
+						holder = -1;
+					}
+					for (int npc = 0; npc < 6; npc++)
+					{
+						if (grants[npc] >= 0) continue;
+						if (gate.TryRequest(0, npc, now,
+								Reserve) == RushVerdict.Granted)
+						{
+							grants[npc] = now;
+							holder = npc;
+							holderUntil = now + Reserve;
+						}
+					}
+					int overlap = gate.ActiveNpc(0) >= 0 ? 1 : 0;
+					if (overlap > maxOverlap)
+						maxOverlap = overlap;
+				}
+				int step = Reserve + RushGapGate.GapTicks;
+				bool schedule = true;
+				for (int i = 0; i < 6; i++)
+					schedule &= grants[i] == i * step;
+				Log($"RUSHGAPFIXTURE six grants=" +
+					string.Join(",", grants) +
+					$" overlap={maxOverlap}" +
+					$" native={nativeAttacks}" +
+					$" gap={RushGapGate.GapTicks}");
+				Check("six-staggered-fifo-no-burst", schedule);
+				Check("six-overlap-never-above-one",
+					maxOverlap == 1);
+				Check("six-native-attacks-ungated",
+					nativeAttacks == 6 * 24);
+				Check("six-waits-bounded-by-expiry",
+					grants[5] < RushGapGate.WaitExpiryTicks);
+
+				// Two split players: independent slots, both
+				// rush at once, neither queues behind the
+				// other player's crowd.
+				var split = new RushGapGate();
+				Check("split-players-independent",
+					split.TryRequest(0, 20, 0, Reserve) ==
+						RushVerdict.Granted &&
+					split.TryRequest(1, 21, 0, Reserve) ==
+						RushVerdict.Granted &&
+					split.TryRequest(0, 22, 0, Reserve) ==
+						RushVerdict.Queued &&
+					split.TryRequest(1, 22, 0, Reserve) ==
+						RushVerdict.Queued);
+
+				// Charging actor despawns mid-rush: release
+				// frees the slot but the gap still runs, so
+				// the replacement cannot rush instantly; the
+				// queued head is next, a newcomer cannot jump
+				// it even after the gap.
+				var despawn = new RushGapGate();
+				despawn.TryRequest(0, 30, 0, Reserve);
+				despawn.TryRequest(0, 31, 0, Reserve);
+				despawn.Release(0, 30, 30);
+				Check("despawn-gap-still-applies",
+					despawn.TryRequest(0, 31, 30, Reserve) ==
+						RushVerdict.Queued &&
+					despawn.TryRequest(0, 32,
+						30 + RushGapGate.GapTicks, Reserve) ==
+						RushVerdict.Queued &&
+					despawn.TryRequest(0, 31,
+						30 + RushGapGate.GapTicks, Reserve) ==
+						RushVerdict.Granted);
+
+				// Bounded queue: holder + MaxQueued waiters,
+				// the next is denied (ordinary behaviour),
+				// and an expired waiter stops blocking.
+				var bound = new RushGapGate();
+				bound.TryRequest(0, 40, 0, Reserve);
+				bool queuedAll = true;
+				for (int i = 0; i < RushGapGate.MaxQueued; i++)
+					queuedAll &= bound.TryRequest(0, 41 + i,
+						0, Reserve) == RushVerdict.Queued;
+				Check("queue-bounded-denies-overflow",
+					queuedAll &&
+					bound.TryRequest(0, 99, 0, Reserve) ==
+						RushVerdict.Denied);
+				int after = RushGapGate.WaitExpiryTicks + 1;
+				bound.Release(0, 40, after);
+				Check("expired-waiters-do-not-block",
+					bound.TryRequest(0, 99,
+						after + RushGapGate.GapTicks,
+						Reserve) == RushVerdict.Granted &&
+					bound.QueuedCount(0) == 0);
+
+				// Holder expiry without release (missed
+				// despawn): slot frees, gap runs from the
+				// reservation end. Stranger release is a
+				// no-op and manufactures no gap.
+				var lapse = new RushGapGate();
+				lapse.TryRequest(0, 50, 0, Reserve);
+				lapse.Release(0, 51, 10);
+				Check("stranger-release-no-gap",
+					lapse.GapUntil(0) == 0 &&
+					lapse.ActiveNpc(0) == 50);
+				lapse.TryRequest(0, 51, Reserve, Reserve);
+				Check("lapsed-holder-gap-from-reserve-end",
+					lapse.GapUntil(0) ==
+						Reserve + RushGapGate.GapTicks &&
+					lapse.TryRequest(0, 51,
+						Reserve + RushGapGate.GapTicks,
+						Reserve) == RushVerdict.Granted);
+				Check("bad-ids-denied",
+					lapse.TryRequest(-1, 1, 0, Reserve) ==
+						RushVerdict.Denied &&
+					lapse.TryRequest(0, -1, 0, Reserve) ==
+						RushVerdict.Denied);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"RUSHGAPFIXTURE EXCEPTION {e}");
+			}
+			Log($"RUSHGAPFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #186 stillness fixtures: pure Stillness calls, no
+		// live scene. Covered/exposed, missing light data,
+		// early discovery (hit / light / close approach),
+		// timeout through the cue into ordinary pursuit,
+		// and every yield. Ordinary vs ultrawide captures
+		// and spot-and-interrupt in a real scene stay rig
+		// observations, not fixture claims: the core has no
+		// camera input at all, which is the point.
+		private static void RunStillnessFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"STILLNESSFIXTURE PASS {name}"); }
+				else { fail++; Log($"STILLNESSFIXTURE FAIL {name}"); }
+			}
+			StillnessStep E(bool enabled = true, bool calm = false,
+				bool server = true, bool eligible = true,
+				bool released = false, bool hasTarget = true,
+				float dist = 320f, bool cover = true,
+				bool lightPresent = true, float light = 0.1f,
+				bool hit = false,
+				StillnessPhase phase = StillnessPhase.None,
+				int until = 0, int now = 1000, int cooldown = 0) =>
+				Stillness.Evaluate(new StillnessInput
+				{
+					Enabled = enabled, CalmLevel = calm,
+					Server = server, Eligible = eligible,
+					VanillaReleased = released,
+					HasTarget = hasTarget, TargetDistance = dist,
+					CoverAdjacent = cover,
+					LightPresent = lightPresent, LightValue = light,
+					HitSinceStart = hit, Phase = phase,
+					PhaseUntilTick = until, Now = now,
+					CooldownUntilTick = cooldown,
+				});
+			try
+			{
+				StillnessStep start = E();
+				Check("covered-starts-hold",
+					start.Action == StillnessAction.StartHold &&
+					start.Phase == StillnessPhase.Holding &&
+					start.PhaseUntilTick == 1000 + Stillness.HoldTicks);
+				Check("exposed-refuses",
+					E(light: 0.6f).Action == StillnessAction.None);
+				Check("missing-light-refuses",
+					E(lightPresent: false).Action ==
+						StillnessAction.None);
+				Check("no-cover-refuses",
+					E(cover: false).Action == StillnessAction.None);
+				Check("distance-window-refuses",
+					E(dist: 100f).Action == StillnessAction.None &&
+					E(dist: 900f).Action == StillnessAction.None);
+				Check("yields-refuse",
+					E(enabled: false).Action == StillnessAction.None &&
+					E(calm: true).Action == StillnessAction.None &&
+					E(server: false).Action == StillnessAction.None &&
+					E(released: true).Action == StillnessAction.None &&
+					E(eligible: false).Action == StillnessAction.None &&
+					E(hasTarget: false).Action == StillnessAction.None);
+				Check("cooldown-refuses-then-allows",
+					E(now: 1000, cooldown: 1001).Action ==
+						StillnessAction.None &&
+					E(now: 1001, cooldown: 1001).Action ==
+						StillnessAction.StartHold);
+				Check("hold-continues",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100).Action == StillnessAction.Hold);
+				Check("early-hit-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, hit: true).Action ==
+						StillnessAction.Break);
+				Check("light-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, light: 0.8f).Action ==
+						StillnessAction.Break);
+				Check("missing-light-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, lightPresent: false).Action ==
+						StillnessAction.Break);
+				Check("close-discovery-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, dist: 120f).Action ==
+						StillnessAction.Break);
+				Check("cover-lost-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, cover: false).Action ==
+						StillnessAction.Break);
+				Check("live-disable-breaks",
+					E(phase: StillnessPhase.Holding, until: 1150,
+						now: 1100, enabled: false).Action ==
+						StillnessAction.Break);
+				StillnessStep cue = E(phase: StillnessPhase.Holding,
+					until: 1150, now: 1150);
+				Check("timeout-starts-cue",
+					cue.Action == StillnessAction.StartCue &&
+					cue.Phase == StillnessPhase.Cue &&
+					cue.PhaseUntilTick == 1150 + Stillness.CueTicks);
+				Check("cue-continues",
+					E(phase: StillnessPhase.Cue, until: 1170,
+						now: 1160).Action == StillnessAction.Cue);
+				StillnessStep pursue = E(phase: StillnessPhase.Cue,
+					until: 1170, now: 1170);
+				Check("cue-then-pursue-cooldown",
+					pursue.Action == StillnessAction.Pursue &&
+					pursue.Phase == StillnessPhase.None &&
+					pursue.CooldownUntilTick ==
+						1170 + Stillness.CooldownTicks);
+				Check("hit-during-cue-breaks",
+					E(phase: StillnessPhase.Cue, until: 1170,
+						now: 1160, hit: true).Action ==
+						StillnessAction.Break);
+				// Full trace: one pose per cooldown, cue
+				// always between hold and pursuit.
+				StillnessPhase phase = StillnessPhase.None;
+				int until = 0, cooldown = 0, poses = 0, cues = 0;
+				for (int now = 1000; now < 1770; now++)
+				{
+					StillnessStep step = E(phase: phase,
+						until: until, now: now, cooldown: cooldown);
+					if (step.Action == StillnessAction.StartHold)
+						poses++;
+					if (step.Action == StillnessAction.StartCue)
+						cues++;
+					phase = step.Phase;
+					until = step.PhaseUntilTick;
+					cooldown = step.CooldownUntilTick;
+				}
+				Check("trace-one-pose-per-cooldown",
+					poses == 1 && cues == 1);
+				Check("bounded-durations",
+					Stillness.CueTicks > 0 &&
+					Stillness.CueTicks < Stillness.HoldTicks &&
+					Stillness.HoldTicks <= 300 &&
+					Stillness.CooldownTicks > Stillness.HoldTicks &&
+					Stillness.MinTargetDistance > 0f &&
+					Stillness.MaxTargetDistance >
+						Stillness.MinTargetDistance);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"STILLNESSFIXTURE EXCEPTION {e}");
+			}
+			Log($"STILLNESSFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
+		// #188 last-stand / exhausted fixtures: pure
+		// WoundResponse calls, no live fight. One crossing,
+		// healing jitter, simultaneous ally loss, missed lunge
+		// (anchor frozen at brace start, so sidestepping works),
+		// retreat, full recovery; repeated hits cannot chain
+		// lunges or stack speed (one episode, bounded plan).
+		private static void RunLastStandFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"LASTSTANDFIXTURE PASS {name}"); }
+				else { fail++; Log($"LASTSTANDFIXTURE FAIL {name}"); }
+			}
+			WoundAction D(WoundResponseSetting setting, float prev,
+				float hp, bool done = false, bool retreat = false,
+				bool leaderDied = false, bool perceived = true,
+				bool safety = false, bool enabled = true,
+				bool grounded = true) =>
+				WoundResponse.Decide(enabled, setting, prev, hp, done,
+					retreat, leaderDied, perceived, safety, grounded);
+			try
+			{
+				// Explicit choices replace the normal response on
+				// one downward crossing, and only there.
+				Check("laststand-on-crossing",
+					D(WoundResponseSetting.LastStand, 0.31f, 0.29f) ==
+						WoundAction.LastStand);
+				Check("exhausted-on-crossing",
+					D(WoundResponseSetting.Exhausted, 0.31f, 0.29f) ==
+						WoundAction.Exhausted);
+				Check("disabled-inherits",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						enabled: false) == WoundAction.Inherit &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						enabled: false) == WoundAction.Inherit);
+				Check("resolve-per-type-wins",
+					WoundResponse.Resolve(
+						WoundResponseSetting.LastStand,
+						WoundResponseSetting.Exhausted) ==
+						WoundResponseSetting.LastStand &&
+					WoundResponse.Resolve(
+						WoundResponseSetting.Inherit,
+						WoundResponseSetting.Exhausted) ==
+						WoundResponseSetting.Exhausted);
+				// Grounded only: a flying type with the choice
+				// consumes the episode, never lunges.
+				Check("laststand-grounded-only",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						grounded: false) == WoundAction.None);
+				// Unseen player: neither choice steers or queues.
+				Check("unseen-player-no-steer",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						perceived: false) == WoundAction.None &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						perceived: false) == WoundAction.None &&
+					D(WoundResponseSetting.LastStand, 0.1f, 0.09f) ==
+						WoundAction.None);
+				// Healing jitter around the threshold earns
+				// nothing; full recovery re-arms exactly once.
+				Check("healing-jitter-quiet",
+					D(WoundResponseSetting.LastStand, 0.29f, 0.31f) ==
+						WoundAction.None &&
+					D(WoundResponseSetting.LastStand, 0.31f, 0.29f,
+						done: true) == WoundAction.None &&
+					!WoundResponse.Rearmed(0.40f));
+				Check("full-recovery-rearms",
+					WoundResponse.Rearmed(0.56f) &&
+					D(WoundResponseSetting.LastStand, 0.80f, 0.20f,
+						done: false) == WoundAction.LastStand);
+				// Simultaneous ally/leader loss never converts
+				// the choice into the other response.
+				Check("ally-loss-keeps-choice",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						leaderDied: true) == WoundAction.LastStand &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						leaderDied: true) == WoundAction.Exhausted);
+				// Mandatory retreat and safety always win.
+				Check("retreat-wins",
+					D(WoundResponseSetting.LastStand, 1f, 0.1f,
+						retreat: true) == WoundAction.None &&
+					D(WoundResponseSetting.Exhausted, 1f, 0.1f,
+						safety: true) == WoundAction.None);
+				// Repeated hits cannot chain lunges: chip damage
+				// through the whole episode fires exactly once,
+				// and the cooldown outlasts the full plan.
+				int lunges = 0;
+				float prev = 1f;
+				for (float hp = 0.95f; hp >= 0.05f; hp -= 0.05f)
+				{
+					if (D(WoundResponseSetting.LastStand, prev, hp,
+						done: lunges > 0) == WoundAction.LastStand)
+						lunges++;
+					prev = hp;
+				}
+				Check("repeated-hits-one-lunge", lunges == 1);
+				Check("cooldown-outlasts-plan",
+					WoundResponse.CooldownTicks >=
+						WoundResponse.LastStandBraceTicks +
+						WoundResponse.LastStandLungeTicks +
+						WoundResponse.LastStandRecoveryTicks);
+				// Plan shape: longer visible brace (sidestep
+				// window), one bounded lunge at the frozen
+				// anchor, longer recovery (punish window);
+				// exhausted never lunges and gives ground
+				// longer than the inherited tired step back.
+				// No speed stacking: steer weights are the
+				// existing ones, durations only.
+				Check("longer-brace-sidestep-window",
+					WoundResponse.BraceTicksFor(
+						WoundAction.LastStand) >
+						WoundResponse.BraceTicksFor(
+							WoundAction.Berserk));
+				Check("one-bounded-lunge",
+					WoundResponse.IsLunge(WoundAction.LastStand) &&
+					WoundResponse.CommitTicksFor(
+						WoundAction.LastStand) > 0 &&
+					WoundResponse.CommitTicksFor(
+						WoundAction.LastStand) <= 60);
+				Check("longer-recovery-punish-window",
+					WoundResponse.RecoveryTicksFor(
+						WoundAction.LastStand) >
+						WoundResponse.RecoveryTicksFor(
+							WoundAction.Berserk));
+				Check("exhausted-shortens-pursuit",
+					!WoundResponse.IsLunge(WoundAction.Exhausted) &&
+					WoundResponse.CommitTicksFor(
+						WoundAction.Exhausted) > 55);
+				Check("bounded-durations",
+					WoundResponse.LastStandBraceTicks <= 120 &&
+					WoundResponse.LastStandRecoveryTicks <= 180 &&
+					WoundResponse.ExhaustedGiveGroundTicks <= 180);
+			}
+			catch (Exception e)
+			{
+				fail++; Log($"LASTSTANDFIXTURE EXCEPTION {e}");
+			}
+			Log($"LASTSTANDFIXTURE OVERALL pass={pass} fail={fail}");
+			Log("HARNESS DONE");
+		}
+
 		// #152 catalog world-boundary reset: dirty every piece
 		// of editor state the acceptance criteria name, run the
 		// reset on an uninitialized state (panel never opened /
@@ -1104,6 +2560,7 @@ namespace MoonlitNeighbors.Common.Debug
 				Set("pendingSetting", 4);
 				Set("pendingPaste", new AiChangeRequest[1]);
 				Set("pendingPreview", "Paste preview (World):");
+				Set("editAccessNoticePending", false);
 				Set("lastSentOperation", "Undo");
 				Set("lastAckSerial", -999);
 				((System.Collections.Generic.List<int>)Get("results"))
@@ -1116,7 +2573,9 @@ namespace MoonlitNeighbors.Common.Debug
 					Category = CreatureCategory.Hostile,
 					Known = true
 				});
-				CatalogClipboard.CopyFrom(0, CreatureCategory.Hostile);
+				AiSettingsSystem.SetSessionTypeRule(123,
+					HostileSetting.Vanilla);
+				CatalogClipboard.CopyFrom(123, CreatureCategory.Hostile);
 				Check("dirty-state-staged",
 					state.SearchFocused && marks.Count == 1 &&
 					CatalogClipboard.Copied.Has);
@@ -1161,10 +2620,26 @@ namespace MoonlitNeighbors.Common.Debug
 						AiMutationSystem.AckSerial);
 				Check("render-caches-invalidated",
 					Get("lastRowQuery") == null &&
-					Get("lastDetailQuery") == null &&
-					Get("lastSearchText") == null &&
+					Get("lastSearchQuery") == null &&
+					!(bool)Get("searchTextBound") &&
+					!(bool)Get("settingButtonsBound") &&
+					(int)Get("lastIndexRevision") == -1 &&
 					(int)Get("lastRowSelected") == -1 &&
 					(int)Get("lastDetailSelected") == -1);
+
+				// Role status is deferred to first open in
+				// the new world, not judged at unload with
+				// the old world's netMode, and consumed
+				// exactly once so same-world reopen keeps
+				// whatever status it already carries.
+				Check("guest-notice-pending-after-reset",
+					(bool)Get("editAccessNoticePending"));
+				state.ConsumeWorldBoundaryNotice();
+				Check("guest-notice-consumed-once",
+					!(bool)Get("editAccessNoticePending"));
+				state.ConsumeWorldBoundaryNotice();
+				Check("guest-notice-not-rearmed-on-reopen",
+					!(bool)Get("editAccessNoticePending"));
 
 				// Idempotent: a second boundary (ClearWorld on
 				// load after OnWorldUnload on exit) is a no-op.
@@ -1268,6 +2743,232 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("SEARCHINPUTFIXTURE EXCEPTION: " + e);
 			}
 			Log($"SEARCHINPUTFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #102 browser performance: drive the pure refresh
+		// decisions through the acceptance sequences --
+		// 600 idle frames search-focused then 600
+		// unfocused, selected last entry of 10k, requiring
+		// zero refilters, row-label rebinds, detail
+		// rebuilds or search-label regenerations -- then
+		// each real change and the unrelated changes that
+		// must not drag other surfaces along. The live rig
+		// pass measures open/search/scroll/closed cost and
+		// p99 on the built panel; this fixture proves the
+		// decision layer those measurements grade.
+		private static void RunBrowserPerfFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"BROWSERPERFFIXTURE PASS {name}"); }
+				else { fail++; Log($"BROWSERPERFFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				// Scroll clamp: last full page, never blanks.
+				Check("scroll-clamp-last-page",
+					CatalogRefresh.ClampScroll(9999, 10000, 12) == 9988 &&
+					CatalogRefresh.ClampScroll(9988, 10000, 12) == 9988 &&
+					CatalogRefresh.ClampScroll(5, 13, 12) == 1 &&
+					CatalogRefresh.ClampScroll(5, 12, 12) == 0 &&
+					CatalogRefresh.ClampScroll(5, 5, 12) == 0 &&
+					CatalogRefresh.ClampScroll(5, 0, 12) == 0 &&
+					CatalogRefresh.ClampScroll(-3, 10000, 12) == 0);
+
+				// Idle simulation, lasts mirroring Refresh.
+				string query = "zombie";
+				int policy = 7, recent = 3, index = 2;
+				int scroll = CatalogRefresh.ClampScroll(
+					9999, 10000, 12);
+				int selected = 9999, selectionVersion = 1;
+				string lastQuery = query, lastRowQuery = query;
+				string lastSearchQuery = query;
+				int lastPolicy = policy, lastRecent = recent;
+				int lastIndex = index, lastScroll = scroll;
+				int lastRowPolicy = policy, lastDetailPolicy = policy;
+				int lastSelectionVersion = selectionVersion;
+				int lastSelected = selected;
+				bool lastSearchFocused = true, searchBound = true;
+				int filters = 0, rowLabels = 0, details = 0;
+				int searchTexts = 0;
+				for (int frame = 0; frame < 1200; frame++)
+				{
+					bool focused = frame < 600;
+					// The one real change: focus drops at
+					// frame 600, costing one search label.
+					bool filter = CatalogRefresh.NeedsFilter(
+						false, false, lastQuery, query, true,
+						null, null, false, lastPolicy, policy,
+						false, lastRecent, recent, lastIndex,
+						index);
+					if (filter)
+					{
+						filters++;
+						lastQuery = query;
+						lastPolicy = policy;
+						lastRecent = recent;
+					}
+					if (CatalogRefresh.NeedsRowLabels(false,
+						filter, lastScroll, scroll,
+						lastRowPolicy, policy, lastRowQuery,
+						query, lastSelectionVersion,
+						selectionVersion, lastIndex, index))
+					{
+						rowLabels++;
+						lastScroll = scroll;
+						lastRowPolicy = policy;
+						lastRowQuery = query;
+						lastSelectionVersion = selectionVersion;
+					}
+					if (CatalogRefresh.NeedsDetail(false,
+						lastSelected, selected,
+						lastDetailPolicy, policy, 0, 0, true,
+						false, false, lastIndex, index))
+					{
+						details++;
+						lastSelected = selected;
+						lastDetailPolicy = policy;
+					}
+					if (CatalogRefresh.NeedsSearchText(
+						lastSearchQuery, lastSearchFocused,
+						query, focused, searchBound))
+					{
+						searchTexts++;
+						lastSearchQuery = query;
+						lastSearchFocused = focused;
+						searchBound = true;
+					}
+					lastIndex = index;
+				}
+				Check("idle-1200-zero-refilter-rebind-detail",
+					filters == 0 && rowLabels == 0 && details == 0);
+				Check("idle-focus-drop-one-search-label",
+					searchTexts == 1);
+
+				// Typing: refilter + rows + search label,
+				// but the selected detail is not rebuilt.
+				Check("typing-skips-detail",
+					CatalogRefresh.NeedsFilter(false, false,
+						query, "zomb", true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					!CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index) &&
+					CatalogRefresh.NeedsSearchText(query, true,
+						"zomb", true, true));
+				// Focus toggle alone: search label only.
+				Check("focus-toggle-search-only",
+					CatalogRefresh.NeedsSearchText(query, false,
+						query, true, true) &&
+					!CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					!CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index));
+				// Selection alone: detail yes, row labels no
+				// (highlight flags flip on recycled rows).
+				Check("selection-only-no-row-labels",
+					!CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll, policy, policy, query,
+						query, selectionVersion,
+						selectionVersion, index, index) &&
+					CatalogRefresh.NeedsDetail(false, selected,
+						42, policy, policy, 0, 0, true, false,
+						false, index, index));
+				// Scroll alone: row labels yes, detail no.
+				Check("scroll-rows-only",
+					CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll - 1, policy, policy,
+						query, query, selectionVersion,
+						selectionVersion, index, index) &&
+					!CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index));
+				// History outside Recent: no refilter.
+				// Inside Recent: refilter.
+				Check("recent-revision-gated-by-filter",
+					!CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent,
+						recent + 1, index, index) &&
+					CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, true, recent,
+						recent + 1, index, index));
+				// Policy outside Changed: no refilter, but
+				// row summaries and detail rebind. Inside
+				// Changed: refilter too.
+				Check("policy-revision-gated-by-filter",
+					!CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy + 1, false, recent,
+						recent, index, index) &&
+					CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, true,
+						policy, policy + 1, false, recent,
+						recent, index, index) &&
+					CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll, policy, policy + 1,
+						query, query, selectionVersion,
+						selectionVersion, index, index) &&
+					CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy + 1, 0, 0,
+						true, false, false, index, index));
+				// Content/language index rebuild: all three.
+				Check("index-rebuild-rebinds-all",
+					CatalogRefresh.NeedsFilter(false, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index + 1) &&
+					CatalogRefresh.NeedsRowLabels(false, false,
+						scroll, scroll, policy, policy, query,
+						query, selectionVersion,
+						selectionVersion, index, index + 1) &&
+					CatalogRefresh.NeedsDetail(false, selected,
+						selected, policy, policy, 0, 0, true,
+						false, false, index, index + 1));
+				// No selection: detail follows only the
+				// empty/non-empty flip, not the query.
+				Check("unselected-detail-empty-flip-only",
+					CatalogRefresh.NeedsDetail(false, -1, -1,
+						policy, policy, 0, 0, false, false,
+						true, index, index) &&
+					!CatalogRefresh.NeedsDetail(false, -1, -1,
+						policy, policy, 0, 0, false, true,
+						true, index, index));
+				// Force and explicit invalidation still win;
+				// first search bind always happens.
+				Check("force-and-invalidation-win",
+					CatalogRefresh.NeedsFilter(true, false,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					CatalogRefresh.NeedsFilter(false, true,
+						query, query, true, null, null, false,
+						policy, policy, false, recent, recent,
+						index, index) &&
+					CatalogRefresh.NeedsSearchText(query, true,
+						query, true, false));
+				// Type index: unknown recent type is absent,
+				// never a scan fallback.
+				Check("type-index-unknown-absent",
+					!CreatureCatalog.TryEntry(-1,
+						out CatalogEntry unknown) &&
+					unknown.Type == 0 &&
+					!CreatureCatalog.TryEntryIndex(-1,
+						out int unknownIndex) &&
+					unknownIndex == -1);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("BROWSERPERFFIXTURE EXCEPTION: " + e);
+			}
+			Log($"BROWSERPERFFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// Idle light seeking fixtures (#149): pure IdleLight
@@ -1453,6 +3154,279 @@ namespace MoonlitNeighbors.Common.Debug
 		// synthetic traits, no NPC instances, so precedence, caps,
 		// the leader floor and safety exclusions are proven without
 		// a live fight. Layers are restored afterwards.
+
+		// #100 fixtures: the panel's displayed rule is the
+		// runtime resolver's rule. Covers the issue conflict
+		// (world All=Vanilla vs server type=Cunning), a
+		// session override, a protected boss, inherited
+		// friendly source, world -> session -> world with no
+		// write, clearing an exception, deliberate-edit Apply
+		// arming, the blank fifth choice, group/friendly-All
+		// Changed detection, preview cache isolation for
+		// eye/bat families, and unsupported identity ids.
+		private static void RunWinningRuleFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"WINNINGRULEFIXTURE PASS {name}"); }
+				else { fail++; Log($"WINNINGRULEFIXTURE FAIL {name}"); }
+			}
+			EnemyTraits Fighter() => new EnemyTraits
+			{
+				Movement = MovementFamily.Ground,
+				Attack = AttackStyle.Contact,
+				Handling = Handling.Steerable,
+				Humanoid = true, LifeMax = 200, Damage = 20
+			};
+			try
+			{
+				AiPolicy.Server.Clear(); AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				// Issue conflict: layer walks fully before kind.
+				AiPolicy.World.All = HostileSetting.Vanilla;
+				AiPolicy.Server.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Cunning });
+				var p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("world-all-vanilla-beats-server-type",
+					p.Released && p.Layer == PolicyLayer.World
+					&& p.SourceKind == PolicySourceKind.All
+					&& InspectPreview.EffectiveHostileLine(p)
+						.Contains("World all rule"));
+				// Session override wins over the world release.
+				AiPolicy.Session.All = HostileSetting.Instinct;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("session-override",
+					!p.Released && p.Tier == Intelligence.Instinct
+					&& p.Layer == PolicyLayer.Session);
+				// Clearing a session type exception falls back
+				// to the session All rule, then to world.
+				AiPolicy.Session.Compile(100, new[] { 42 },
+					new[] { HostileSetting.Tactician });
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				bool exceptionWon = p.Tier == Intelligence.Tactician
+					&& p.SourceKind == PolicySourceKind.Type;
+				AiPolicy.Session.Compile(100, null, null);
+				AiPolicy.Session.All = HostileSetting.Inherit;
+				p = AiPolicy.Resolve(42, 0, Fighter(),
+					Intelligence.Cunning, false, HostileSetting.Inherit);
+				Check("clearing-exception-restores-world",
+					exceptionWon && p.Released
+					&& p.Layer == PolicyLayer.World);
+				// Protected boss: safety clamp named separately.
+				var boss = Fighter();
+				boss.Handling = Handling.Exempt; boss.IsBoss = true;
+				AiPolicy.World.All = HostileSetting.Tactician;
+				p = AiPolicy.Resolve(42, 0, boss,
+					Intelligence.Cunning, true, HostileSetting.Inherit);
+				Check("protected-boss-clamp",
+					p.Released && p.Clamp == PolicyClamp.Exempt
+					&& InspectPreview.EffectiveHostileLine(p)
+						.Contains("safety exclusion"));
+				AiPolicy.World.All = HostileSetting.Inherit;
+				AiPolicy.Server.Clear();
+				// Inherited friendly settings name their source.
+				FriendlyPolicy.WorldTownAll = TownSetting.ShelterOnly;
+				TownSetting town = FriendlyPolicy.EffectiveTownFor(22,
+					out PolicyLayer townLayer,
+					out PolicySourceKind townKind);
+				FriendlyPolicy.SessionTownAll = TownSetting.Vanilla;
+				TownSetting town2 = FriendlyPolicy.EffectiveTownFor(22,
+					out PolicyLayer townLayer2, out _);
+				Check("inherited-friendly-source",
+					town == TownSetting.ShelterOnly
+					&& townLayer == PolicyLayer.World
+					&& townKind == PolicySourceKind.All
+					&& town2 == TownSetting.Vanilla
+					&& townLayer2 == PolicyLayer.Session);
+				FriendlyPolicy.WorldTownAll = TownSetting.Inherit;
+				FriendlyPolicy.SessionTownAll = TownSetting.Inherit;
+				// World -> session -> world with no write: each
+				// scope reloads its own explicit rule, Apply
+				// stays disarmed, revision never moves.
+				int revision = AiPolicy.Revision;
+				int pendingWorld = 0, pendingSession = 2;
+				bool armedAfterSwitch = InspectPreview.CanApplyPending(
+					true, false, pendingWorld, pendingWorld, -1,
+					AiPolicy.Revision)
+					|| InspectPreview.CanApplyPending(
+						true, false, pendingSession, pendingSession,
+						-1, AiPolicy.Revision);
+				Check("scope-switch-no-write",
+					!armedAfterSwitch
+					&& AiPolicy.Revision == revision);
+				// Deliberate-edit arming matrix.
+				Check("apply-arming",
+					!InspectPreview.CanApplyPending(true, false, 0, 2,
+						-1, 7)
+					&& InspectPreview.CanApplyPending(true, false, 0, 2,
+						7, 7)
+					&& !InspectPreview.CanApplyPending(true, false, 0, 2,
+						6, 7)
+					&& !InspectPreview.CanApplyPending(true, false, 2, 2,
+						7, 7)
+					&& !InspectPreview.CanApplyPending(true, true, 0, 2,
+						7, 7));
+				Check("no-blank-fifth-choice",
+					InspectPreview.SettingCount(AiRuleKind.Town) == 4
+					&& InspectPreview.SettingCount(AiRuleKind.Critter) == 4
+					&& InspectPreview.SettingCount(AiRuleKind.Hostile) == 5);
+				// Real index: preview traits, alias, Changed.
+				CreatureCatalog.EnsureIndex();
+				bool hasEye = CreatureCatalog.TryEntry(NPCID.DemonEye,
+					out CatalogEntry eye);
+				Check("eye-preview-flyer",
+					hasEye
+					&& eye.PreviewTraits.Movement == MovementFamily.Fly
+					&& AiPolicy.GroupFor(eye.PreviewTraits)
+						== AiGroup.Flyer);
+				AiPolicy.Session.Groups[(int)AiGroup.Flyer] =
+					HostileSetting.Cunning;
+				Check("changed-sees-group-rule",
+					hasEye && CreatureCatalog.HasExplicitRule(
+						eye.Type, CreatureCategory.Hostile));
+				AiPolicy.Session.Groups[(int)AiGroup.Flyer] =
+					HostileSetting.Inherit;
+				bool hasAlias = CreatureCatalog.TryEntry(
+					NPCID.GreenSlime, out CatalogEntry alias);
+				Check("negative-alias-policy-type",
+					!hasAlias || (alias.IsPolicyAlias
+						&& alias.PolicyType > 0));
+				// Preview classification never primes live cache:
+				// eye/bat probes read Fly, live spawn agrees.
+				TraitClassifier.ClearCache();
+				var probe = new NPC();
+				probe.SetDefaults(NPCID.CaveBat);
+				EnemyTraits preview = TraitClassifier.ClassifyPreview(probe);
+				probe.noGravity = true;
+				EnemyTraits live = TraitClassifier.Classify(probe);
+				Check("bat-preview-live-agree",
+					preview.Movement == MovementFamily.Fly
+					&& live.Movement == MovementFamily.Fly);
+				// Unsupported identities rejected, never thrown.
+				Check("identity-bounds",
+					!AiSettingsSystem.TryIdentity(-1024, out _, out _)
+					&& AiSettingsSystem.TryIdentity(
+						NPCID.GreenSlime, out _, out _)
+					&& !AiSettingsSystem.TryResolveType("", "id:-1024",
+						out _));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("WINNINGRULEFIXTURE EXCEPTION: " + e);
+			}
+			finally
+			{
+				AiPolicy.Server.Clear(); AiPolicy.World.Clear();
+				AiPolicy.Session.Clear();
+				FriendlyPolicy.WorldTownAll = TownSetting.Inherit;
+				FriendlyPolicy.SessionTownAll = TownSetting.Inherit;
+				AiPolicy.BumpRevision();
+			}
+			Log($"WINNINGRULEFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+
+		// #99 fixtures: catalog startup enumerates initialized
+		// samples, never negative slots. Pure sentinel matrix,
+		// then the real first-open build: row count, duplicates,
+		// invalid lookups, fallback probes, warm reopen (no
+		// rebuild), a valid negative variant, a missing mod.
+		// Language switch is not simulated (it would mutate the
+		// rig's culture); the rebuild key is count+language in
+		// EnsureIndex, covered by warm-reopen revision stability.
+		private static void RunCatalogStartFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"CATALOGSTARTFIXTURE PASS {name}"); }
+				else { fail++; Log($"CATALOGSTARTFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				int cap = NPCLoader.NPCCount;
+				Check("sentinel-matrix",
+					!CreatureCatalog.IsSupportedIdentity(-1024, 1, -1024, cap)
+					&& !CreatureCatalog.IsSupportedIdentity(0, 0, 0, cap)
+					&& !CreatureCatalog.IsSupportedIdentity(-3, 1, 1, cap)
+					&& CreatureCatalog.IsSupportedIdentity(-3, 1, -3, cap)
+					&& CreatureCatalog.IsSupportedIdentity(1, 1, 1, cap)
+					&& !CreatureCatalog.IsSupportedIdentity(cap, cap, cap, cap)
+					&& (cap <= NPCID.Count
+						|| !CreatureCatalog.IsSupportedIdentity(
+							NPCID.Count, NPCID.Count + 1, NPCID.Count, cap)));
+				Check("live-variant-identity",
+					CreatureCatalog.LiveIdentity(1, NPCID.GreenSlime)
+						== NPCID.GreenSlime
+					&& CreatureCatalog.LiveIdentity(1, 1) == 1
+					&& CreatureCatalog.LiveIdentity(1, -1024) == 1);
+				Check("missing-mod-unresolved",
+					!AiSettingsSystem.TryResolveType(
+						"NoSuchMod2290", "Nope", out _));
+				// Real first open from a cold index.
+				CreatureCatalog.Invalidate();
+				long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+				var watch = System.Diagnostics.Stopwatch.StartNew();
+				CreatureCatalog.EnsureIndex();
+				watch.Stop();
+				long alloc = GC.GetAllocatedBytesForCurrentThread()
+					- allocBefore;
+				int rows = CreatureCatalog.Count;
+				var seen = new System.Collections.Generic.HashSet<int>();
+				int duplicates = 0, invalid = 0, negatives = 0;
+				for (int i = 0; i < rows; i++)
+				{
+					CatalogEntry e = CreatureCatalog.EntryAt(i);
+					if (!seen.Add(e.Type)) duplicates++;
+					if (e.Type < 0) negatives++;
+					if (e.Type == 0
+						|| e.Type <= NPCID.NegativeIDCount
+						|| !AiSettingsSystem.TryIdentity(e.Type,
+							out string m, out string n)
+						|| !AiSettingsSystem.TryResolveType(m, n,
+							out int r) || r != e.Type)
+						invalid++;
+				}
+				Log($"CATALOGSTARTFIXTURE build rows={rows} negatives={negatives} duplicates={duplicates} invalid={invalid} skipped={CreatureCatalog.LastBuildSkipped} fallbackProbes={CreatureCatalog.LastBuildFallbackProbes} firstOpenMs={watch.ElapsedMilliseconds} allocBytes={alloc} capacity={cap}");
+				Check("real-index-clean",
+					rows > 0 && duplicates == 0 && invalid == 0
+					&& negatives > 0);
+				Check("no-fallback-probes",
+					CreatureCatalog.LastBuildFallbackProbes == 0);
+				bool hasVariant = CreatureCatalog.TryEntry(
+					NPCID.GreenSlime, out CatalogEntry variant);
+				Check("negative-variant-row",
+					hasVariant && variant.IsPolicyAlias
+					&& variant.PolicyType > 0
+					&& CreatureCatalog.LiveIdentity(
+						variant.PreviewRuntimeType, NPCID.GreenSlime)
+						== NPCID.GreenSlime);
+				// Warm reopen: same revision, no rebuild.
+				int revision = CreatureCatalog.IndexRevision;
+				CreatureCatalog.EnsureIndex();
+				Check("warm-reopen-no-rebuild",
+					CreatureCatalog.IndexRevision == revision
+					&& CreatureCatalog.Count == rows);
+				// Hidden entities stay uninspectable (#99).
+				Check("inspect-ignores-hidden",
+					!InspectPreview.IsInspectable(true, true, 0, true)
+					&& !InspectPreview.IsInspectable(false, false, 0, true)
+					&& !InspectPreview.IsInspectable(true, false, 255, true)
+					&& InspectPreview.IsInspectable(true, false, 0, true));
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("CATALOGSTARTFIXTURE EXCEPTION: " + e);
+			}
+			Log($"CATALOGSTARTFIXTURE DONE pass={pass} fail={fail}");
+		}
+
 		private static void RunPolicyFixtures()
 		{
 			int pass = 0, fail = 0;
@@ -2267,21 +4241,23 @@ namespace MoonlitNeighbors.Common.Debug
 						oversize, deltaRevision + 2));
 
 				// Ack carries the current value + authoritative
-				// revision (#77), through the real packet reader
-				// (op 10; the dispatcher already consumed the
-				// packet id). Malformed acks are ignored whole.
+				// revision (#77), through the real ack reader.
+				// HandlePacket gates OpAck to multiplayer
+				// clients (#97), so the rig uses the reader
+				// seam; a forged ack through the dispatcher is
+				// ignored on this dedicated server.
+				// Malformed acks are ignored whole.
 				int ackSerialBefore = AiMutationSystem.AckSerial;
 				using (var ms = new System.IO.MemoryStream())
 				using (var bw = new System.IO.BinaryWriter(ms))
 				{
-					bw.Write((byte)10);
 					bw.Write((byte)MutationResult.StaleRevision);
 					bw.Write(deltaRevision + 50);
 					bw.Write((byte)HostileSetting.Cunning);
 					bw.Flush();
 					ms.Position = 0;
 					using var br = new System.IO.BinaryReader(ms);
-					AiMutationSystem.HandlePacket(br, 0);
+					AiMutationSystem.TryReadAckForTest(br);
 				}
 				Check("ack-current-value",
 					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
@@ -2294,19 +4270,72 @@ namespace MoonlitNeighbors.Common.Debug
 				using (var ms = new System.IO.MemoryStream())
 				using (var bw = new System.IO.BinaryWriter(ms))
 				{
-					bw.Write((byte)10);
 					bw.Write((byte)99); // undefined result
 					bw.Write(deltaRevision + 60);
 					bw.Write((byte)0);
 					bw.Flush();
 					ms.Position = 0;
 					using var br = new System.IO.BinaryReader(ms);
-					AiMutationSystem.HandlePacket(br, 0);
+					AiMutationSystem.TryReadAckForTest(br);
 				}
 				Check("ack-malformed-ignored",
 					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
 					AiMutationSystem.AuthoritativeRevision ==
 						deltaRevision + 50);
+				// Out-of-range current setting / negative
+				// revision acks are malformed too (#97).
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)MutationResult.Applied);
+					bw.Write(deltaRevision + 70);
+					bw.Write((byte)99); // no such setting
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.TryReadAckForTest(br);
+				}
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)MutationResult.Applied);
+					bw.Write(-1); // negative revision
+					bw.Write((byte)0);
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.TryReadAckForTest(br);
+				}
+				Check("ack-out-of-range-ignored",
+					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
+					AiMutationSystem.AuthoritativeRevision ==
+						deltaRevision + 50);
+				// A client-forged OpAck through the dispatcher
+				// is ignored off-client (#97): this rig is a
+				// dedicated server, never an ack recipient.
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					bw.Write((byte)10); // OpAck
+					bw.Write((byte)MutationResult.Applied);
+					bw.Write(deltaRevision + 80);
+					bw.Write((byte)0);
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					AiMutationSystem.HandlePacket(br, 3);
+				}
+				Check("ack-forged-ignored-off-client",
+					AiMutationSystem.AckSerial == ackSerialBefore + 1 &&
+					AiMutationSystem.AuthoritativeRevision ==
+						deltaRevision + 50);
+				// Dedicated server is never a local authority
+				// and a sent edit is denied, not silently
+				// dropped (#97 host-and-play counterpart).
+				Check("dedicated-not-local-authority",
+					!AiMutationSystem.LocalAuthority &&
+					AiMutationSystem.SendUndo() ==
+						MutationResult.Denied);
 
 				// Staged batch commit (#104): final capacity,
 				// duplicates and no-ops are resolved on sparse
@@ -2707,6 +4736,53 @@ namespace MoonlitNeighbors.Common.Debug
 					AiMutation.UndoValidated(5) == MutationResult.Applied &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit);
 
+				// #103: copying an inherited creature is an
+				// empty copy, never a paste of Inherit that
+				// silently clears the destination override.
+				int skeleton = Terraria.ID.NPCID.Skeleton;
+				Check("copy-empty-disabled",
+					!CatalogClipboard.CopyFrom(skeleton,
+						CreatureCategory.Hostile) &&
+					!CatalogClipboard.Copied.Has &&
+					CatalogClipboard.BuildPaste(
+						new[] { eye },
+						new[] { CreatureCategory.Hostile },
+						AiScope.Session, AiPolicy.Revision,
+						skipped) == null &&
+					AiPolicy.Session.ForType(bat)
+						== HostileSetting.Vanilla);
+				// Explicit fields only: a mixed-role copy with
+				// only a Hostile rule sends nothing to a Town
+				// target (no Inherit write for the Town kind).
+				CatalogClipboard.CopyFrom(bat,
+					CreatureCategory.Hostile | CreatureCategory.Town);
+				Check("paste-explicit-fields-only",
+					CatalogClipboard.Copied.Has &&
+					CatalogClipboard.BuildPaste(
+						new[] { guide },
+						new[] { CreatureCategory.Town },
+						AiScope.Session, AiPolicy.Revision,
+						skipped) == null);
+				// The copy names its source layer.
+				CatalogClipboard.CopyFrom(bat, CreatureCategory.Hostile);
+				Check("copy-names-source-layer",
+					CatalogClipboard.DescribeCopy("Cave Bat")
+						.Contains("Cave Bat: Hostile Vanilla (Session layer)"));
+				// Closing cancels a preview (#103): a staged
+				// pending paste does not survive Cancel, so
+				// the first Paste after reopening previews
+				// again instead of applying stale confirmation.
+				var pasteState = new CatalogUIState();
+				var pendingField = typeof(CatalogUIState).GetField(
+					"pendingPaste",
+					System.Reflection.BindingFlags.NonPublic
+					| System.Reflection.BindingFlags.Instance);
+				pendingField.SetValue(pasteState,
+					new AiChangeRequest[1]);
+				pasteState.CancelPendingPaste();
+				Check("paste-preview-cancelled-on-close",
+					pendingField.GetValue(pasteState) == null);
+
 				// Bounded explicit selection (#80): marks are
 				// per type id (modded duplicate names stay
 				// distinct), toggle off, cap at MaxTargets, and
@@ -2830,6 +4906,38 @@ namespace MoonlitNeighbors.Common.Debug
 					AiPolicy.Revision == revisionBeforeApply + 2 &&
 					AiPolicy.Session.ForType(eye) == HostileSetting.Inherit &&
 					AiPolicy.Session.ForType(harpy) == HostileSetting.Inherit);
+
+				// #103 acceptance: an inherited source pasted
+				// onto a customized destination changes
+				// nothing (empty copy, no batch, destination
+				// override and revision untouched), and a
+				// fully unchanged preview is a true no-op
+				// confirm (PreviewIsNoOp), so the panel skips
+				// the batch apply and creates no undo entry.
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Vanilla);
+				int revisionBeforeNoOp = AiPolicy.Revision;
+				Check("paste-inherited-onto-customized",
+					!CatalogClipboard.CopyFrom(skeleton,
+						CreatureCategory.Hostile) &&
+					CatalogClipboard.BuildPaste(
+						new[] { eye },
+						new[] { CreatureCategory.Hostile },
+						AiScope.Session, AiPolicy.Revision,
+						skipped) == null &&
+					AiPolicy.Session.ForType(eye) == HostileSetting.Vanilla &&
+					AiPolicy.Revision == revisionBeforeNoOp);
+				CatalogClipboard.CopyFrom(bat, CreatureCategory.Hostile);
+				var noopBatch = CatalogClipboard.BuildPaste(
+					new[] { eye }, new[] { CreatureCategory.Hostile },
+					AiScope.Session, AiPolicy.Revision, skipped);
+				Check("paste-unchanged-noop",
+					noopBatch != null &&
+					CatalogClipboard.PreviewIsNoOp(noopBatch) &&
+					AiPolicy.Revision == revisionBeforeNoOp);
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Cunning);
+				Check("paste-changed-destination-not-noop",
+					!CatalogClipboard.PreviewIsNoOp(noopBatch));
+				AiSettingsSystem.SetSessionTypeRule(eye, HostileSetting.Inherit);
 
 				// Named tweak set (#178): a slow pursuer and a
 				// skittish critter saved by stable name, plus a
@@ -3266,6 +5374,108 @@ namespace MoonlitNeighbors.Common.Debug
 					AiMutationSystem.TryApplySnapshotForTest(new AiSnapshotData(),
 						AiMutationSystem.SnapshotRevision + 1) &&
 					AiSettingsSystem.StoredRuleCount == 0);
+
+				// Numeric rules travel with the snapshot (#98):
+				// world+session values collect whole, an empty
+				// snapshot clears stale local numeric state, and
+				// re-applying restores value and source layer.
+				AiSettingsSystem.SetWorldNumericRule(slime,
+					NumericAiField.HungerRatePer60Ticks, 2.5f);
+				AiSettingsSystem.SetSessionNumericRule(slime,
+					NumericAiField.PursuitTicks, 600f);
+				bool numericCollected =
+					AiSettingsSystem.TryCollectSnapshot(
+						out AiSnapshotData numericSnapshot) &&
+					numericSnapshot.NumericRules.Count == 2;
+				bool numericCleared =
+					AiMutationSystem.TryApplySnapshotForTest(
+						new AiSnapshotData(),
+						AiMutationSystem.SnapshotRevision + 1) &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.HungerRatePer60Ticks,
+						out ResolvedNumericAiValue clearedHunger) &&
+					clearedHunger.Source != NumericAiSource.World &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.PursuitTicks,
+						out ResolvedNumericAiValue clearedPursuit) &&
+					clearedPursuit.Source != NumericAiSource.Session;
+				Check("numeric-roundtrip", numericCollected &&
+					numericCleared &&
+					AiMutationSystem.TryApplySnapshotForTest(numericSnapshot,
+						AiMutationSystem.SnapshotRevision + 1) &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.HungerRatePer60Ticks,
+						out ResolvedNumericAiValue hunger) &&
+					hunger.Value == 2.5f &&
+					hunger.Source == NumericAiSource.World &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.PursuitTicks,
+						out ResolvedNumericAiValue pursuit) &&
+					pursuit.Value == 600f &&
+					pursuit.Source == NumericAiSource.Session);
+
+				// An invalid numeric value rejects the whole
+				// snapshot: no categorical rule lands either.
+				var badNumeric = new AiSnapshotData();
+				badNumeric.Rules.Add(new AiChangeRequest
+				{
+					Type = guide, Kind = AiRuleKind.Town,
+					Scope = AiScope.World,
+					Setting = (int)TownSetting.Vanilla
+				});
+				var badValues = default(NumericAiValues);
+				badValues.Set(NumericAiField.HungerRatePer60Ticks,
+					new NumericAiValue { IsSet = true, Value = float.NaN });
+				badNumeric.NumericRules.Add(new AiSnapshotNumericRule
+				{
+					Type = slime, Scope = AiScope.World, Values = badValues
+				});
+				Check("numeric-invalid-rejects-whole",
+					!AiMutationSystem.TryApplySnapshotForTest(badNumeric,
+						AiMutationSystem.SnapshotRevision + 1) &&
+					FriendlyPolicy.TownTypeRule(1, guide) ==
+						TownSetting.Inherit &&
+					AiSettingsSystem.TryResolveNumericValue(slime,
+						NumericAiField.HungerRatePer60Ticks,
+						out ResolvedNumericAiValue keptHunger) &&
+					keptHunger.Value == 2.5f &&
+					keptHunger.Source == NumericAiSource.World);
+
+				// A packet truncated inside the numeric section
+				// (or carrying trailing bytes) applies nothing.
+				bool truncatedNumericKeptState;
+				using (var ms = new System.IO.MemoryStream())
+				using (var bw = new System.IO.BinaryWriter(ms))
+				{
+					for (int i = 0; i < 6; i++)
+						bw.Write((byte)0);
+					bw.Write((short)0); // no categorical rules
+					bw.Write((short)1); // promises one numeric rule...
+					bw.Write(slime);
+					bw.Write((byte)AiScope.World);
+					bw.Write((byte)1); // ...one field, then the stream ends
+					bw.Flush();
+					ms.Position = 0;
+					using var br = new System.IO.BinaryReader(ms);
+					var readSnapshot = typeof(AiMutationSystem).GetMethod(
+						"ReadSnapshot",
+						System.Reflection.BindingFlags.NonPublic |
+						System.Reflection.BindingFlags.Static);
+					if (readSnapshot == null)
+						truncatedNumericKeptState = false;
+					else
+					{
+						readSnapshot.Invoke(null, new object[] { br });
+						truncatedNumericKeptState =
+							AiSettingsSystem.TryResolveNumericValue(slime,
+								NumericAiField.HungerRatePer60Ticks,
+								out ResolvedNumericAiValue afterTruncated) &&
+							afterTruncated.Value == 2.5f &&
+							afterTruncated.Source == NumericAiSource.World;
+					}
+				}
+				Check("numeric-truncated-keeps-state",
+					truncatedNumericKeptState);
 			}
 			catch (Exception e)
 			{
@@ -5640,6 +7850,12 @@ namespace MoonlitNeighbors.Common.Debug
 			if (PolicyMode) { RunPolicyFixtures(); return; }
 			if (PressureMode) { RunPressureFixtures(); return; }
 			if (WoundMode) { RunWoundFixtures(); return; }
+			if (LastStandMode) { RunLastStandFixtures(); return; }
+			if (StrikeExitMode) { RunStrikeExitFixtures(); return; }
+			if (ChargeMissMode) { RunChargeMissFixtures(); return; }
+			if (RushGapMode) { RunRushGapFixtures(); return; }
+			if (PhaseYieldMode) { RunPhaseYieldFixtures(); return; }
+			if (StillnessMode) { RunStillnessFixtures(); return; }
 			if (WatchExpiryMode) { RunWatchExpiryFixtures(); return; }
 			if (WatchFacingMode) { RunWatchFacingFixtures(); return; }
 			if (CatalogResetMode) { RunCatalogResetFixtures(); return; }
@@ -5648,6 +7864,12 @@ namespace MoonlitNeighbors.Common.Debug
 			if (DoorChoiceMode) { RunDoorChoiceFixtures(); return; }
 			if (EventWeightMode) { RunEventWeightFixtures(); return; }
 			if (LiveTrialMode) { RunLiveTrialFixtures(); return; }
+			if (BrowserPerfMode) { RunBrowserPerfFixtures(); return; }
+			if (WinningRuleMode) { RunWinningRuleFixtures(); return; }
+			if (CatalogStartMode) { RunCatalogStartFixtures(); return; }
+			if (DoorstepMode) { RunDoorstepFixtures(); return; }
+			if (GrazeMode) { RunGrazeFixtures(); return; }
+			if (PetOutingMode) { RunPetOutingFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }

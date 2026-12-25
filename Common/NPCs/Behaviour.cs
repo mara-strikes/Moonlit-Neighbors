@@ -286,6 +286,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				Array.Clear(FarClaimed, 0, FarClaimed.Length);
 			farStartSlot = 0;
 			ResetPackAlarm();
+			RushGap.Clear(); // #189 reservations die with the world
 		}
 
 		private static void ResetPackAlarm()
@@ -920,11 +921,42 @@ namespace MoonlitNeighbors.Common.NPCs
 		// the active restraint phase came from an explicit
 		// per-type choice (live disable cleans it up); woundHold
 		// means brace-then-hold, never the tired step back.
+		// #188: woundLastStand lengthens brace and recovery
+		// around the one lunge; woundExhausted gives ground
+		// longer instead of lunging.
 		private bool woundPhase;
 		private bool woundHold;
+		private bool woundLastStand;
+		private bool woundExhausted;
 		private int chargeArmedTick;
 		private int chargeDir;
+		private int chargeTarget = -1;
+		// #184 recovery stage: 0 none 1 brake 2 retreat.
+		private int chargeStage;
 		private int contactTick;
+		// Extra-rush reservation (#189): a lunge-bound brace
+		// first reserves the target through RushGap. Held
+		// from brace start to lunge end; pending while
+		// queued (ordinary behaviour meanwhile, polled per
+		// tick). rushTarget is the reserved player, kept
+		// across a target swap so release always finds the
+		// right slot; cleared on invalidation/slot reuse.
+		private bool rushPending;
+		private bool rushHeld;
+		private int rushTarget = -1;
+		private int rushPendingSince;
+		private WoundAction rushAction;
+		private bool rushWoundPhase;
+
+		// Stillness ambush (#186): pose phase/cooldown for
+		// the pure Stillness core. Per-NPC instance state,
+		// cleared on slot reuse like everything above.
+		private StillnessPhase stillnessPhase;
+		private int stillnessUntilTick;
+		private int stillnessCooldownUntilTick;
+		private int stillnessStartTick;
+		private int stillnessHitTick;
+		private Vector2 stillnessAnchor;
 
 		// Slot reuse must never inherit tier/panic/attacker (#37).
 		private void ResetState()
@@ -963,14 +995,37 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastHpFrac = 1f;
 			woundPhase = false;
 			woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 			chargeArmedTick = 0;
 			chargeDir = 0;
+			chargeTarget = -1;
+			chargeStage = 0;
 			contactTick = 0;
+			rushPending = false;
+			rushHeld = false;
+			rushTarget = -1;
+			rushPendingSince = 0;
+			rushWoundPhase = false;
+			stillnessPhase = StillnessPhase.None;
+			stillnessUntilTick = 0;
+			stillnessCooldownUntilTick = 0;
+			stillnessStartTick = 0;
+			stillnessHitTick = 0;
+			stillnessAnchor = Vector2.Zero;
 		}
 
-		public override void SetDefaults(NPC npc) => ResetState();
+		public override void SetDefaults(NPC npc)
+		{
+			ReleaseRush(npc, (int)Main.GameUpdateCount);
+			ResetState();
+		}
 
-		public override void OnSpawn(NPC npc, IEntitySource source) => ResetState();
+		public override void OnSpawn(NPC npc, IEntitySource source)
+		{
+			ReleaseRush(npc, (int)Main.GameUpdateCount);
+			ResetState();
+		}
 
 		public Intelligence Tier => tier;
 		public bool Released => released;
@@ -1106,6 +1161,13 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// #186 early discovery: any real hit stamps the
+			// stillness pose broken at the next update,
+			// whatever the gates below decide about the
+			// wider damage reaction. Stamp only; no attacker
+			// is recorded here.
+			if (damageDone > 0 && stillnessPhase != StillnessPhase.None)
+				stillnessHitTick = (int)Main.GameUpdateCount;
 			// Same gates as the PostAI think, which this path used
 			// to bypass entirely: Calm means no damage reaction,
 			// and ambient enemies do not react against an idle
@@ -1217,6 +1279,9 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// A charging actor despawning frees its rush
+			// reservation (gap still applies, #189).
+			ReleaseRush(npc, (int)Main.GameUpdateCount);
 			bool wasLeader = npc.GetGlobalNPC<MoraleGlobalNPC>().IsLeader ||
 				npc.GetGlobalNPC<RaidNPC>().IsLeader;
 			if (!wasLeader)
@@ -1295,24 +1360,76 @@ namespace MoonlitNeighbors.Common.NPCs
 			int now = (int)Main.GameUpdateCount;
 			contactTick = now;
 			chargeArmedTick = 0;
+			chargeTarget = -1;
 			if (!RestraintEligible(npc, out EnemyTraits traits))
 				return;
-			if (tier < Intelligence.Cunning ||
-				traits.Movement != MovementFamily.Ground ||
-				traits.Attack != AttackStyle.Contact ||
-				restraintPhase != 0 || now < restraintCooldownUntilTick)
-				return;
-			Vector2 away = npc.Center - target.Center;
-			if (away.LengthSquared() < 1f)
-				away = new Vector2(-npc.direction, 0f);
-			away.Normalize();
-			Vector2 side = new Vector2(-away.Y, away.X) * flankSign;
-			restraintAnchor = npc.Center + away * 200f + side * 160f;
+			// Probe each opening before choosing (#185): the
+			// anchor must not be solid, must have ground
+			// support within a short drop (no platform-edge
+			// leap), and must not land on a second player.
+			// Event-only probes, bounded player scan.
+			bool Clear(Vector2 anchor)
+			{
+				int tx = (int)(anchor.X / 16f);
+				int ty = (int)((anchor.Y + npc.height / 2f) / 16f);
+				if (tx < 1 || ty < 1 || tx >= Main.maxTilesX - 1 ||
+					ty >= Main.maxTilesY - 6)
+					return false;
+				Tile at = Main.tile[tx, ty];
+				if (at != null && at.HasTile &&
+					Main.tileSolid[at.TileType])
+					return false;
+				bool support = false;
+				for (int dy = 1; dy <= 4 && !support; dy++)
+				{
+					Tile below = Main.tile[tx, ty + dy];
+					support = below != null && below.HasTile &&
+						(Main.tileSolid[below.TileType] ||
+						Main.tileSolidTop[below.TileType]);
+				}
+				if (!support)
+					return false;
+				for (int i = 0; i < Main.maxPlayers; i++)
+				{
+					Player other = Main.player[i];
+					if (other != null && other.active &&
+						other.whoAmI != target.whoAmI &&
+						Vector2.DistanceSquared(other.Center,
+							anchor) < 140f * 140f)
+						return false;
+				}
+				return true;
+			}
+			bool pilot = tier >= Intelligence.Cunning &&
+				traits.Movement == MovementFamily.Ground &&
+				traits.Attack == AttackStyle.Contact &&
+				restraintPhase == 0 &&
+				now >= restraintCooldownUntilTick;
+			StrikeExitChoice choice = StrikeExit.Decide(true,
+				tier,
+				traits.Movement == MovementFamily.Ground,
+				traits.Attack == AttackStyle.Contact,
+				restraintPhase, now, restraintCooldownUntilTick,
+				pilot && Clear(StrikeExit.Anchor(npc.Center,
+					target.Center, npc.direction, flankSign,
+					StrikeExitChoice.Preferred)),
+				pilot && Clear(StrikeExit.Anchor(npc.Center,
+					target.Center, npc.direction, flankSign,
+					StrikeExitChoice.Flipped)),
+				pilot && Clear(StrikeExit.Anchor(npc.Center,
+					target.Center, npc.direction, flankSign,
+					StrikeExitChoice.Straight)));
+			if (choice == StrikeExitChoice.None)
+				return; // cornered: stays vulnerable, no cooldown spent
+			restraintAnchor = StrikeExit.Anchor(npc.Center,
+				target.Center, npc.direction, flankSign, choice);
 			restraintPhase = 3;
-			restraintUntilTick = now + 45;
-			restraintCooldownUntilTick = now + 240;
+			restraintUntilTick = now + StrikeExit.ExitTicks;
+			restraintCooldownUntilTick =
+				StrikeExit.NextLegalApproach(now);
 			SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-				restraintAnchor, SteerGlobalNPC.MaxWeight, 45, 0f,
+				restraintAnchor, SteerGlobalNPC.MaxWeight,
+				StrikeExit.ExitTicks, 0f,
 				SteerPriority.High, SteerOwner.Behaviour);
 			npc.netUpdate = true;
 		}
@@ -1340,6 +1457,94 @@ namespace MoonlitNeighbors.Common.NPCs
 			return true;
 		}
 
+		// Extra-rush reservation (#189). Only the voluntary
+		// brace-then-lunge is gated: native attacks run
+		// untouched, bosses never pass RestraintEligible,
+		// and panic/flee/Calm return before any request,
+		// so escape is never delayed. A queued enemy keeps
+		// ordinary behaviour and polls; the brace (and its
+		// frozen anchor) starts only on grant, so waiting
+		// never stale-dates the sidestep window and grants
+		// cannot burst -- RushGap serializes holder + gap.
+		private void ReleaseRush(NPC npc, int now)
+		{
+			if (rushTarget >= 0 && (rushPending || rushHeld))
+				RushGap.Release(rushTarget, npc.whoAmI, now);
+			rushPending = false;
+			rushHeld = false;
+			rushTarget = -1;
+		}
+
+		private static int RushReserveTicks(WoundAction action,
+			bool woundPhase) =>
+			(woundPhase ? WoundResponse.BraceTicksFor(action)
+				: 45) + WoundResponse.CommitTicksFor(action);
+
+		// Brace start for a granted rush: same steer,
+		// weights and timing as the pre-#189 sites.
+		private void StartRushBrace(NPC npc, Player target,
+			int now, WoundAction action, bool wound)
+		{
+			woundPhase = wound;
+			woundHold = false;
+			woundLastStand =
+				action == WoundAction.LastStand;
+			woundExhausted = false;
+			restraintAnchor = target.Center;
+			int braceTicks = wound
+				? WoundResponse.BraceTicksFor(action) : 45;
+			restraintPhase = 1;
+			restraintUntilTick = now + braceTicks;
+			if (!wound)
+				restraintCooldownUntilTick = now + 420;
+			float dist = Vector2.Distance(
+				npc.Center, target.Center);
+			SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+				target.Center, SteerGlobalNPC.MaxWeight,
+				braceTicks, Math.Max(dist, 90f),
+				SteerPriority.High, SteerOwner.Behaviour);
+			rushPending = false;
+			rushHeld = true;
+			rushTarget = target.whoAmI;
+			npc.netUpdate = true;
+		}
+
+		// True when the brace started this tick. Queued
+		// records the pending rush for the per-tick poll;
+		// denied consumes the episode (ordinary behaviour).
+		private bool RequestRush(NPC npc, Player target,
+			int now, WoundAction action, bool wound)
+		{
+			RushVerdict verdict = RushGap.TryRequest(
+				target.whoAmI, npc.whoAmI, now,
+				RushReserveTicks(action, wound));
+			if (verdict == RushVerdict.Granted)
+			{
+				StartRushBrace(npc, target, now, action, wound);
+				return true;
+			}
+			if (verdict == RushVerdict.Queued)
+			{
+				// Re-polls keep the original wait start:
+				// expiry bounds the whole wait, not each poll.
+				if (!rushPending || rushTarget != target.whoAmI)
+					rushPendingSince = now;
+				rushPending = true;
+				rushHeld = false;
+				rushTarget = target.whoAmI;
+				rushAction = action;
+				rushWoundPhase = wound;
+			}
+			else
+			{
+				// Denied (queue full): no pending rush.
+				rushPending = false;
+				rushHeld = false;
+				rushTarget = -1;
+			}
+			return false;
+		}
+
 		// Per-tick but field-cheap: velocity/hp reads only,
 		// steer orders on phase changes. Runs before the
 		// 20-tick think so a charge pass is actually seen.
@@ -1355,19 +1560,28 @@ namespace MoonlitNeighbors.Common.NPCs
 				// wound reaction (#157).
 				restraintPhase = 0;
 				chargeArmedTick = 0;
+				chargeTarget = -1;
+				chargeStage = 0;
+				ReleaseRush(npc, now);
 				woundPhase = false;
 				woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 				lastHpFrac = hpFrac;
 				return;
 			}
 			// Live disable of the #157 experiment cleans up a
 			// choice-driven phase mid-flight; the inherited
 			// restraint phases are existing behaviour and finish.
-			if (woundPhase && !WoundResponse.Enabled)
+			if ((woundPhase || (rushPending && rushWoundPhase)) &&
+				!WoundResponse.Enabled)
 			{
 				restraintPhase = 0;
+				ReleaseRush(npc, now);
 				woundPhase = false;
 				woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Behaviour);
 				lastHpFrac = hpFrac;
 				return;
@@ -1376,6 +1590,35 @@ namespace MoonlitNeighbors.Common.NPCs
 			if (WoundResponse.Rearmed(hpFrac))
 				woundEpisodeDone = false;
 
+			// Queued rush poll (#189): ordinary behaviour
+			// ran meanwhile; grant starts the brace now.
+			// Target swap, a vanished target, or a wait past
+			// expiry invalidates the pending rush instead of
+			// firing it stale. Denied after expiry is the
+			// same consumption. Falling through on Queued
+			// keeps native AI and charge-miss reads live.
+			if (rushPending && restraintPhase == 0)
+			{
+				if (target == null ||
+					target.whoAmI != rushTarget ||
+					now - rushPendingSince >=
+						RushGapGate.WaitExpiryTicks)
+				{
+					ReleaseRush(npc, now);
+				}
+				else if (RequestRush(npc, target, now,
+					rushAction, rushWoundPhase))
+				{
+					lastHpFrac = hpFrac;
+					return;
+				}
+				else if (!rushPending)
+				{
+					// Denied: episode consumed.
+					rushTarget = -1;
+				}
+			}
+
 			// Phase progression (#157/#188): brace, then the
 			// committed lunge or the tired step back. One
 			// episode per wounding; healing re-arms it.
@@ -1383,6 +1626,22 @@ namespace MoonlitNeighbors.Common.NPCs
 			{
 				if (now < restraintUntilTick)
 					return;
+				if (restraintPhase == 3 && chargeStage == 1 &&
+					target != null)
+				{
+					// Brake spent (#184): one retreat step,
+					// then ordinary AI resumes. The counter
+					// window is brake + retreat together.
+					chargeStage = 2;
+					restraintUntilTick = now +
+						ChargeMiss.RetreatTicks;
+					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
+						target.Center, SteerGlobalNPC.MaxWeight,
+						ChargeMiss.RetreatTicks, 0f,
+						SteerPriority.High, SteerOwner.Behaviour);
+					npc.netUpdate = true;
+					return;
+				}
 				if (restraintPhase == 1 && woundHold && target != null)
 				{
 					// Brace over, hold ground (#157): keep the
@@ -1402,37 +1661,58 @@ namespace MoonlitNeighbors.Common.NPCs
 				if (restraintPhase == 1 && target != null)
 				{
 					// Brace over: lunge at the last seen point
-					// (anchor frozen at brace start), or, for
-					// the exhausted, give ground instead.
+					// (anchor frozen at brace start, so a
+					// sidestep during the brace works), or,
+					// for the exhausted, give ground instead
+					// for longer (#188 shortened pursuit).
 					bool lunge = restraintAnchor != Vector2.Zero;
+					int commitTicks = lunge
+						? WoundResponse.CommitTicksFor(woundLastStand
+							? WoundAction.LastStand
+							: WoundAction.Berserk)
+						: woundExhausted
+							? WoundResponse.ExhaustedGiveGroundTicks
+							: 55;
 					restraintPhase = lunge ? 2 : 3;
-					restraintUntilTick = now + (lunge ? 35 : 55);
+					restraintUntilTick = now + commitTicks;
 					if (lunge)
 						SteerGlobalNPC.SetSteer(npc, SteerMode.BiasToward,
-							restraintAnchor, SteerGlobalNPC.MaxWeight, 35,
-							0f, SteerPriority.High, SteerOwner.Behaviour);
+							restraintAnchor, SteerGlobalNPC.MaxWeight,
+							commitTicks, 0f, SteerPriority.High,
+							SteerOwner.Behaviour);
 					else
 						SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-							target.Center, 0.30f, 55, 0f,
+							target.Center, 0.30f, commitTicks, 0f,
 							SteerPriority.High, SteerOwner.Behaviour);
 					npc.netUpdate = true;
 					return;
 				}
-				// Lunge/recovery spent: longer recovery after a
-				// lunge is the punish window (#188).
+				// Lunge spent: recovery is the punish window,
+				// longest after a last-stand lunge (#188).
 				if (restraintPhase == 2 && target != null)
 				{
+					int recoveryTicks = WoundResponse.RecoveryTicksFor(
+						woundLastStand
+							? WoundAction.LastStand
+							: WoundAction.Berserk);
 					restraintPhase = 3;
-					restraintUntilTick = now + 60;
+					// Rush spent: release starts the #189 gap
+					// before the next grant around this player.
+					ReleaseRush(npc, now);
+					restraintUntilTick = now + recoveryTicks;
 					SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-						target.Center, 0.28f, 60, 0f,
+						target.Center, 0.28f, recoveryTicks, 0f,
 						SteerPriority.High, SteerOwner.Behaviour);
 					npc.netUpdate = true;
 					return;
 				}
 				restraintPhase = 0;
+				chargeStage = 0;
+				ReleaseRush(npc, now);
 				woundPhase = false;
 				woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
 				restraintCooldownUntilTick =
 					Math.Max(restraintCooldownUntilTick, now + 180);
 			}
@@ -1453,7 +1733,9 @@ namespace MoonlitNeighbors.Common.NPCs
 					lastHpFrac, hpFrac, woundEpisodeDone,
 					mandatoryRetreat: false, leaderDied: false,
 					perceivedTarget: target != null,
-					safetyActive: false);
+					safetyActive: false,
+					grounded: traits.Movement ==
+						MovementFamily.Ground);
 				if (action == WoundAction.None)
 				{
 					// Off, or Flee/Berserk with no perceived
@@ -1492,17 +1774,38 @@ namespace MoonlitNeighbors.Common.NPCs
 					}
 					else
 					{
-						// Berserk braces, then commits toward
-						// the perceived point frozen here;
-						// Hold braces, then holds range.
+						// Berserk / LastStand brace, then commit
+						// toward the perceived point frozen at
+						// brace start (sidestepping the brace
+						// works), gated by the #189 rush
+						// reservation: queued enemies keep
+						// ordinary behaviour until granted.
+						// Hold braces, then holds range;
+						// Exhausted braces with no anchor,
+						// then gives ground -- neither is a
+						// rush, so neither reserves. LastStand's
+						// brace is longer.
+						if (WoundResponse.IsLunge(action) &&
+							target != null)
+						{
+							RequestRush(npc, target, now,
+								action, wound: true);
+						}
+						else
+						{
 						woundPhase = true;
 						woundHold =
 							action == WoundAction.HoldGround;
-						restraintAnchor = woundHold
+						woundLastStand =
+							action == WoundAction.LastStand;
+						woundExhausted =
+							action == WoundAction.Exhausted;
+						restraintAnchor = woundHold || woundExhausted
 							? Vector2.Zero : target.Center;
+						int braceTicks =
+							WoundResponse.BraceTicksFor(action);
 						restraintPhase = 1;
-						restraintUntilTick =
-							now + WoundResponse.BraceTicks;
+						restraintUntilTick = now + braceTicks;
 						float braceDist = target != null
 							? Vector2.Distance(npc.Center, target.Center)
 							: 90f;
@@ -1510,10 +1813,11 @@ namespace MoonlitNeighbors.Common.NPCs
 							SteerGlobalNPC.SetSteer(npc,
 								SteerMode.HoldRange, target.Center,
 								SteerGlobalNPC.MaxWeight,
-								WoundResponse.BraceTicks,
+								braceTicks,
 								Math.Max(braceDist, 90f),
 								SteerPriority.High,
 								SteerOwner.Behaviour);
+						}
 					}
 					npc.netUpdate = true;
 					lastHpFrac = hpFrac;
@@ -1536,7 +1840,18 @@ namespace MoonlitNeighbors.Common.NPCs
 						PanicMode.Frenzy ||
 					(tier == Intelligence.Instinct &&
 					 Main.rand.NextFloat() < 0.5f);
-				restraintAnchor = berserk ? target.Center : Vector2.Zero;
+				// Lunge-bound inherited brace reserves the
+				// target first (#189); the hold-ground brace
+				// is not a rush and stays ungated.
+				if (berserk)
+				{
+					RequestRush(npc, target, now,
+						WoundAction.Berserk, wound: false);
+					npc.netUpdate = true;
+					lastHpFrac = hpFrac;
+					return;
+				}
+				restraintAnchor = Vector2.Zero;
 				restraintPhase = 1;
 				restraintUntilTick = now + 45;
 				restraintCooldownUntilTick = now + 420;
@@ -1551,44 +1866,208 @@ namespace MoonlitNeighbors.Common.NPCs
 			}
 			lastHpFrac = hpFrac;
 
-			// Missed charge (#184): fast committed pass at the
-			// target, no contact, then past or stalled. Brake
-			// and step back; native momentum already finished.
-			if (target == null || now < restraintCooldownUntilTick ||
-				traits.Attack != AttackStyle.Contact)
+			// Missed charge (#184): pure ChargeMiss core arms
+			// on a fast committed ground pass and resolves
+			// hit / knockback / two-target / wall / clean
+			// miss. Recovery is a visible brake (hold the
+			// missed range, desired velocity ~0) then one
+			// retreat step; native momentum already finished
+			// and no timer, defense or attack changes.
+			if (target == null)
+			{
+				chargeArmedTick = 0;
+				chargeTarget = -1;
 				return;
+			}
 			float dx = target.Center.X - npc.Center.X;
-			float distTo = Math.Abs(dx);
+			float dy = npc.Center.Y - target.Center.Y;
 			if (chargeArmedTick == 0)
 			{
-				if (distTo < 340f && distTo > 40f &&
-					Math.Sign(npc.velocity.X) == Math.Sign(dx) &&
-					Math.Abs(npc.velocity.X) > 4.2f &&
-					Math.Abs(npc.Center.Y - target.Center.Y) < 90f)
+				if (ChargeMiss.ShouldArm(
+					traits.Movement == MovementFamily.Ground,
+					traits.Attack == AttackStyle.Contact,
+					dx, dy, npc.velocity.X, now,
+					restraintCooldownUntilTick))
 				{
 					chargeArmedTick = now;
 					chargeDir = Math.Sign(dx);
+					chargeTarget = target.whoAmI;
 				}
 				return;
 			}
-			bool passed = Math.Sign(dx) != chargeDir && distTo > 30f;
-			bool stalled = Math.Abs(npc.velocity.X) < 1.2f;
-			bool contacted = now - contactTick < 45;
-			if (now - chargeArmedTick > 90 || contacted)
-			{
-				chargeArmedTick = 0;
+			ChargeMissOutcome outcome = ChargeMiss.Evaluate(
+				chargeArmedTick, chargeDir, chargeTarget,
+				target.whoAmI, now, dx, dy, npc.velocity.X,
+				contactTick, lastAttackerTick);
+			if (outcome == ChargeMissOutcome.Tracking)
 				return;
-			}
-			if ((passed || stalled) && distTo < 380f)
+			chargeArmedTick = 0;
+			chargeTarget = -1;
+			if (outcome != ChargeMissOutcome.Recover)
+				return;
+			restraintPhase = 3;
+			chargeStage = 1;
+			restraintUntilTick = now + ChargeMiss.BrakeTicks;
+			restraintCooldownUntilTick =
+				ChargeMiss.NextLegalCharge(now);
+			float brakeDist = Vector2.Distance(
+				npc.Center, target.Center);
+			SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
+				target.Center, SteerGlobalNPC.MaxWeight,
+				ChargeMiss.BrakeTicks, Math.Max(brakeDist, 30f),
+				SteerPriority.High, SteerOwner.Behaviour);
+			npc.netUpdate = true;
+		}
+
+		// Local terrain patch for #186: a solid tile
+		// against either side of the body (the cover it
+		// pauses against) with ground support below.
+		// Bounded tile reads at the NPC's own cell only;
+		// no scan, no light sampling.
+		private static bool StillnessCoverAdjacent(NPC npc)
+		{
+			int tx = (int)(npc.Center.X / 16f);
+			int ty = (int)(npc.Center.Y / 16f);
+			if (tx < 2 || ty < 1 || tx >= Main.maxTilesX - 2 ||
+				ty >= Main.maxTilesY - 3)
+				return false;
+			bool Solid(int x, int y)
 			{
-				chargeArmedTick = 0;
-				restraintPhase = 3;
-				restraintUntilTick = now + 50;
-				restraintCooldownUntilTick = now + 300;
-				SteerGlobalNPC.SetSteer(npc, SteerMode.BiasAway,
-					target.Center, SteerGlobalNPC.MaxWeight, 50, 0f,
-					SteerPriority.High, SteerOwner.Behaviour);
-				npc.netUpdate = true;
+				Tile t = Main.tile[x, y];
+				return t != null && t.HasTile &&
+					Main.tileSolid[t.TileType];
+			}
+			bool side = Solid(tx - 1, ty) || Solid(tx + 1, ty) ||
+				Solid(tx - 2, ty) || Solid(tx + 2, ty);
+			if (!side)
+				return false;
+			int feet = (int)((npc.Center.Y + npc.height / 2f) / 16f);
+			for (int dy = 0; dy <= 2; dy++)
+			{
+				Tile below = Main.tile[tx, feet + dy];
+				if (below != null && below.HasTile &&
+					(Main.tileSolid[below.TileType] ||
+					Main.tileSolidTop[below.TileType]))
+					return true;
+			}
+			return false;
+		}
+
+		// Stillness ambush (#186): think-tick starts, then
+		// per-tick break checks while posed. Default off:
+		// with the switch off and no live pose this returns
+		// before any classification or probing. The pose
+		// is steer-only (HoldRange on its own anchor); the
+		// sprite is never hidden, faded or made
+		// untargetable, and pursuit after the cue is
+		// ordinary vanilla AI with no bonus of any kind.
+		private void UpdateStillness(NPC npc, int now)
+		{
+			if (stillnessPhase == StillnessPhase.None &&
+				(now + npc.whoAmI) % ThinkInterval != 0)
+				return;
+			var config =
+				ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			bool enabled = config != null &&
+				config.StillnessAmbushEnabled;
+			if (stillnessPhase == StillnessPhase.None && !enabled)
+				return;
+			EnsureTier(npc);
+			EnemyTraits traits = TraitClassifier.Classify(npc);
+			Player target = TargetPlayer(npc);
+			bool isRaid = npc.GetGlobalNPC<RaidNPC>().IsRaid;
+			bool eligible = BehaviourSystem.Usable(npc) &&
+				!released && tier >= Intelligence.Cunning &&
+				traits.Movement == MovementFamily.Ground &&
+				traits.Attack == AttackStyle.Contact &&
+				traits.Handling != Handling.Exempt &&
+				traits.Handling != Handling.AmbientOnly &&
+				!traits.IsSegment && !traits.IsEventEnemy &&
+				!traits.IsBoss && !traits.IsCritter &&
+				Panic == PanicMode.None &&
+				!npc.GetGlobalNPC<MoraleGlobalNPC>().IsFleeing &&
+				restraintPhase == 0 &&
+				(target == null || isRaid ||
+					(!MoraleSystem.IsPlayerIdle(target.whoAmI) &&
+					target.GetModPlayer<MoonlitNeighborsPlayer>()
+						.TargetWeight >= 0.3f));
+			bool lightPresent = Affinities.TryCachedLightAt(
+				npc.Center, out float light);
+			StillnessStep step = Stillness.Evaluate(
+				new StillnessInput
+				{
+					Enabled = enabled,
+					CalmLevel = config != null &&
+						config.Level == MoonlitNeighborsLevel.Calm,
+					Server = Main.netMode !=
+						NetmodeID.MultiplayerClient,
+					Eligible = eligible,
+					VanillaReleased = released,
+					HasTarget = target != null,
+					TargetDistance = target == null ? 0f :
+						Vector2.Distance(npc.Center, target.Center),
+					CoverAdjacent = StillnessCoverAdjacent(npc),
+					LightPresent = lightPresent,
+					LightValue = light,
+					HitSinceStart =
+						stillnessPhase != StillnessPhase.None &&
+						stillnessHitTick != 0 &&
+						stillnessHitTick >= stillnessStartTick,
+					Phase = stillnessPhase,
+					PhaseUntilTick = stillnessUntilTick,
+					Now = now,
+					CooldownUntilTick = stillnessCooldownUntilTick,
+				});
+			stillnessPhase = step.Phase;
+			stillnessUntilTick = step.PhaseUntilTick;
+			stillnessCooldownUntilTick = step.CooldownUntilTick;
+			switch (step.Action)
+			{
+				case StillnessAction.StartHold:
+					stillnessAnchor = npc.Center;
+					stillnessStartTick = now;
+					stillnessHitTick = 0;
+					if (!SteerGlobalNPC.SetSteer(npc,
+						SteerMode.HoldRange, stillnessAnchor,
+						SteerGlobalNPC.MaxWeight,
+						Stillness.HoldTicks, 0f,
+						SteerPriority.High, SteerOwner.Behaviour))
+					{
+						// Steer refused (perception/policy):
+						// no pose without the hold.
+						stillnessPhase = StillnessPhase.None;
+						stillnessUntilTick = 0;
+						stillnessCooldownUntilTick = now + 60;
+					}
+					else
+						npc.netUpdate = true;
+					break;
+				case StillnessAction.StartCue:
+					// Slight native turn + one short step
+					// toward the target: the readable cue
+					// before ordinary pursuit.
+					if (target != null)
+					{
+						float dx = target.Center.X - npc.Center.X;
+						if (dx != 0f)
+							npc.direction = Math.Sign(dx);
+						SteerGlobalNPC.SetSteer(npc,
+							SteerMode.BiasToward,
+							npc.Center + new Vector2(
+								Math.Sign(dx) * 48f, 0f),
+							0.18f, Stillness.CueTicks, 0f,
+							SteerPriority.High,
+							SteerOwner.Behaviour);
+					}
+					npc.netUpdate = true;
+					break;
+				case StillnessAction.Break:
+				case StillnessAction.Pursue:
+					SteerGlobalNPC.ClearSteer(npc,
+						SteerOwner.Behaviour);
+					stillnessAnchor = Vector2.Zero;
+					npc.netUpdate = true;
+					break;
 			}
 		}
 
@@ -1598,6 +2077,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			int now = (int)Main.GameUpdateCount;
 			UpdateRestraint(npc, now);
+			UpdateStillness(npc, now);
 			if ((now + npc.whoAmI) % ThinkInterval != 0)
 				return;
 			if (!BehaviourSystem.Usable(npc))

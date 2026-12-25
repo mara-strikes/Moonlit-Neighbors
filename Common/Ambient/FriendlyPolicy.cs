@@ -141,33 +141,61 @@ namespace MoonlitNeighbors.Common.Ambient
 		// a session All rule beats a world per-type rule, and a
 		// world All rule beats a server per-type rule. Collapsing
 		// per-type rules across layers first would invert both.
-		public static TownSetting EffectiveTownFor(int type)
+		public static TownSetting EffectiveTownFor(int type) =>
+			EffectiveTownFor(type, out _, out _);
+
+		// Source-reporting form (#100): the panel names the
+		// layer and kind that actually won, not just the value.
+		public static TownSetting EffectiveTownFor(int type,
+			out PolicyLayer sourceLayer, out PolicySourceKind sourceKind)
 		{
 			for (int layer = 2; layer >= 0; layer--)
 			{
 				TownSetting perType = TownTypeRule(layer, type);
+				sourceLayer = (PolicyLayer)(layer + 1);
 				if (perType != TownSetting.Inherit)
+				{
+					sourceKind = PolicySourceKind.Type;
 					return perType;
+				}
 				TownSetting all = layer == 2 ? SessionTownAll
 					: layer == 1 ? WorldTownAll : ServerTownAll;
 				if (all != TownSetting.Inherit)
+				{
+					sourceKind = PolicySourceKind.All;
 					return all;
+				}
 			}
+			sourceLayer = PolicyLayer.None;
+			sourceKind = PolicySourceKind.Inherited;
 			return TownSetting.FullReactions; // designed default
 		}
 
-		public static CritterSetting EffectiveCritterFor(int type)
+		public static CritterSetting EffectiveCritterFor(int type) =>
+			EffectiveCritterFor(type, out _, out _);
+
+		public static CritterSetting EffectiveCritterFor(int type,
+			out PolicyLayer sourceLayer, out PolicySourceKind sourceKind)
 		{
 			for (int layer = 2; layer >= 0; layer--)
 			{
 				CritterSetting perType = CritterTypeRule(layer, type);
+				sourceLayer = (PolicyLayer)(layer + 1);
 				if (perType != CritterSetting.Inherit)
+				{
+					sourceKind = PolicySourceKind.Type;
 					return perType;
+				}
 				CritterSetting all = layer == 2 ? SessionCritterAll
 					: layer == 1 ? WorldCritterAll : ServerCritterAll;
 				if (all != CritterSetting.Inherit)
+				{
+					sourceKind = PolicySourceKind.All;
 					return all;
+				}
 			}
+			sourceLayer = PolicyLayer.None;
+			sourceKind = PolicySourceKind.Inherited;
 			return CritterSetting.FullReactions; // designed default
 		}
 

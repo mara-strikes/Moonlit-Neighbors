@@ -112,8 +112,16 @@ namespace MoonlitNeighbors.Common.UI
 			if (Main.dedServ || state == null)
 				return;
 			CreatureCatalog.EnsureIndex();
+			// A preview from a previous open is stale (#103):
+			// the first Paste after reopening previews again
+			// instead of applying the old confirmation.
+			state.CancelPendingPaste();
 			state.BlurSearch();
 			state.Refresh(true);
+			// First open after a world boundary (or load):
+			// role status is judged now, in the new world,
+			// not at unload in the old one (#152).
+			state.ConsumeWorldBoundaryNotice();
 			userInterface.SetState(state);
 			open = true;
 		}
@@ -137,7 +145,10 @@ namespace MoonlitNeighbors.Common.UI
 		public void Close()
 		{
 			// Blur first: a closed panel must not keep owning
-			// text entry (or reopen still focused).
+			// text entry (or reopen still focused). Closing
+			// (including Escape) also cancels any paste
+			// preview (#103): no confirmation survives it.
+			state?.CancelPendingPaste();
 			state?.BlurSearch();
 			Terraria.GameInput.PlayerInput.WritingText = false;
 			userInterface?.SetState(null);
@@ -222,8 +233,13 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			if (best == null)
 				return;
-			RecentCreatures.Record(best.type, true, (int)Main.GameUpdateCount);
-			OpenForType(best.type, TraitClassifier.Classify(best),
+			// Variant identity (#99): a negative vanilla
+			// variant records/opens as its netID, matching
+			// its catalog row, not the shared base type.
+			int identity = CreatureCatalog.LiveIdentity(
+				best.type, best.netID);
+			RecentCreatures.Record(identity, true, (int)Main.GameUpdateCount);
+			OpenForType(identity, TraitClassifier.Classify(best),
 				best.aiStyle);
 		}
 
@@ -274,13 +290,13 @@ namespace MoonlitNeighbors.Common.UI
 			int type = trial.Type;
 			var kind = (AiRuleKind)trial.Kind;
 			int prior = trial.PriorSetting;
-			if (!trial.Revert(CurrentTrialSetting()))
+			if (!trial.Revert(CurrentTrialSetting(), () => ApplyTrialRevert(type, kind, prior)))
 			{
-				Main.NewText("Trial ended: " + name +
-					" was changed after the trial started.");
+				Main.NewText(trial.Active
+					? "Could not restore " + name + ". Keep the current rule or free a rule slot and retry Revert."
+					: "Trial ended: " + name + " was changed after the trial started.");
 				return;
 			}
-			ApplyTrialRevert(type, kind, prior);
 			Main.NewText("Trial reverted: " + name + " back to " +
 				InspectPreview.SettingLabel(kind, prior) + ".");
 		}
@@ -309,18 +325,12 @@ namespace MoonlitNeighbors.Common.UI
 			int delta = unchecked((int)(now - lastTrialTick));
 			lastTrialTick = now;
 			string name = trialName;
-			int type = trial.Type;
 			var kind = (AiRuleKind)trial.Kind;
-			int prior = trial.PriorSetting;
 			LiveTrial.TickResult result =
 				trial.Tick(delta, CurrentTrialSetting());
 			if (result == LiveTrial.TickResult.ExpiredRevert)
 			{
-				ApplyTrialRevert(type, kind, prior);
-				Main.NewText("Trial ended: " + name +
-					" back to " +
-					InspectPreview.SettingLabel(kind, prior) +
-					".");
+				RevertTrial();
 			}
 			else if (result == LiveTrial.TickResult.Superseded)
 			{
@@ -342,10 +352,10 @@ namespace MoonlitNeighbors.Common.UI
 		// mutation path as every other edit, at session
 		// scope only: a trial never writes the world layer,
 		// which stays opt-in through the scope selector.
-		private void ApplyTrialRevert(int type, AiRuleKind kind,
+		private bool ApplyTrialRevert(int type, AiRuleKind kind,
 			int priorSetting)
 		{
-			AiMutation.Apply(new AiChangeRequest
+			MutationResult result = AiMutation.Apply(new AiChangeRequest
 			{
 				Type = type,
 				Kind = kind,
@@ -355,6 +365,7 @@ namespace MoonlitNeighbors.Common.UI
 			}, Main.myPlayer);
 			if (open)
 				state?.Refresh(true);
+			return result == MutationResult.Applied;
 		}
 
 		public override void ModifyInterfaceLayers(List<GameInterfaceLayer> layers)
@@ -448,6 +459,11 @@ namespace MoonlitNeighbors.Common.UI
 		private bool hasSelection;
 		private AiScope scope = AiScope.Session; // session is the safe default (#79)
 		private int pendingSetting;
+		// Policy revision at the last deliberate setting
+		// click (#100); -1 = no edit armed. Apply/Try stay
+		// disabled until this matches the live revision
+		// and pending differs from the scope's explicit rule.
+		private int editRevision = -1;
 		// Built paste awaiting confirm (#103): the first Paste
 		// press only previews it, the second press applies it.
 		// Any selection, scope or copy change drops it.
@@ -473,9 +489,29 @@ namespace MoonlitNeighbors.Common.UI
 		private int lastDetailSelected = -1;
 		private int lastDetailRevision = -1;
 		private AiScope lastDetailScope = AiScope.Session;
-		private string lastDetailQuery;
-		private bool lastDetailSearchFocused;
-		private string lastSearchText;
+		private bool lastDetailEmpty;
+		private int lastIndexRevision = -1;
+		private string lastSearchQuery;
+		private bool lastSearchFocused;
+		private bool searchTextBound;
+		// Setting-button labels last bound (#102): the
+		// static label sets only change with category or
+		// protected/limited state, so RefreshDetail does
+		// not rewrite them on every detail rebuild.
+		private CreatureCategory lastSettingCategory;
+		private bool lastSettingBlocked;
+		private bool settingButtonsBound;
+		private int lastSettingPending = -1;
+		private bool lastSettingCanApply;
+		// Guest read-only notice owed on the first open
+		// after load / a world boundary (#152). Deferred
+		// because netMode at unload still describes the
+		// world being left: showing it there would carry
+		// the old role's status into the next world, and
+		// the reset's status clear wiped it anyway.
+		// Same-world reopen never re-arms it, so a status
+		// verdict survives deliberate reopen as before.
+		private bool editAccessNoticePending = true;
 		// Host acknowledgement tracking (#79): the operation
 		// awaiting an ack, and the last ack serial consumed,
 		// so "sent" is replaced by the host's actual verdict.
@@ -486,9 +522,9 @@ namespace MoonlitNeighbors.Common.UI
 		private static readonly string[] FilterNames =
 			{ "All", "Recent", "Changed", "Hostile", "Town", "Critter" };
 		private static readonly string[] TownSettingLabels =
-			{ "Inherit", "Vanilla", "Shelter", "Full", "" };
+			{ "Inherit", "Vanilla", "Shelter", "Full" };
 		private static readonly string[] CritterSettingLabels =
-			{ "Inherit", "Vanilla", "Warn", "Full", "" };
+			{ "Inherit", "Vanilla", "Warn", "Full" };
 		private static readonly string[] HostileSettingLabels =
 			{ "Inherit", "Vanilla", "Instinct", "Cunning", "Tact." };
 
@@ -513,6 +549,7 @@ namespace MoonlitNeighbors.Common.UI
 			liveAiStyle = 0;
 			scope = AiScope.Session;
 			pendingSetting = 0;
+			editRevision = -1;
 			pasteSelection.Clear();
 			selectionVersion++;
 			ClearPendingPaste();
@@ -526,6 +563,7 @@ namespace MoonlitNeighbors.Common.UI
 			// the previous world (or previous server role)
 			// is never replayed as this world's verdict.
 			lastAckSerial = AiMutationSystem.AckSerial;
+			editAccessNoticePending = true;
 			previousKeys = new KeyboardState();
 			// Render caches describe the previous world's
 			// rows/detail/search text. Invalidate them so
@@ -541,9 +579,12 @@ namespace MoonlitNeighbors.Common.UI
 			lastDetailSelected = -1;
 			lastDetailRevision = -1;
 			lastDetailScope = AiScope.Session;
-			lastDetailQuery = null;
-			lastDetailSearchFocused = false;
-			lastSearchText = null;
+			lastDetailEmpty = false;
+			lastIndexRevision = -1;
+			lastSearchQuery = null;
+			lastSearchFocused = false;
+			searchTextBound = false;
+			settingButtonsBound = false;
 			foreach (RowElement row in rows)
 			{
 				if (row == null)
@@ -556,8 +597,13 @@ namespace MoonlitNeighbors.Common.UI
 			status?.SetText("");
 			detail?.SetText("Select a creature to see and change its behaviour.");
 			scopeButton?.SetText("Session");
-			SetSettingButtons(CreatureCategory.None, null);
+			SetSettingButtons(CreatureCategory.None, null, 0);
 		}
+
+		// Cancel a previewed paste without writing (#103);
+		// called on close/reopen so a stale confirmation
+		// can never be the first Paste after reopening.
+		public void CancelPendingPaste() => ClearPendingPaste();
 
 		private void ClearPendingPaste()
 		{
@@ -649,7 +695,7 @@ namespace MoonlitNeighbors.Common.UI
 				button.OnLeftClick += (evt, el) =>
 				{
 					BlurSearch();
-					pendingSetting = captured;
+					EditSetting(captured);
 					// Show old -> new before Apply (#79): the
 					// setting click is action two of three, and
 					// its effect must be visible before action
@@ -663,6 +709,7 @@ namespace MoonlitNeighbors.Common.UI
 			scopeButton = MakeButton(346f, "Scope: Session", (evt, el) =>
 			{
 				scope = scope == AiScope.Session ? AiScope.World : AiScope.Session;
+				editRevision = -1;
 				ClearPendingPaste();
 				// A pending choice made for one scope never
 				// carries into the other: switching to World
@@ -681,22 +728,21 @@ namespace MoonlitNeighbors.Common.UI
 				(evt, el) => TryPending());
 			undoButton = MakeButton(12f, "Undo", (evt, el) =>
 			{
-				if (Main.netMode == NetmodeID.SinglePlayer)
-				{
-					SetStatus(InspectPreview.AckLine("Undo",
-						AiMutation.Undo(Main.myPlayer)));
-				}
-				else
-				{
-					lastSentOperation = "Undo";
-					AiMutationSystem.SendUndo();
-					SetStatus("Undo sent; waiting for host acknowledgement...");
-				}
+				// Same verdict line in single-player,
+				// host-and-play and as a guest (#97): local
+				// authorities get it now, guests when the
+				// host's ack lands (PollAck).
+				lastSentOperation = "Undo";
+				MutationResult? local = AiMutationSystem.SendUndo();
+				SetStatus(local.HasValue
+					? InspectPreview.AckLine("Undo", local.Value)
+					: "Undo sent; waiting for host acknowledgement...");
 				lastRevision = -1;
 			});
 			resetButton = MakeButton(78f, "Reset", (evt, el) =>
 			{
 				pendingSetting = 0;
+				editRevision = AiPolicy.Revision;
 				RefreshDetail();
 				ApplyPending("Reset");
 			});
@@ -704,9 +750,18 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				if (!hasSelection)
 					return;
-				CatalogClipboard.CopyFrom(selectedType, CategoryOf(selectedType));
+				bool copied = CatalogClipboard.CopyFrom(
+					selectedType, CategoryOf(selectedType));
 				ClearPendingPaste();
-				SetStatus("Copied this creature's behaviour settings.");
+				// Empty copy is disabled, not a silent clear
+				// (#103): name the source and its layer, or
+				// say there is nothing explicit to copy.
+				SetStatus(copied
+					? "Copied " + CatalogClipboard.DescribeCopy(
+						NameOf(selectedType)) + "."
+					: "Nothing explicit to copy from "
+						+ NameOf(selectedType)
+						+ "; Reset is how a rule is cleared.");
 			});
 			pasteButton = MakeButton(210f, "Paste", (evt, el) => PasteToSelection());
 			markButton = MakeButton(276f, "Mark", (evt, el) => ToggleMark());
@@ -782,10 +837,25 @@ namespace MoonlitNeighbors.Common.UI
 		{
 			if (!CreatureCatalog.IsBuilt)
 				return;
-			bool dirty = force || lastRevision != AiPolicy.Revision ||
-				lastQuery != query ||
-				!lastFilterModSet || lastFilterMod != filterMod ||
-				lastRecentRevision != RecentCreatures.Revision;
+			// Content/language rebuild check (#102): two
+			// field compares inside EnsureIndex; a rebuild
+			// bumps IndexRevision, which is what rebinds
+			// rows/detail below. Idle frames rebuild
+			// nothing and allocate nothing here.
+			CreatureCatalog.EnsureIndex();
+			int indexRevision = CreatureCatalog.IndexRevision;
+			if (indexRevision != lastIndexRevision &&
+				hasSelection &&
+				CreatureCatalog.TryEntryIndex(selectedType,
+					out int reindexed))
+				selectedEntryIndex = reindexed;
+			bool dirty = CatalogRefresh.NeedsFilter(force,
+				lastRevision < 0, lastQuery, query,
+				lastFilterModSet, lastFilterMod, filterMod,
+				filterChanged, lastRevision,
+				AiPolicy.Revision, filterRecent,
+				lastRecentRevision, RecentCreatures.Revision,
+				lastIndexRevision, indexRevision);
 			if (dirty)
 			{
 				CreatureCatalog.Filter(query, filterCategory,
@@ -798,18 +868,17 @@ namespace MoonlitNeighbors.Common.UI
 				lastFilterModSet = true;
 				lastRecentRevision = RecentCreatures.Revision;
 			}
-			if (scroll > Math.Max(0, results.Count - 1))
-				scroll = Math.Max(0, results.Count - 1);
+			scroll = CatalogRefresh.ClampScroll(scroll,
+				results.Count, VisibleRows);
 
 			int renderedSelected = hasSelection ? selectedType : -1;
-			bool rowDirty = force ||
-				lastRowScroll != scroll ||
-				lastRowSelected != renderedSelected ||
-				lastRowRevision != AiPolicy.Revision ||
-				lastRowQuery != query ||
-				lastRowSelectionVersion != selectionVersion ||
-				dirty;
-			if (rowDirty)
+			bool rowLabels = CatalogRefresh.NeedsRowLabels(
+				force, dirty, lastRowScroll, scroll,
+				lastRowRevision, AiPolicy.Revision,
+				lastRowQuery, query,
+				lastRowSelectionVersion, selectionVersion,
+				lastIndexRevision, indexRevision);
+			if (rowLabels)
 			{
 				for (int i = 0; i < VisibleRows; i++)
 				{
@@ -829,80 +898,115 @@ namespace MoonlitNeighbors.Common.UI
 						rows[i].Selected = hasSelection && e.Type == selectedType;
 					}
 					else if (i == 0 && results.Count == 0)
+					{
 						rows[i].SetEntry(-1,
 							"No creatures match - clear search or filters.");
+						rows[i].Selected = false;
+					}
 					else
+					{
 						rows[i].SetEntry(-1, "");
+						rows[i].Selected = false;
+					}
 				}
 				lastRowScroll = scroll;
-				lastRowSelected = renderedSelected;
 				lastRowRevision = AiPolicy.Revision;
 				lastRowQuery = query;
 				lastRowSelectionVersion = selectionVersion;
 			}
-
-			string searchText = "Search: " + query + (SearchFocused ? "|" : "");
-			if (lastSearchText != searchText)
+			else if (lastRowSelected != renderedSelected)
 			{
-				lastSearchText = searchText;
-				searchBox.SetText(searchText);
+				// Selection-only change (#102): flip the
+				// highlight flags on the recycled rows;
+				// no label string is rebuilt.
+				for (int i = 0; i < VisibleRows; i++)
+				{
+					int entryIndex = rows[i].EntryIndex;
+					rows[i].Selected = hasSelection &&
+						entryIndex >= 0 &&
+						entryIndex < CreatureCatalog.Count &&
+						CreatureCatalog.EntryAt(entryIndex).Type ==
+							selectedType;
+				}
+			}
+			lastRowSelected = renderedSelected;
+
+			if (CatalogRefresh.NeedsSearchText(lastSearchQuery,
+				lastSearchFocused, query, SearchFocused,
+				searchTextBound))
+			{
+				lastSearchQuery = query;
+				lastSearchFocused = SearchFocused;
+				searchTextBound = true;
+				searchBox.SetText("Search: " + query +
+					(SearchFocused ? "|" : ""));
 			}
 
-			bool detailDirty = force ||
-				lastDetailSelected != renderedSelected ||
-				lastDetailRevision != AiPolicy.Revision ||
-				lastDetailScope != scope ||
-				lastDetailQuery != query ||
-				lastDetailSearchFocused != SearchFocused;
+			bool detailDirty = CatalogRefresh.NeedsDetail(
+				force, lastDetailSelected, renderedSelected,
+				lastDetailRevision, AiPolicy.Revision,
+				(int)lastDetailScope, (int)scope, hasSelection,
+				lastDetailEmpty, results.Count == 0,
+				lastIndexRevision, indexRevision);
 			if (detailDirty)
 			{
 				lastDetailSelected = renderedSelected;
 				lastDetailRevision = AiPolicy.Revision;
 				lastDetailScope = scope;
-				lastDetailQuery = query;
-				lastDetailSearchFocused = SearchFocused;
+				lastDetailEmpty = results.Count == 0;
 				RefreshDetail();
 			}
+			lastIndexRevision = indexRevision;
 		}
 
+		// Row summary from the one shared resolver (#100):
+		// the old WinningHostile walk checked every type
+		// rule before every All rule and ignored group
+		// rules and safety clamps, so a world All=Vanilla
+		// release still read as a server type rule's tier.
 		private string EffectiveSummary(CatalogEntry e)
 		{
 			if ((e.Category & CreatureCategory.Town) != 0)
-				return "Town: " + FriendlyPolicy.EffectiveTownFor(e.Type);
+				return "Town: "
+					+ FriendlyPolicy.EffectiveTownFor(e.PolicyType);
 			if ((e.Category & CreatureCategory.Critter) != 0)
-				return "Critter: " + FriendlyPolicy.EffectiveCritterFor(e.Type);
-			HostileSetting s = WinningHostile(e.Type);
-			return s == HostileSetting.Inherit ? "As designed" : s.ToString();
+				return "Critter: "
+					+ FriendlyPolicy.EffectiveCritterFor(e.PolicyType);
+			if (e.Category == CreatureCategory.None)
+				return "No AI controls";
+			EffectivePolicy policy = e.ResolvePreview();
+			return policy.Released ? "Vanilla" : policy.Tier.ToString();
 		}
 
-		private static HostileSetting WinningHostile(int type)
+		private static bool IsBlocked(string restriction) =>
+			restriction != null
+				&& (restriction.StartsWith("Protected:",
+						StringComparison.Ordinal)
+					|| restriction.StartsWith("Limited:",
+						StringComparison.Ordinal));
+
+		// Deliberate setting click (#100): only a real,
+		// editable choice arms Apply. Blank/blocked slots
+		// and out-of-range indices change nothing.
+		private void EditSetting(int setting)
 		{
-			HostileSetting s = AiPolicy.Session.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.World.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			s = AiPolicy.Server.ForType(type);
-			if (s != HostileSetting.Inherit)
-				return s;
-			if (AiPolicy.Session.All != HostileSetting.Inherit)
-				return AiPolicy.Session.All;
-			if (AiPolicy.World.All != HostileSetting.Inherit)
-				return AiPolicy.World.All;
-			return AiPolicy.Server.All;
+			if (!hasSelection
+				|| !EntryOf(selectedType, out CatalogEntry entry)
+				|| IsBlocked(ControlRestriction(entry))
+				|| setting < 0
+				|| setting >= InspectPreview.SettingCount(
+					KindOf(selectedType)))
+				return;
+			pendingSetting = setting;
+			editRevision = AiPolicy.Revision;
 		}
 
-		private CreatureCategory CategoryOf(int type)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry e = CreatureCatalog.EntryAt(i);
-				if (e.Type == type)
-					return e.Category;
-			}
-			return CreatureCategory.None;
-		}
+		// O(1) through the type index (#102), never a
+		// catalog scan: this runs inside RefreshDetail
+		// and every edit path.
+		private CreatureCategory CategoryOf(int type) =>
+			CreatureCatalog.TryEntry(type, out CatalogEntry e)
+				? e.Category : CreatureCategory.None;
 
 		// Focused inspection (#79): every inspect starts at
 		// the safe Session scope, whatever scope a previous
@@ -923,6 +1027,31 @@ namespace MoonlitNeighbors.Common.UI
 			liveTraits = traits;
 			liveAiStyle = aiStyle;
 			RefreshDetail();
+		}
+
+		// First open in a world: show the guest notice
+		// only if this world's role earns it, exactly
+		// once. Later same-world opens leave whatever
+		// status the panel already carries untouched.
+		public void ConsumeWorldBoundaryNotice()
+		{
+			if (!editAccessNoticePending)
+				return;
+			editAccessNoticePending = false;
+			ShowEditAccessNotice();
+		}
+
+		// Read-only guests see why up front (#97), not only
+		// after a denied edit: browsing stays open, editing
+		// belongs to the host, and a sent edit still gets
+		// the host's authoritative verdict via PollAck.
+		private void ShowEditAccessNotice()
+		{
+			if (status != null &&
+				Main.netMode == NetmodeID.MultiplayerClient)
+				SetStatus("Read-only: only the host can edit " +
+					"these settings. You can browse; edits " +
+					"you send will be denied.");
 		}
 
 		// Consume a host ack for the last sent operation.
@@ -955,30 +1084,21 @@ namespace MoonlitNeighbors.Common.UI
 		}
 
 		private int CurrentScopeSetting(int type) =>
-			AiMutation.CurrentSetting(type, KindOf(type), scope);
+			AiMutation.CurrentSetting(
+				EntryOf(type, out CatalogEntry entry)
+					? entry.PolicyType : type,
+				KindOf(type), scope);
 
 		public void SelectType(int type)
 		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				if (CreatureCatalog.EntryAt(i).Type == type)
-				{
-					SelectEntry(i);
-					return;
-				}
-			}
+			if (CreatureCatalog.TryEntryIndex(type,
+				out int entryIndex))
+				SelectEntry(entryIndex);
 		}
 
-		private string NameOf(int type)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry e = CreatureCatalog.EntryAt(i);
-				if (e.Type == type)
-					return e.DisplayName;
-			}
-			return "";
-		}
+		private string NameOf(int type) =>
+			CreatureCatalog.TryEntry(type, out CatalogEntry e)
+				? e.DisplayName : "";
 
 		private void SelectEntry(int entryIndex)
 		{
@@ -993,7 +1113,21 @@ namespace MoonlitNeighbors.Common.UI
 			// click is then a visible no-change, never a
 			// silent pin of an inherited value (#79).
 			pendingSetting = CurrentScopeSetting(e.Type);
+			editRevision = -1;
 			RefreshDetail();
+		}
+
+		// Click paths call RefreshDetail directly; sync
+		// the Refresh-side cache so the next frame does
+		// not rebuild the same detail a second time
+		// (#102). The mismatch early-return below does
+		// not sync: that detail was never rendered.
+		private void SyncDetailCache()
+		{
+			lastDetailSelected = hasSelection ? selectedType : -1;
+			lastDetailRevision = AiPolicy.Revision;
+			lastDetailScope = scope;
+			lastDetailEmpty = results.Count == 0;
 		}
 
 		private void RefreshDetail()
@@ -1003,7 +1137,8 @@ namespace MoonlitNeighbors.Common.UI
 				detail.SetText(results.Count == 0
 					? "No creatures match. Try clearing the search or filter."
 					: "Select a creature to see and change its behaviour.");
-				SetSettingButtons(CreatureCategory.None, null);
+				SetSettingButtons(CreatureCategory.None, null, 0);
+				SyncDetailCache();
 				return;
 			}
 			if (selectedEntryIndex < 0 ||
@@ -1011,65 +1146,107 @@ namespace MoonlitNeighbors.Common.UI
 				CreatureCatalog.EntryAt(selectedEntryIndex).Type != selectedType)
 				return;
 			CatalogEntry e = CreatureCatalog.EntryAt(selectedEntryIndex);
-			// Compatibility reason (#172) reuses the one
-			// selected-entry probe ControlRestriction already
-			// made (or the inspected live snapshot): no new
-			// SetDefaults probing, nothing list-wide.
-			bool live = liveType == e.Type;
-			EnemyTraits traits;
-			int aiStyle;
-			if (live)
+			AiRuleKind kind = KindOf(e.Type);
+			int explicitSetting = CurrentScopeSetting(e.Type);
+			// An external policy change disarms a pending edit
+			// and reloads this scope's explicit rule (#100):
+			// a stale pending choice never overwrites a rule
+			// that landed while the panel was open.
+			if (editRevision != AiPolicy.Revision)
 			{
-				traits = liveTraits;
-				aiStyle = liveAiStyle;
+				editRevision = -1;
+				pendingSetting = explicitSetting;
+			}
+			// Live snapshot only while it is the selected
+			// type; otherwise the stored type preview (#100).
+			// Neither path probes SetDefaults or touches the
+			// live trait cache from the panel.
+			bool live = liveType == e.Type;
+			EnemyTraits traits = live ? liveTraits : e.PreviewTraits;
+			int aiStyle = live ? liveAiStyle : e.PreviewAiStyle;
+			string restriction = e.IsPolicyAlias
+				? ControlRestriction(e)
+				: ControlRestriction(traits);
+			string reason = "";
+			string effectiveLine;
+			if (kind == AiRuleKind.Town)
+			{
+				TownSetting setting = FriendlyPolicy.EffectiveTownFor(
+					e.PolicyType, out PolicyLayer layer,
+					out PolicySourceKind sourceKind);
+				effectiveLine = "Effective: Town " + setting
+					+ "   Source: "
+					+ InspectPreview.SourceLabel(layer, sourceKind);
+			}
+			else if (kind == AiRuleKind.Critter)
+			{
+				CritterSetting setting =
+					FriendlyPolicy.EffectiveCritterFor(e.PolicyType,
+						out PolicyLayer layer,
+						out PolicySourceKind sourceKind);
+				effectiveLine = "Effective: Critter " + setting
+					+ "   Source: "
+					+ InspectPreview.SourceLabel(layer, sourceKind);
 			}
 			else
 			{
-				var probe = new NPC();
-				probe.SetDefaults(e.Type);
-				traits = TraitClassifier.Classify(probe);
-				aiStyle = probe.aiStyle;
-			}
-			string restriction = ControlRestriction(traits);
-			string reason = "";
-			if ((e.Category & (CreatureCategory.Town |
-					CreatureCategory.Critter)) == 0)
-			{
-				EffectivePolicy policy = AiPolicy.Resolve(e.Type,
-					aiStyle, traits,
-					Behaviour.NativeTierFor(aiStyle, traits),
-					false, HostileSetting.Inherit);
+				EffectivePolicy policy = live
+					? AiPolicy.Resolve(e.PolicyType, aiStyle, traits,
+						Behaviour.NativeTierFor(aiStyle, traits),
+						false, HostileSetting.Inherit)
+					: e.ResolvePreview();
+				effectiveLine =
+					InspectPreview.EffectiveHostileLine(policy);
 				reason = "\n" + CompatibilityReason.Describe(
 					traits, policy, live).Line;
 			}
-			AiRuleKind kind = KindOf(e.Type);
 			string cleanup = InspectPreview.RoleCleanupLine(kind,
-				pendingSetting, AiPolicy.TypeSetToVanilla(e.Type));
+				pendingSetting, AiPolicy.TypeSetToVanilla(e.PolicyType));
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
-				"\nNow: " + EffectiveSummary(e) + reason +
-				"   Scope: " + InspectPreview.ScopeLabel(scope) +
+				"\n" + (scope == AiScope.World ? "World" : "Session")
+				+ (e.IsPolicyAlias
+					? " shared base-type rule: "
+					: " explicit rule: ")
+				+ InspectPreview.SettingLabel(kind, explicitSetting)
+				+ "   Scope: " + InspectPreview.ScopeLabel(scope) +
 				(pasteSelection.Count > 0
 					? "   Marked: " + pasteSelection.Count +
 						"/" + CatalogClipboard.PasteSelection.MaxTargets
 					: "") +
+				// Hostile reason line below already carries
+				// the live/preview label (#172).
+				"\n" + (kind == AiRuleKind.Hostile ? ""
+					: live ? "Inspected live instance (snapshot): "
+					: "Type preview: ") + effectiveLine + reason +
 				"\n" + InspectPreview.ChangeLine(kind, scope,
-					CurrentScopeSetting(e.Type), pendingSetting) +
+					explicitSetting, pendingSetting) +
 				"\n" + InspectPreview.PermissionLine(
 					Main.netMode == NetmodeID.SinglePlayer) +
 				(cleanup.Length > 0 ? " " + cleanup : "") +
 				pendingPreview +
 				(restriction == null ? "" : "\n" + restriction));
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
-			SetSettingButtons(e.Category, restriction);
+			SetSettingButtons(e.Category, restriction, explicitSetting);
+			SyncDetailCache();
 		}
 
 		private string ControlRestriction(CatalogEntry entry)
 		{
-			var probe = new NPC();
-			probe.SetDefaults(entry.Type);
-			return ControlRestriction(
-				TraitClassifier.Classify(probe));
+			// Negative variants share the base type's rule
+			// (#100): editing the alias would write a rule
+			// the runtime never resolves. Point at the base.
+			if (entry.IsPolicyAlias)
+			{
+				string baseName = NameOf(entry.PolicyType);
+				return "Protected: shared base-type rule. Edit "
+					+ (baseName.Length > 0
+						? baseName : "NPC " + entry.PolicyType)
+					+ " instead.";
+			}
+			// Stored preview traits: no SetDefaults probe and
+			// no live-cache priming from the panel (#100).
+			return ControlRestriction(entry.PreviewTraits);
 		}
 
 		private string ControlRestriction(EnemyTraits traits)
@@ -1089,15 +1266,48 @@ namespace MoonlitNeighbors.Common.UI
 			return "Supported: faction AI controls may apply.";
 		}
 
-		private void SetSettingButtons(CreatureCategory category, string restriction)
+		private void SetSettingButtons(CreatureCategory category,
+			string restriction, int explicitSetting)
 		{
-			if (restriction != null &&
-				(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
-				 restriction.StartsWith("Limited:", StringComparison.Ordinal)))
+			bool blocked = IsBlocked(restriction)
+				|| category == CreatureCategory.None;
+			bool canApply = InspectPreview.CanApplyPending(
+				hasSelection, blocked, explicitSetting,
+				pendingSetting, editRevision, AiPolicy.Revision);
+			// Apply/Try arm only on a deliberate edit (#100);
+			// update every call, outside the label cache.
+			if (applyButton != null)
 			{
-				for (int i = 0; i < settingButtons.Length; i++)
-					settingButtons[i]?.SetText("");
+				applyButton.IgnoresMouseInteraction = !canApply;
+				applyButton.BackgroundColor = canApply
+					? new Color(70, 90, 140, 220)
+					: new Color(30, 34, 48, 180);
+			}
+			if (tryButton != null)
+			{
+				tryButton.IgnoresMouseInteraction = !canApply;
+				tryButton.BackgroundColor = canApply
+					? new Color(70, 90, 140, 220)
+					: new Color(30, 34, 48, 180);
+			}
+			// Static label sets (#102): rewrite only when
+			// category/blocked/pending/arm state changes.
+			// Never cache a bind against uninitialized
+			// (null) buttons, or the first real panel
+			// would keep its blank labels.
+			if (settingButtonsBound &&
+				lastSettingCategory == category &&
+				lastSettingBlocked == blocked &&
+				lastSettingPending == pendingSetting &&
+				lastSettingCanApply == canApply)
 				return;
+			if (settingButtons[0] != null)
+			{
+				settingButtonsBound = true;
+				lastSettingCategory = category;
+				lastSettingBlocked = blocked;
+				lastSettingPending = pendingSetting;
+				lastSettingCanApply = canApply;
 			}
 			string[] labels;
 			if ((category & CreatureCategory.Town) != 0)
@@ -1107,27 +1317,36 @@ namespace MoonlitNeighbors.Common.UI
 			else
 				labels = HostileSettingLabels;
 			for (int i = 0; i < settingButtons.Length; i++)
-				settingButtons[i]?.SetText(labels[i]);
+			{
+				var button = settingButtons[i];
+				if (button == null)
+					continue;
+				// No active blank fifth choice (#100), and
+				// no setting buttons at all when blocked:
+				// remove from the panel, not just blank text.
+				if (blocked || i >= labels.Length)
+				{
+					button.Remove();
+					continue;
+				}
+				if (button.Parent == null)
+					panel.Append(button);
+				button.SetText(labels[i]);
+				button.BackgroundColor = i == pendingSetting
+					? new Color(70, 90, 140, 220)
+					: new Color(30, 34, 48, 180);
+			}
 		}
 
 		private void ApplyPending(string operation = "Apply")
 		{
 			if (!hasSelection)
 				return;
-			CatalogEntry entry = default;
-			bool found = false;
-			for (int i = 0; i < CreatureCatalog.Count; i++)
+			int policyType = selectedType;
+			if (CreatureCatalog.TryEntry(selectedType,
+				out CatalogEntry entry))
 			{
-				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
-				if (candidate.Type == selectedType)
-				{
-					entry = candidate;
-					found = true;
-					break;
-				}
-			}
-			if (found)
-			{
+				policyType = entry.PolicyType;
 				string restriction = ControlRestriction(entry);
 				if (restriction != null &&
 					(restriction.StartsWith("Protected:", StringComparison.Ordinal) ||
@@ -1138,9 +1357,23 @@ namespace MoonlitNeighbors.Common.UI
 				}
 			}
 			AiRuleKind kind = KindOf(selectedType);
+			// Disabled until a deliberate edit (#100); Reset
+			// is its own deliberate click, armed above.
+			bool armed = operation == "Reset"
+				? editRevision == AiPolicy.Revision
+				: InspectPreview.CanApplyPending(hasSelection,
+					false, CurrentScopeSetting(selectedType),
+					pendingSetting, editRevision,
+					AiPolicy.Revision);
+			if (!armed)
+			{
+				SetStatus("Choose a setting first; nothing to "
+					+ operation.ToLowerInvariant() + ".");
+				return;
+			}
 			var request = new AiChangeRequest
 			{
-				Type = selectedType,
+				Type = policyType,
 				Kind = kind,
 				Scope = scope,
 				Setting = pendingSetting,
@@ -1148,27 +1381,24 @@ namespace MoonlitNeighbors.Common.UI
 				// not this client's local compile counter.
 				ExpectedRevision = AiMutationSystem.ExpectedRevisionForUi
 			};
-			if (Main.netMode == NetmodeID.SinglePlayer)
+			lastSentOperation = operation;
+			lastSentKind = kind;
+			MutationResult? localResult = operation == "Reset"
+				? AiMutationSystem.SendReset(request)
+				: AiMutationSystem.SendApply(request);
+			if (localResult.HasValue)
 			{
-				MutationResult result = operation == "Reset"
-					? AiMutation.Reset(request, Main.myPlayer)
-					: AiMutation.Apply(request, Main.myPlayer);
 				// An explicit apply/reset of the trial's own
 				// rule takes it back from the trial (#106);
 				// unrelated edits leave the trial running.
-				if (result == MutationResult.Applied)
+				if (localResult.Value == MutationResult.Applied)
 					CatalogUISystem.Instance?.NoteTrialEdit(
-						selectedType, kind, scope);
-				SetStatus(InspectPreview.AckLine(operation, result));
+						policyType, kind, scope);
+				SetStatus(InspectPreview.AckLine(operation,
+					localResult.Value));
 			}
 			else
 			{
-				lastSentOperation = operation;
-				lastSentKind = kind;
-				if (operation == "Reset")
-					AiMutationSystem.SendReset(request);
-				else
-					AiMutationSystem.SendApply(request);
 				SetStatus(operation +
 					" sent; waiting for host acknowledgement...");
 			}
@@ -1200,8 +1430,10 @@ namespace MoonlitNeighbors.Common.UI
 					"s left). Keep or revert it first.");
 				return;
 			}
+			int policyType = selectedType;
 			if (EntryOf(selectedType, out CatalogEntry entry))
 			{
+				policyType = entry.PolicyType;
 				string restriction = ControlRestriction(entry);
 				if (restriction != null &&
 					(restriction.StartsWith("Protected:",
@@ -1213,8 +1445,13 @@ namespace MoonlitNeighbors.Common.UI
 					return;
 				}
 			}
+			if (editRevision != AiPolicy.Revision)
+			{
+				SetStatus("Choose a setting first; nothing to try.");
+				return;
+			}
 			AiRuleKind kind = KindOf(selectedType);
-			int prior = AiMutation.CurrentSetting(selectedType,
+			int prior = AiMutation.CurrentSetting(policyType,
 				kind, AiScope.Session);
 			if (pendingSetting == prior)
 			{
@@ -1225,7 +1462,7 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			var request = new AiChangeRequest
 			{
-				Type = selectedType,
+				Type = policyType,
 				Kind = kind,
 				Scope = AiScope.Session,
 				Setting = pendingSetting,
@@ -1235,7 +1472,7 @@ namespace MoonlitNeighbors.Common.UI
 			MutationResult result =
 				AiMutation.Apply(request, Main.myPlayer);
 			if (result != MutationResult.Applied || system == null ||
-				!system.StartTrial(selectedType, kind, prior,
+				!system.StartTrial(policyType, kind, prior,
 					pendingSetting, NameOf(selectedType)))
 			{
 				// Applied but unarmed (unreachable after the
@@ -1246,9 +1483,13 @@ namespace MoonlitNeighbors.Common.UI
 				{
 					request.Setting = prior;
 					request.ExpectedRevision = AiPolicy.Revision;
-					AiMutation.Apply(request, Main.myPlayer);
+					MutationResult restored = AiMutation.Apply(request, Main.myPlayer);
+					SetStatus(restored == MutationResult.Applied
+						? "Trial not started; previous rule restored."
+						: "Trial not started; " + InspectPreview.AckLine("Restore", restored));
 				}
-				SetStatus(InspectPreview.AckLine("Try", result));
+				else
+					SetStatus(InspectPreview.AckLine("Try", result));
 				lastRevision = -1;
 				return;
 			}
@@ -1259,20 +1500,8 @@ namespace MoonlitNeighbors.Common.UI
 			lastRevision = -1;
 		}
 
-		private bool EntryOf(int type, out CatalogEntry entry)
-		{
-			for (int i = 0; i < CreatureCatalog.Count; i++)
-			{
-				CatalogEntry candidate = CreatureCatalog.EntryAt(i);
-				if (candidate.Type == type)
-				{
-					entry = candidate;
-					return true;
-				}
-			}
-			entry = default;
-			return false;
-		}
+		private bool EntryOf(int type, out CatalogEntry entry) =>
+			CreatureCatalog.TryEntry(type, out entry);
 
 		// Mark/unmark the selected creature as a paste
 		// target (#80). Marks are explicit and bounded;
@@ -1320,6 +1549,19 @@ namespace MoonlitNeighbors.Common.UI
 			{
 				AiChangeRequest[] batch = pendingPaste;
 				ClearPendingPaste();
+				// Fully unchanged preview confirms as a true
+				// no-op (#103): no batch apply, so no revision
+				// bump and no undo entry for a paste that
+				// changed nothing. Recomputed now, not cached
+				// from preview time, so a destination edited
+				// during the preview still applies (and is
+				// stale-rejected) instead of being waved off.
+				if (CatalogClipboard.PreviewIsNoOp(batch))
+				{
+					SetStatus("Paste confirmed: copied settings already in force; nothing changed.");
+					RefreshDetail();
+					return;
+				}
 				ApplyPasteBatch(batch);
 				RefreshDetail();
 				return;
@@ -1401,7 +1643,9 @@ namespace MoonlitNeighbors.Common.UI
 			CatalogClipboard.PreviewLine[] lines =
 				CatalogClipboard.BuildPreview(pasteBatch);
 			pendingPaste = pasteBatch;
-			pendingPreview = "\nPaste preview (" + scope + "):";
+			pendingPreview = "\nPaste preview (" + scope + ") from "
+				+ CatalogClipboard.DescribeCopy(
+					NameOf(CatalogClipboard.Copied.SourceType)) + ":";
 			bool anyChange = false;
 			foreach (CatalogClipboard.PreviewLine line in lines)
 			{
@@ -1413,22 +1657,28 @@ namespace MoonlitNeighbors.Common.UI
 			pasteButton.SetText("Confirm");
 			RefreshDetail();
 			SetStatus(anyChange
-				? "Paste previewed. Press Paste again to apply."
-				: "Preview: copied settings already in force. Press Paste again to confirm.");
+				? "Paste previewed. Press Paste again or Enter to apply; Escape cancels."
+				: "Preview: copied settings already in force. Press Paste again or Enter to confirm; Escape cancels.");
 			return;
 		}
 
 		private void ApplyPasteBatch(AiChangeRequest[] batch)
 		{
-			if (Main.netMode == NetmodeID.SinglePlayer)
+			if (AiMutationSystem.LocalAuthority)
 			{
-				MutationResult result = AiMutation.ApplyBatch(batch, Main.myPlayer);
+				MutationResult result = AiMutation.ApplyBatch(batch,
+					Main.netMode == NetmodeID.SinglePlayer
+						? Main.myPlayer : 0);
 				if (result == MutationResult.Applied)
 				{
 					var system = CatalogUISystem.Instance;
 					foreach (AiChangeRequest change in batch)
 						system?.NoteTrialEdit(change.Type,
 							change.Kind, change.Scope);
+					// Host-and-play observers get the same
+					// coalesced delta a remote edit would
+					// publish (#97); no-op single-player.
+					AiMutationSystem.BroadcastAppliedBatch(batch);
 				}
 				SetStatus(InspectPreview.AckLine("Paste", result));
 			}
@@ -1487,6 +1737,16 @@ namespace MoonlitNeighbors.Common.UI
 					!previousKeys.IsKeyDown(Keys.Enter))
 					BlurSearch();
 			}
+			else if (pendingPaste != null
+				&& keys.IsKeyDown(Keys.Enter)
+				&& !previousKeys.IsKeyDown(Keys.Enter))
+			{
+				// Enter confirms a previewed paste (#103);
+				// Escape cancels it by closing the panel.
+				// While search owns text entry Enter only
+				// blurs, above, and never confirms.
+				PasteToSelection();
+			}
 			previousKeys = keys;
 			Refresh(false);
 		}
@@ -1496,6 +1756,7 @@ namespace MoonlitNeighbors.Common.UI
 			public int EntryIndex = -1;
 			public bool Selected;
 			private readonly UIText label;
+			private string boundText;
 
 			public RowElement()
 			{
@@ -1507,7 +1768,14 @@ namespace MoonlitNeighbors.Common.UI
 
 			public void SetEntry(int entryIndex, string text)
 			{
+				// Identical rebind is a no-op (#102): a
+				// forced refresh does not rewrite labels
+				// that already show this entry and text.
+				if (EntryIndex == entryIndex &&
+					boundText == text)
+					return;
 				EntryIndex = entryIndex;
+				boundText = text;
 				label.SetText(text);
 			}
 
@@ -1579,7 +1847,7 @@ namespace MoonlitNeighbors.Common.UI
 				return;
 			lastLabel = text;
 			lastSeconds = seconds;
-			label?.SetText(text + "  " + seconds + "s");
+			label?.SetText(seconds == 0 ? "Restore blocked" : text + "  " + seconds + "s");
 		}
 
 		public override void Update(GameTime gameTime)

@@ -183,6 +183,20 @@ namespace MoonlitNeighbors.Common.Features
 			return true;
 		}
 
+		// Per-tick held-objective gate (#134): only an explicit
+		// Prefer in a live raid outside Calm may keep steering
+		// toward a barricade. Turning the experiment off,
+		// resolving to Inherit/Avoid, raid end and a mid-raid
+		// switch to Calm all withdraw on the tick seen, never
+		// on the phased revalidation timer. Selection already
+		// refuses Calm for new picks; this closes the held
+		// objective that predates the switch.
+		public static bool MustWithdraw(
+			DoorChoiceSetting setting, bool raidActive,
+			bool calm) =>
+			setting != DoorChoiceSetting.Prefer
+			|| !raidActive || calm;
+
 		public static void Withdraw(ref DoorObjective objective) =>
 			objective = default;
 	}

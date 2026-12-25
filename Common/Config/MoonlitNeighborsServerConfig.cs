@@ -156,6 +156,57 @@ namespace MoonlitNeighbors.Common.Config
 			!other.IsUnloaded && Npc.Type == other.Type;
 	}
 
+
+	// One sparse per-type doorstep watch rule (#169). Inherit
+	// follows the all-types choice; Disabled opts this type
+	// out; Enabled is the one-type exception under an
+	// all-types Disabled.
+	public class DoorstepWatchTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
+	// One sparse per-type rabbit graze rule (#165). Inherit
+	// follows the all-types choice; Disabled opts this type
+	// out; Enabled is the one-type exception under an
+	// all-types Disabled.
+	public class RabbitGrazeTypeRule
+	{
+		public NPCDefinition Npc = new NPCDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		public bool Matches(NPCDefinition other) =>
+			Npc != null && other != null && !Npc.IsUnloaded &&
+			!other.IsUnloaded && Npc.Type == other.Type;
+	}
+
+	// One sparse per-type pet outing rule (#163). Inherit
+	// follows the all-types choice; Disabled opts this
+	// pet type out; Enabled is the one-type exception
+	// under an all-types Disabled.
+	public class PetOutingTypeRule
+	{
+		public ProjectileDefinition Projectile =
+			new ProjectileDefinition();
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState Setting;
+
+		public bool Matches(ProjectileDefinition other) =>
+			Projectile != null && other != null &&
+			!Projectile.IsUnloaded && !other.IsUnloaded &&
+			Projectile.Type == other.Type;
+	}
+
 	// One sparse per-type numeric AI rule. Only flagged fields apply.
 	public class NumericAiTypeRule
 	{
@@ -550,6 +601,128 @@ namespace MoonlitNeighbors.Common.Config
 
 
 
+
+		// Doorstep watch (#169): one safe, idle, housed town
+		// NPC briefly faces a nearby grazing or passing
+		// critter, then returns to normal activity. Facing
+		// only: no movement, no door operations, housing,
+		// path, shop, conversation and schedules untouched.
+		// Shelter, local danger and player interaction
+		// preempt; ShelterOnly and Vanilla are skipped;
+		// Calm stands down. One watcher town-wide, capped
+		// critter lookup, server-owned. Off by default;
+		// off (and Inherit at every level) is vanilla.
+		[DefaultValue(false)]
+		public bool DoorstepWatchEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState DoorstepWatchAll;
+
+		public List<DoorstepWatchTypeRule> DoorstepWatchTypeRules =
+			new List<DoorstepWatchTypeRule>();
+
+		// Whether this town NPC type may doorstep-watch. The
+		// global switch is the kill switch; see
+		// DoorstepWatch.Allows for the layering.
+		public bool AllowsDoorstepWatch(int npcType)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			if (DoorstepWatchTypeRules != null)
+			{
+				foreach (DoorstepWatchTypeRule rule in DoorstepWatchTypeRules)
+				{
+					if (rule?.Npc == null || rule.Npc.IsUnloaded ||
+						rule.Npc.Type != npcType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return DoorstepWatch.Allows(DoorstepWatchEnabled,
+				DoorstepWatchAll, perType);
+		}
+
+		// Rabbit grazing (#165): an ordinary wild bunny on a
+		// safe grass tile pauses for a brief nibble; the
+		// patch cools down in transient memory only. Never
+		// removes grass, changes tiles, creates items or
+		// consumes crops; catchability untouched. Threat
+		// preempts immediately through the critter-warning
+		// response. Calm, Vanilla and WarningsOnly stand it
+		// down. Server-owned. Off by default; off (and
+		// Inherit at every level) is vanilla.
+		[DefaultValue(false)]
+		public bool RabbitGrazeEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState RabbitGrazeAll;
+
+		public List<RabbitGrazeTypeRule> RabbitGrazeTypeRules =
+			new List<RabbitGrazeTypeRule>();
+
+		// Whether this critter type may graze. The global
+		// switch is the kill switch; see RabbitGraze.Allows
+		// for the layering.
+		public bool AllowsRabbitGraze(int npcType)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			if (RabbitGrazeTypeRules != null)
+			{
+				foreach (RabbitGrazeTypeRule rule in RabbitGrazeTypeRules)
+				{
+					if (rule?.Npc == null || rule.Npc.IsUnloaded ||
+						rule.Npc.Type != npcType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return RabbitGraze.Allows(RabbitGrazeEnabled,
+				RabbitGrazeAll, perType);
+		}
+
+		// Pet outing (#163): one supported vanilla ground
+		// vanity pet may investigate a nearby reachable
+		// spot while its owner remains still and safe,
+		// pause, then return. Movement, combat, mounting,
+		// recall or teleport ends it immediately. Minions,
+		// sentries, light pets and modded projectiles are
+		// excluded; buff, damage, pickup, collision and
+		// projectile count are untouched. Calm and the
+		// Vanilla preset stand it down. Owner-side
+		// cosmetic presentation. Off by default; off (and
+		// Inherit at every level) is vanilla.
+		[DefaultValue(false)]
+		public bool PetOutingEnabled;
+
+		[DefaultValue(OverrideTriState.Inherit)]
+		public OverrideTriState PetOutingAll;
+
+		public List<PetOutingTypeRule> PetOutingTypeRules =
+			new List<PetOutingTypeRule>();
+
+		// Whether this pet projectile type may go on an
+		// outing. The global switch is the kill switch;
+		// see PetOuting.Allows for the layering.
+		public bool AllowsPetOuting(int projectileType)
+		{
+			OverrideTriState perType = OverrideTriState.Inherit;
+			if (PetOutingTypeRules != null)
+			{
+				foreach (PetOutingTypeRule rule in PetOutingTypeRules)
+				{
+					if (rule?.Projectile == null ||
+						rule.Projectile.IsUnloaded ||
+						rule.Projectile.Type != projectileType)
+						continue;
+					perType = rule.Setting;
+					break;
+				}
+			}
+			return PetOuting.Allows(PetOutingEnabled,
+				PetOutingAll, perType);
+		}
+
 		// Ecology track (#136): hunger and satiation on a spawned
 		// creature. Hunger rises while a creature is alive and
 		// unfed, feeding drops it, and a hungry creature reads food
@@ -610,8 +783,17 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool CombatRestraintEnabled;
 
-		// Wound response experiment (#157): per-type injury
-		// choice (Inherit / Off / Hold ground / Flee / Berserk)
+		// Stillness ambush (#186): a cunning ground creature
+		// pauses visible against cover in cached darkness,
+		// cues with a slight turn/step, then pursues
+		// ordinarily. Light or an early hit breaks the
+		// pose. Ships disabled; off is exactly vanilla.
+		[DefaultValue(false)]
+		public bool StillnessAmbushEnabled;
+
+		// Wound response experiment (#157/#188): per-type injury
+		// choice (Inherit / Off / Hold ground / Flee / Berserk /
+		// Last stand / Exhausted)
 		// on a downward HP-threshold crossing. Ships disabled;
 		// disabled (and Inherit) preserves the existing wound
 		// brace and normal morale exactly.
@@ -762,6 +944,16 @@ namespace MoonlitNeighbors.Common.Config
 			if (!Enum.IsDefined(typeof(OverrideTriState),
 					EventWeightAll))
 				EventWeightAll = OverrideTriState.Inherit;
+
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					DoorstepWatchAll))
+				DoorstepWatchAll = OverrideTriState.Inherit;
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					RabbitGrazeAll))
+				RabbitGrazeAll = OverrideTriState.Inherit;
+			if (!Enum.IsDefined(typeof(OverrideTriState),
+					PetOutingAll))
+				PetOutingAll = OverrideTriState.Inherit;
 
 			// AI defaults refresh after validation (#74): every
 			// early return below (client sync mirror, preset
