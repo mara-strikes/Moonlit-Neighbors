@@ -1502,6 +1502,15 @@ namespace MoonlitNeighbors.Common.NPCs
 		// Per-tick but field-cheap: velocity/hp reads only,
 		// steer orders on phase changes. Runs before the
 		// 20-tick think so a charge pass is actually seen.
+		private void ClearWoundPhase(NPC npc, int now)
+		{
+			ReleaseRush(npc, now);
+			woundPhase = false;
+			woundHold = false;
+			woundLastStand = false;
+			woundExhausted = false;
+		}
+
 		private void UpdateRestraint(NPC npc, int now)
 		{
 			float hpFrac = npc.lifeMax > 0
@@ -1516,11 +1525,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				chargeArmedTick = 0;
 				chargeTarget = -1;
 				chargeStage = 0;
-				ReleaseRush(npc, now);
-				woundPhase = false;
-				woundHold = false;
-			woundLastStand = false;
-			woundExhausted = false;
+				ClearWoundPhase(npc, now);
 				lastHpFrac = hpFrac;
 				return;
 			}
@@ -1531,11 +1536,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				!WoundResponse.Enabled)
 			{
 				restraintPhase = 0;
-				ReleaseRush(npc, now);
-				woundPhase = false;
-				woundHold = false;
-			woundLastStand = false;
-			woundExhausted = false;
+				ClearWoundPhase(npc, now);
 				SteerGlobalNPC.ClearSteer(npc, SteerOwner.Behaviour);
 				lastHpFrac = hpFrac;
 				return;
@@ -1662,11 +1663,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				}
 				restraintPhase = 0;
 				chargeStage = 0;
-				ReleaseRush(npc, now);
-				woundPhase = false;
-				woundHold = false;
-			woundLastStand = false;
-			woundExhausted = false;
+				ClearWoundPhase(npc, now);
 				restraintCooldownUntilTick =
 					Math.Max(restraintCooldownUntilTick, now + 180);
 			}
