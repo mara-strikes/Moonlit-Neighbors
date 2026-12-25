@@ -396,11 +396,29 @@ namespace MoonlitNeighbors.Common.NPCs
 		// in a dark cave is a beacon; a dark player beside a lit
 		// enemy is a ghost. Light-lovers see further in light,
 		// light-haters see further in dark. Nobody is omniscient.
+		// Dedicated servers do not run the held-item lighting engine.
+		// Use the loader's torch sets rather than a vanilla item list.
+		internal static float PlayerLightAt(Player player)
+		{
+			float ambient = LightAt(player.Center);
+			if (!Main.dedServ)
+				return ambient;
+			Item held = player.HeldItem;
+			int type = held?.type ?? 0;
+			if (type <= 0 || held.IsAir || type >= ItemID.Sets.Torches.Length || !ItemID.Sets.Torches[type])
+				return ambient;
+			if (player.wet && (type >= ItemID.Sets.WaterTorches.Length || !ItemID.Sets.WaterTorches[type]))
+				return ambient;
+			// Approximate held torch: the nearby placed-torch fallback
+			// gives the same order of visibility, and stronger light wins.
+			return Math.Max(ambient, 0.65f);
+		}
+
 		public static float PerceptionRange(NPC npc, Player player,
 			AffinityProfile profile)
 		{
 			float lightNpc = LightAt(npc.Center);
-			float lightPlayer = LightAt(player.Center);
+			float lightPlayer = PlayerLightAt(player);
 			return PerceptionRange(lightNpc, lightPlayer, profile);
 		}
 
@@ -601,7 +619,7 @@ namespace MoonlitNeighbors.Common.NPCs
 					player.whoAmI, 0f, 0f, 0f, 0f, false);
 			AffinityProfile profile = Affinities.ProfileFor(npc, traits);
 			float lightNpc = Affinities.LightAt(npc.Center);
-			float lightPlayer = Affinities.LightAt(player.Center);
+			float lightPlayer = Affinities.PlayerLightAt(player);
 			float range = Affinities.PerceptionRange(
 				lightNpc, lightPlayer, profile);
 			float dist = Vector2.Distance(npc.Center, player.Center);
