@@ -875,7 +875,7 @@ namespace MoonlitNeighbors.Common.NPCs
 		private bool perceivedSick;
 		private float perceivedHpFrac = 1f;
 		private int perceivedTick; // last in-range refresh
-		private bool packAlarmRaised;
+		private int nextPackAlarmTick;
 
 		// Visible combat restraint (#184/#185/#157/#188).
 		// One small state machine, steer-only: a missed charge
@@ -957,7 +957,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			perceivedSick = false;
 			perceivedHpFrac = 1f;
 			perceivedTick = 0;
-			packAlarmRaised = false;
+			nextPackAlarmTick = 0;
 			restraintPhase = 0;
 			restraintUntilTick = 0;
 			restraintCooldownUntilTick = 0;
@@ -1170,10 +1170,7 @@ namespace MoonlitNeighbors.Common.NPCs
 			lastAttackerTick = (int)Main.GameUpdateCount;
 			lastAttackerKey = p.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey;
 			// Pack Alarm: first confirmed hit raises the alarm for nearby allies
-			if (!packAlarmRaised)
-			{
-				packAlarmRaised = BehaviourSystem.TryRaisePackAlarm(npc, p);
-			}
+			TryReportPackAlarm(npc, p, (int)Main.GameUpdateCount);
 			EnsureTier(npc);
 			if (released)
 				return; // policy release (#75): no damage reaction
@@ -1528,6 +1525,21 @@ namespace MoonlitNeighbors.Common.NPCs
 		}
 
 		// Native target bookkeeping is not proof of current knowledge.
+		// A surviving creature may report a later encounter, but never
+		// broadcast continuously. Rejected reports also back off.
+		private void TryReportPackAlarm(NPC npc, Player target, int now)
+		{
+			if (now < nextPackAlarmTick)
+				return;
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || !config.PackAlarmEnabled)
+				return;
+			bool accepted = BehaviourSystem.TryRaisePackAlarm(npc, target);
+			nextPackAlarmTick = now + (accepted
+				? Math.Max(600, config.PackAlarmDuration)
+				: 60);
+		}
+
 		private static bool HasCurrentTargetKnowledge(NPC npc, Player target)
 		{
 			if (target == null || !target.active || target.dead)
@@ -2132,12 +2144,9 @@ namespace MoonlitNeighbors.Common.NPCs
 				return;
 			}
 			// Pack Alarm: first confirmed perception raises the alarm for nearby allies
-			if (!packAlarmRaised &&
-				(verdict.State == PerceptionState.Perceived ||
-				 verdict.State == PerceptionState.Disabled))
-			{
-				packAlarmRaised = BehaviourSystem.TryRaisePackAlarm(npc, target);
-			}
+			if (verdict.State == PerceptionState.Perceived ||
+				verdict.State == PerceptionState.Disabled)
+				TryReportPackAlarm(npc, target, now);
 			// No actionable observation: even panic must not steer toward
 			// or away from an unknown (potentially default) anchor.
 			if (verdict.State == PerceptionState.Unperceived)
