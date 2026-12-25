@@ -133,6 +133,16 @@ namespace MoonlitNeighbors.Common.Ambient
 
 	public static class PetOuting
 	{
+		// Presentation belongs to the owning client (or single-player), not the server.
+		internal static bool CanPresent(int mode, int owner, int localPlayer, int type,
+			bool[] vanityPets, bool[] lightPets) =>
+			(mode == NetmodeID.SinglePlayer ||
+			 (mode == NetmodeID.MultiplayerClient && owner == localPlayer)) &&
+			type >= 0 && type < ProjectileID.Count &&
+			vanityPets != null && lightPets != null &&
+			type < vanityPets.Length && type < lightPets.Length &&
+			vanityPets[type] && !lightPets[type];
+
 		// Owner still and safe this long before an outing
 		// may start (10 seconds at 60 ticks).
 		public const int StillTicks = 600;
@@ -318,10 +328,8 @@ namespace MoonlitNeighbors.Common.Ambient
 			// Exclusions first, cheapest first: modded
 			// types, non-vanity, light pets, minions and
 			// sentries are never ours.
-			if (projectile.type < 0 ||
-				projectile.type >= ProjectileID.Count ||
-				!Main.vanityPet[projectile.type] ||
-				Main.lightPet[projectile.type] ||
+			if (!PetOuting.CanPresent(Main.netMode, projectile.owner, Main.myPlayer,
+				projectile.type, Main.vanityPet, Main.lightPet) ||
 				projectile.minion || projectile.sentry)
 				return true;
 			long now = (long)Main.GameUpdateCount;
@@ -336,12 +344,6 @@ namespace MoonlitNeighbors.Common.Ambient
 				_stillTicks = 0;
 				return true;
 			}
-			// Owner-side presentation only.
-			bool ownerSide =
-				Main.netMode != NetmodeID.MultiplayerClient ||
-				projectile.owner == Main.myPlayer;
-			if (!ownerSide)
-				return true;
 			int ownerWho = projectile.owner;
 			Player owner = ownerWho >= 0 &&
 				ownerWho < Main.maxPlayers
@@ -402,7 +404,7 @@ namespace MoonlitNeighbors.Common.Ambient
 				new PetOutingInput
 				{
 					Enabled = true,
-					OwnerSide = ownerSide,
+					OwnerSide = true,
 					CalmLevel =
 						config.Level ==
 							MoonlitNeighborsLevel.Calm,
