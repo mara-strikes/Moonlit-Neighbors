@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using MoonlitNeighbors.Common.Ambient;
+using MoonlitNeighbors.Common.Config;
+using MoonlitNeighbors.Common.Ledger;
 using MoonlitNeighbors.Common.NPCs;
 using MoonlitNeighbors.Common.Systems;
 using Terraria;
@@ -1202,6 +1204,32 @@ namespace MoonlitNeighbors.Common.UI
 			}
 			string cleanup = InspectPreview.RoleCleanupLine(kind,
 				pendingSetting, AiPolicy.TypeSetToVanilla(e.PolicyType));
+			// Siege door choice (#134): read-only server config
+			// display. CatalogUI has no config persistence or
+			// authority path, so this text never edits anything.
+			var doorConfig = ModContent
+				.GetInstance<MoonlitNeighborsServerConfig>();
+			bool doorEnabled = doorConfig != null
+				&& doorConfig.DoorChoiceEnabled;
+			DoorChoiceSetting doorAll = doorConfig == null
+				? DoorChoiceSetting.Inherit
+				: doorConfig.DoorChoiceAll;
+			DoorChoiceSetting doorPerType = DoorChoiceSetting.Inherit;
+			if (doorConfig != null && doorConfig.DoorChoiceTypeRules != null)
+				foreach (DoorChoiceTypeRule rule in doorConfig.DoorChoiceTypeRules)
+					if (rule != null && rule.Npc != null &&
+						!rule.Npc.IsUnloaded && rule.Npc.Type == e.Type)
+					{
+						doorPerType = rule.Setting;
+						break;
+					}
+			DoorChoiceSetting doorEffective = doorConfig == null
+				? DoorChoiceSetting.Inherit
+				: doorConfig.DoorChoiceFor(e.Type);
+			string doorLine = "\nDoor choice (read-only): enabled "
+				+ (doorEnabled ? "On" : "Off") + ", all-types "
+				+ doorAll + ", type rule " + doorPerType
+				+ ", effective " + doorEffective;
 			detail.SetText(e.DisplayName + " (" + e.InternalName + ")" +
 				(e.ModName.Length > 0 ? " from " + e.ModName : " (vanilla)") +
 				"\n" + (scope == AiScope.World ? "World" : "Session")
@@ -1225,7 +1253,8 @@ namespace MoonlitNeighbors.Common.UI
 					Main.netMode == NetmodeID.SinglePlayer) +
 				(cleanup.Length > 0 ? " " + cleanup : "") +
 				pendingPreview +
-				(restriction == null ? "" : "\n" + restriction));
+				(restriction == null ? "" : "\n" + restriction) +
+				doorLine);
 			scopeButton.SetText(scope == AiScope.Session ? "Session" : "World");
 			SetSettingButtons(e.Category, restriction, explicitSetting);
 			SyncDetailCache();
