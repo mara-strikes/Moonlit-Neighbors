@@ -403,10 +403,27 @@ namespace MoonlitNeighbors.Common.NPCs
 				ResetPackAlarm();
 				return;
 			}
+			// The caller occupies one history slot but is not a responder.
+			int remaining = config.PackAlarmMaxResponders - Math.Max(0, PackAlarmResponded.Count - 1);
+			if (remaining <= 0)
+				return;
+			// Preserve the conservative truce policy, evaluated once per scan.
+			ThreatLedger ledger = ThreatLedger.Instance;
+			if (ledger != null)
+			{
+				for (int p = 0; p < Main.maxPlayers; p++)
+				{
+					Player player = Main.player[p];
+					if (player != null && player.active &&
+						ledger.Of(PackAlarmEventFaction).IsAtTruce(
+							player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
+						return;
+				}
+			}
 			int radius = config.PackAlarmRadius;
 			float radiusSq = radius * radius;
 			PackAlarmCandidates.Clear();
-			for (int i = 0; i < Main.maxNPCs && PackAlarmCandidates.Count < 64; i++)
+			for (int i = 0; i < Main.maxNPCs; i++)
 			{
 				NPC npc = Main.npc[i];
 				if (!Usable(npc))
@@ -424,33 +441,16 @@ namespace MoonlitNeighbors.Common.NPCs
 					continue;
 				if (!PackAlarmEligible(npc, config))
 					continue;
-				// Truce check against the player who triggered the alarm
-				// (we don't track which player, so skip if any truce).
-				ThreatLedger ledger = ThreatLedger.Instance;
-				if (ledger != null)
-				{
-					bool hasTruce = false;
-					for (int p = 0; p < Main.maxPlayers; p++)
-					{
-						Player player = Main.player[p];
-						if (player != null && player.active &&
-							ledger.Of(PackAlarmEventFaction).IsAtTruce(
-								player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
-						{
-							hasTruce = true;
-							break;
-						}
-					}
-					if (hasTruce)
-						continue;
-				}
 				PackAlarmCandidates.Add(npc);
 			}
 			// Sort by distance, cap at MaxResponders.
 			PackAlarmCandidates.Sort((a, b) =>
-				Vector2.DistanceSquared(a.Center, PackAlarmEventPos)
-					.CompareTo(Vector2.DistanceSquared(b.Center, PackAlarmEventPos)));
-			int maxResponders = config.PackAlarmMaxResponders;
+			{
+				int distance = Vector2.DistanceSquared(a.Center, PackAlarmEventPos)
+					.CompareTo(Vector2.DistanceSquared(b.Center, PackAlarmEventPos));
+				return distance != 0 ? distance : a.whoAmI.CompareTo(b.whoAmI);
+			});
+			int maxResponders = remaining;
 			for (int i = 0; i < PackAlarmCandidates.Count && i < maxResponders; i++)
 			{
 				NPC npc = PackAlarmCandidates[i];
