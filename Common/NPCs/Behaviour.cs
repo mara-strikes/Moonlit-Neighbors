@@ -205,16 +205,18 @@ namespace MoonlitNeighbors.Common.NPCs
 		public static long FarSteersAccepted { get; private set; }
 		public static long FarSteersDenied { get; private set; }
 
-		// Pack Alarm (#125): one alarm can rally nearby allies once.
-		// Event-scoped, not per-NPC. Expiring event ID prevents
-		// stale rallies. Caller is added to Responded immediately
-		// so it cannot recruit itself. Candidates sorted by distance,
-		// capped at config MaxResponders.
-		private static int PackAlarmEventId;
-		private static int PackAlarmEventTick;
-		private static Vector2 PackAlarmEventPos;
-		private static Faction PackAlarmEventFaction;
-		private static readonly HashSet<int> PackAlarmResponded = new HashSet<int>();
+		// Bounded local events: independent factions/regions do not overwrite
+		// each other. Repeated local signals cannot refresh an event's budget.
+		private const int MaxPackAlarmEvents = 4;
+		private sealed class LocalPackAlarm
+		{
+			public int Tick;
+			public Vector2 Position;
+			public Faction Faction;
+			public int Recruited;
+			public readonly HashSet<int> Seen = new HashSet<int>();
+		}
+		private static readonly List<LocalPackAlarm> PackAlarms = new List<LocalPackAlarm>(MaxPackAlarmEvents);
 		private static readonly List<NPC> PackAlarmCandidates = new List<NPC>(64);
 
 		public static void ResetFarCounters()
@@ -291,12 +293,15 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		private static void ResetPackAlarm()
 		{
-			PackAlarmEventId = 0;
-			PackAlarmEventTick = 0;
-			PackAlarmEventPos = Vector2.Zero;
-			PackAlarmEventFaction = Faction.None;
-			PackAlarmResponded.Clear();
+			PackAlarms.Clear();
 			PackAlarmCandidates.Clear();
+		}
+
+		private static void ExpirePackAlarms(int now, int duration)
+		{
+			for (int i = PackAlarms.Count - 1; i >= 0; i--)
+				if (now - PackAlarms[i].Tick > duration)
+					PackAlarms.RemoveAt(i);
 		}
 
 		// Both callers and responders obey the same live policy.
@@ -342,40 +347,39 @@ namespace MoonlitNeighbors.Common.NPCs
 				!npc.GetGlobalNPC<SteerGlobalNPC>().IsSteering;
 		}
 
-		// Pack Alarm (#125): tries to raise a new alarm event. The
-		// caller is added to Responded immediately so it cannot
-		// respond to its own call. A new event replaces any active
-		// one (single event at a time, event ID expires after
-		// PackAlarmDuration).
+		// Signals within one faction and half a recruitment radius coalesce.
+		// Keep the original anchor and expiry; saturation drops new events.
 		public static void TryRaisePackAlarm(NPC caller, Vector2 position)
 		{
-			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
-			if (config == null || !config.PackAlarmEnabled)
+			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
-			// Calm stops everything ambiently.
-			if (config.Level == MoonlitNeighborsLevel.Calm)
+			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
+			if (config == null || !config.PackAlarmEnabled || config.Level == MoonlitNeighborsLevel.Calm)
 				return;
 			if (!PackAlarmEligible(caller, config))
 				return;
 			Faction faction = ModCallApi.FactionFor(caller);
 			if (faction == Faction.None)
 				return;
-
-			// New event: increment ID, record position/faction/tick.
-			// Caller goes into Responded so it cannot recruit itself.
-			PackAlarmEventId++;
-			PackAlarmEventTick = (int)Main.GameUpdateCount;
-			PackAlarmEventPos = position;
-			PackAlarmEventFaction = faction;
-			PackAlarmResponded.Clear();
-			PackAlarmResponded.Add(caller.whoAmI);
-			PackAlarmCandidates.Clear();
+			int now = (int)Main.GameUpdateCount;
+			ExpirePackAlarms(now, config.PackAlarmDuration);
+			float mergeRadius = config.PackAlarmRadius * 0.5f;
+			foreach (var alarm in PackAlarms)
+			{
+				if (alarm.Faction == faction &&
+					Vector2.DistanceSquared(alarm.Position, position) <= mergeRadius * mergeRadius)
+				{
+					alarm.Seen.Add(caller.whoAmI);
+					return;
+				}
+			}
+			if (PackAlarms.Count >= MaxPackAlarmEvents)
+				return;
+			var created = new LocalPackAlarm { Tick = now, Position = position, Faction = faction };
+			created.Seen.Add(caller.whoAmI);
+			PackAlarms.Add(created);
 		}
 
-		// Pack Alarm (#125): runs every 60 ticks. If an event is
-		// active and not expired, collect eligible nearby allies of
-		// the same faction, sort by distance, cap at MaxResponders,
-		// and steer them to investigate the alarm position.
 		private static void PackAlarm()
 		{
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
@@ -384,16 +388,14 @@ namespace MoonlitNeighbors.Common.NPCs
 				ResetPackAlarm();
 				return;
 			}
-			if (PackAlarmEventId == 0)
-				return; // no active event
-			int now = (int)Main.GameUpdateCount;
-			if (now - PackAlarmEventTick > config.PackAlarmDuration)
-			{
-				ResetPackAlarm();
-				return;
-			}
-			// The caller occupies one history slot but is not a responder.
-			int remaining = config.PackAlarmMaxResponders - Math.Max(0, PackAlarmResponded.Count - 1);
+			ExpirePackAlarms((int)Main.GameUpdateCount, config.PackAlarmDuration);
+			foreach (var alarm in PackAlarms)
+				RecruitPackAlarm(alarm, config);
+		}
+
+		private static void RecruitPackAlarm(LocalPackAlarm alarm, MoonlitNeighborsServerConfig config)
+		{
+			int remaining = config.PackAlarmMaxResponders - alarm.Recruited;
 			if (remaining <= 0)
 				return;
 			// Preserve the conservative truce policy, evaluated once per scan.
@@ -404,7 +406,7 @@ namespace MoonlitNeighbors.Common.NPCs
 				{
 					Player player = Main.player[p];
 					if (player != null && player.active &&
-						ledger.Of(PackAlarmEventFaction).IsAtTruce(
+						ledger.Of(alarm.Faction).IsAtTruce(
 							player.GetModPlayer<MoonlitNeighborsPlayer>().PlayerKey))
 						return;
 				}
@@ -417,16 +419,16 @@ namespace MoonlitNeighbors.Common.NPCs
 				NPC npc = Main.npc[i];
 				if (!Usable(npc))
 					continue;
-				if (PackAlarmResponded.Contains(npc.whoAmI))
+				if (alarm.Seen.Contains(npc.whoAmI))
 					continue; // already responded (includes caller)
 				// Same faction check.
 				Faction npcFaction = npc.GetGlobalNPC<RaidNPC>().IsRaid
 					? npc.GetGlobalNPC<RaidNPC>().Faction
 					: ModCallApi.FactionFor(npc);
-				if (npcFaction != PackAlarmEventFaction)
+				if (npcFaction != alarm.Faction)
 					continue;
 				// Distance check.
-				if (Vector2.DistanceSquared(npc.Center, PackAlarmEventPos) > radiusSq)
+				if (Vector2.DistanceSquared(npc.Center, alarm.Position) > radiusSq)
 					continue;
 				if (!PackAlarmEligible(npc, config))
 					continue;
@@ -435,19 +437,20 @@ namespace MoonlitNeighbors.Common.NPCs
 			// Sort by distance, cap at MaxResponders.
 			PackAlarmCandidates.Sort((a, b) =>
 			{
-				int distance = Vector2.DistanceSquared(a.Center, PackAlarmEventPos)
-					.CompareTo(Vector2.DistanceSquared(b.Center, PackAlarmEventPos));
+				int distance = Vector2.DistanceSquared(a.Center, alarm.Position)
+					.CompareTo(Vector2.DistanceSquared(b.Center, alarm.Position));
 				return distance != 0 ? distance : a.whoAmI.CompareTo(b.whoAmI);
 			});
 			int maxResponders = remaining;
 			for (int i = 0; i < PackAlarmCandidates.Count && i < maxResponders; i++)
 			{
 				NPC npc = PackAlarmCandidates[i];
-				PackAlarmResponded.Add(npc.whoAmI);
+				alarm.Seen.Add(npc.whoAmI);
+				alarm.Recruited++;
 				// Steer toward alarm position at Normal priority.
 				// Duration: think interval + 5, range: 120f hold.
 				SteerGlobalNPC.SetSteer(npc, SteerMode.HoldRange,
-					PackAlarmEventPos, 0.22f, 65, 120f,
+					alarm.Position, 0.22f, 65, 120f,
 					SteerPriority.Normal, SteerOwner.Behaviour);
 			}
 		}
