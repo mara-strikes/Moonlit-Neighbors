@@ -205,6 +205,14 @@ Mods: {
 					Label: Scent strength
 					Tooltip: How strongly scent bends enemy movement. 1 is normal, 0.5 is subtle, 2 is theatrical. Optional experimental; only matters while scent trails are on.
 				}
+				ScentTrailEnabled: {
+					Label: Scent trail
+					Tooltip: Recent path traffic; fades quickly (30s half-life). Turns off scent-only behaviours (no new trail deposits). Optional experimental; on by default.
+				}
+				ScentTerritoryEnabled: {
+					Label: Territory claim
+					Tooltip: Slow-fading claimed-ground markers (15min half-life). Turns off scent-only behaviours (no new territory deposits). Optional experimental; on by default.
+				}
 				HearingEnabled: {
 					Label: Hearing
 					Tooltip: Enemies that have not seen you still hear nearby noise. Gunfire, mining and loud swings draw them to the neighbourhood of the sound, where they stop and look around. They learn nothing exact: no position, no target, and walls and rain muffle the sound. Dumb enemies ignore noise. Optional experimental, on by default; off leaves the core enemy AI game intact.

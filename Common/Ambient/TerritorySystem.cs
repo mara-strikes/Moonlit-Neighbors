@@ -224,6 +224,9 @@ namespace MoonlitNeighbors.Common.Ambient
 				_home = npc.Center;
 				_state = TerritoryState.Claimed;
 				_outsideTicks = 0;
+				// Mark claimed ground with a territory scent marker
+				// so other creatures read this as held ground (#336).
+				Scent.DepositTerritory(npc.Center, 1f);
 				return;
 			}
 

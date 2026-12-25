@@ -516,6 +516,18 @@ namespace MoonlitNeighbors.Common.Config
 		[DefaultValue(true)]
 		public bool ScentEnabled;
 
+		// Trail channel (#336): recent path traffic, quick-fading.
+		// Independently optional and ON by default; off leaves scent
+		// at Death/Danger/Food/Town only.
+		[DefaultValue(true)]
+		public bool ScentTrailEnabled;
+
+		// Territory channel (#336): claimed-ground markers, slow-fading.
+		// Independently optional and ON by default; off leaves scent
+		// at Death/Danger/Food/Town/Trail only.
+		[DefaultValue(true)]
+		public bool ScentTerritoryEnabled;
+
 		[Range(0f, 2f)]
 		[Increment(0.05f)]
 		[Slider]
