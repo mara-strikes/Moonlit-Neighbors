@@ -850,6 +850,14 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// Scripted-phase yield (#174): no new perception
+			// verdict, taste or idle-light decision while the
+			// source mod owns this instance. The cached verdict
+			// goes stale during the pause, so resume re-checks
+			// fresh eligibility instead of acting on a sighting
+			// recorded mid-phase.
+			if (SteerGlobalNPC.IsYielded(npc))
+				return;
 			int now = (int)Main.GameUpdateCount;
 			// Perception think every 15 ticks (verdict freshness
 			// for the every-tick homing damp); taste below runs
