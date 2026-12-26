@@ -87,6 +87,8 @@ namespace MoonlitNeighbors.Common.Debug
 		private static bool DoorstepMode => Environment.GetEnvironmentVariable("HYSTEST_DOORSTEP") == "1";
 		private static bool GrazeMode => Environment.GetEnvironmentVariable("HYSTEST_GRAZE") == "1";
 		private static bool PetOutingMode => Environment.GetEnvironmentVariable("HYSTEST_PETOUTING") == "1";
+		private static bool BestiaryIndexMode =>
+			Environment.GetEnvironmentVariable("HYSTEST_BESTIARYINDEX") == "1";
 		// Enabled gate: true if any HYSTEST_* mode is set, false for no-flag path.
 		private static bool RaidGateMode => Environment.GetEnvironmentVariable("HYSTEST_RAID_GATE") is "1" or "night";
 		private static bool raidGateRan;
@@ -98,7 +100,7 @@ namespace MoonlitNeighbors.Common.Debug
 			HearingMode || MiningNoiseMode || IdleLightMode || PressureMode || WoundMode || LastStandMode || StrikeExitMode || ChargeMissMode || RushGapMode || PhaseYieldMode || StillnessMode ||
 			WatchExpiryMode || WatchFacingMode || CatalogResetMode ||
 			SearchInputMode || DoorChoiceMode || EventWeightMode || LiveTrialMode ||
-			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode || GrazeMode || PetOutingMode ||
+			BrowserPerfMode || WinningRuleMode || CatalogStartMode || DoorstepMode || GrazeMode || PetOutingMode || BestiaryIndexMode ||
 			SoakStage.Length > 0;
 		// Earned-progression state machine (#64): natural ticking
 		// with SeatBot player, clock accelerated x60 (disclosed rig
@@ -2765,6 +2767,175 @@ namespace MoonlitNeighbors.Common.Debug
 				Log("SEARCHINPUTFIXTURE EXCEPTION: " + e);
 			}
 			Log($"SEARCHINPUTFIXTURE DONE pass={pass} fail={fail}");
+		}
+
+		// #335 bestiary controls slice 1: fixture metadata
+		// index + search/filter, no UI. Drives the pure
+		// module through the named cases -- search by
+		// display/internal/mod, each category and source
+		// filter, undiscovered default vs explicit,
+		// same-name different-mod, empty result, a
+		// 1,000-row synthetic set, and the refilter cache
+		// (identical filter reuses, changed query or
+		// replaced entries rescan).
+		private static void RunBestiaryIndexFixtures()
+		{
+			int pass = 0, fail = 0;
+			void Check(string name, bool ok)
+			{
+				if (ok) { pass++; Log($"BESTIARYINDEXFIXTURE PASS {name}"); }
+				else { fail++; Log($"BESTIARYINDEXFIXTURE FAIL {name}"); }
+			}
+			try
+			{
+				var rows = new[]
+				{
+					new BestiaryMetadataEntry("Squélette", "Skeleton",
+						"", CreatureCategory.Hostile, true,
+						"Calm", "World default"),
+					new BestiaryMetadataEntry("Guide", "Guide",
+						"", CreatureCategory.Town, true,
+						"Friendly", "Town default"),
+					new BestiaryMetadataEntry("Bunny", "Bunny",
+						"", CreatureCategory.Critter, true,
+						"Friendly", "Critter default"),
+					new BestiaryMetadataEntry("Bunny", "MoonBunny",
+						"MoonlitNeighbors", CreatureCategory.Critter,
+						true, "Friendly", "Critter default"),
+					new BestiaryMetadataEntry("Bunny", "OtherBunny",
+						"OtherMod", CreatureCategory.Hostile, true,
+						"Calm", "Group: beasts"),
+					new BestiaryMetadataEntry("Hidden Horror",
+						"HiddenHorror", "OtherMod",
+						CreatureCategory.Hostile, false,
+						"Calm", "World default"),
+				};
+				var index = new BestiaryMetadataIndex(rows);
+				var results = new System.Collections.Generic.List<int>();
+				bool Run(string query, CreatureCategory category,
+					string mod, bool undiscovered) =>
+					index.Filter(new BestiaryFilter(query, category,
+						mod, undiscovered), results);
+				string Idx() => string.Join(",", results);
+
+				// Search by each field, case-insensitive;
+				// accents fold like the catalog search.
+				Run("squelette", CreatureCategory.None, null, false);
+				Check("search-display-name", Idx() == "0");
+				Run("MOONBUNNY", CreatureCategory.None, null, false);
+				Check("search-internal-name", Idx() == "3");
+				Run("othermod", CreatureCategory.None, null, false);
+				Check("search-mod-name", Idx() == "4");
+				Run("bunny othermod", CreatureCategory.None, null, false);
+				Check("search-token-and", Idx() == "4");
+
+				// Each category filter.
+				Run("", CreatureCategory.Hostile, null, false);
+				Check("filter-hostile", Idx() == "0,4");
+				Run("", CreatureCategory.Town, null, false);
+				Check("filter-town", Idx() == "1");
+				Run("", CreatureCategory.Critter, null, false);
+				Check("filter-critter", Idx() == "2,3");
+
+				// Source-mod filter: vanilla, one mod, and
+				// same display name from different mods
+				// stays distinct rows.
+				Run("bunny", CreatureCategory.None, "", false);
+				Check("filter-vanilla-source", Idx() == "2");
+				Run("bunny", CreatureCategory.None, null, false);
+				Check("same-name-different-mod-distinct",
+					Idx() == "2,3,4" &&
+					index.EntryAt(3).ModName !=
+						index.EntryAt(4).ModName);
+				Run("bunny", CreatureCategory.None, "OtherMod", false);
+				Check("filter-source-mod", Idx() == "4");
+				Check("source-mods-listed",
+					string.Join(",", index.SourceMods) ==
+						",MoonlitNeighbors,OtherMod");
+
+				// Undiscovered: excluded by default,
+				// included only when explicitly requested.
+				Run("hidden", CreatureCategory.None, null, false);
+				Check("undiscovered-excluded-by-default",
+					results.Count == 0);
+				Run("hidden", CreatureCategory.None, null, true);
+				Check("undiscovered-explicit", Idx() == "5");
+				Run("", CreatureCategory.None, null, false);
+				Check("default-excludes-undiscovered",
+					Idx() == "0,1,2,3,4");
+
+				// Empty result is a result, not an error.
+				Run("no-such-creature", CreatureCategory.None,
+					null, true);
+				Check("empty-result", results.Count == 0);
+
+				// Effective/inherited text rides along
+				// untouched for the later panel slice.
+				Check("setting-text-carried",
+					index.EntryAt(4).EffectiveSettingText ==
+						"Calm" &&
+					index.EntryAt(4).InheritedSourceText ==
+						"Group: beasts");
+
+				// Refilter cache: identical query/filters/
+				// entries reuse; a changed query rescans;
+				// replaced entries rescan even for the
+				// identical filter.
+				bool first = Run("bunny", CreatureCategory.None,
+					null, false);
+				bool again = Run("bunny", CreatureCategory.None,
+					null, false);
+				Check("identical-filter-reuses-cache",
+					first && !again && Idx() == "2,3,4");
+				bool changed = Run("guide",
+					CreatureCategory.None, null, false);
+				Check("changed-query-rescans",
+					changed && Idx() == "1");
+				int revision = index.Revision;
+				index.ReplaceEntries(rows);
+				bool replaced = Run("guide",
+					CreatureCategory.None, null, false);
+				Check("replaced-entries-rescan",
+					replaced && Idx() == "1" &&
+					index.Revision == revision + 1);
+
+				// 1,000-row synthetic set: search, filter
+				// and undiscovered counts stay exact.
+				var big = new BestiaryMetadataEntry[1000];
+				for (int i = 0; i < big.Length; i++)
+				{
+					big[i] = new BestiaryMetadataEntry(
+						"Creature " + i, "Creature" + i,
+						"Mod" + (i % 10),
+						i % 3 == 0 ? CreatureCategory.Hostile :
+						i % 3 == 1 ? CreatureCategory.Town :
+							CreatureCategory.Critter,
+						i % 5 != 0, "Calm", "World default");
+				}
+				var bigIndex = new BestiaryMetadataIndex(big);
+				bigIndex.Filter(new BestiaryFilter("",
+					CreatureCategory.None, null, false), results);
+				Check("synthetic-1000-discovered-count",
+					results.Count == 800);
+				bigIndex.Filter(new BestiaryFilter("",
+					CreatureCategory.Hostile, null, true), results);
+				Check("synthetic-1000-hostile-count",
+					results.Count == 334);
+				bigIndex.Filter(new BestiaryFilter("creature999",
+					CreatureCategory.None, null, true), results);
+				Check("synthetic-1000-search-one",
+					results.Count == 1 && results[0] == 999);
+				bigIndex.Filter(new BestiaryFilter("",
+					CreatureCategory.None, "mod3", true), results);
+				Check("synthetic-1000-source-count",
+					results.Count == 100);
+			}
+			catch (Exception e)
+			{
+				fail++;
+				Log("BESTIARYINDEXFIXTURE EXCEPTION: " + e);
+			}
+			Log($"BESTIARYINDEXFIXTURE DONE pass={pass} fail={fail}");
 		}
 
 		// #102 browser performance: drive the pure refresh
@@ -7761,6 +7932,7 @@ namespace MoonlitNeighbors.Common.Debug
 			if (DoorstepMode) { RunDoorstepFixtures(); return; }
 			if (GrazeMode) { RunGrazeFixtures(); return; }
 			if (PetOutingMode) { RunPetOutingFixtures(); return; }
+			if (BestiaryIndexMode) { RunBestiaryIndexFixtures(); return; }
 			if (FarMode) { RunFar(); return; }
 			if (RetreatMode) { RunRetreat(); return; }
 			if (EarnedMode) { RunEarnedSetup(); return; }
