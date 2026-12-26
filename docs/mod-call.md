@@ -142,7 +142,9 @@ if (ModLoader.TryGetMod("MoonlitNeighbors", out var moonlit))
 
 The duration is 1–600 simulation ticks. Another request extends the
 deadline only if it ends later. Pass 0 to release early. A successful
-request discards pending steering. The next normal decision uses current
+request discards pending steering. Perception, morale, hunger, hearing
+and scent decisions for that instance also pause, so nothing recorded
+mid-phase steers the resume. The next normal decision uses current
 eligibility, including Vanilla and permanent OptOut. A sibling of the
 same type keeps its own behavior. No registration or state is saved by
 this call. A stale instance, client request or unsupported duration
