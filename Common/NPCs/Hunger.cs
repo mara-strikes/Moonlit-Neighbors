@@ -220,6 +220,15 @@ namespace MoonlitNeighbors.Common.NPCs
 			// (*7). First think seeds the clock without a jump.
 			if ((now + npc.whoAmI * 3) % 30 != 0)
 				return;
+			// Scripted-phase yield (#174): hunger does not
+			// advance during the pause. The think clock is
+			// still stamped, so resume does not apply the
+			// whole yielded window as one hunger jump.
+			if (SteerGlobalNPC.IsYielded(npc))
+			{
+				lastThinkTick = now;
+				return;
+			}
 			if (!Hunger.Enabled || !npc.active || npc.life <= 0)
 				return;
 			var config = ModContent.GetInstance<MoonlitNeighborsServerConfig>();
