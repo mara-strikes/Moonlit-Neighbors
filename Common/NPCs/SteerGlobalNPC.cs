@@ -424,6 +424,13 @@ namespace MoonlitNeighbors.Common.NPCs
 					return;
 			}
 
+			// Coarse sensory anchors are legitimate even without visual contact.
+			// Damp vanilla homing before their bounded bias, not the bias itself.
+			bool investigation = mode == SteerMode.BiasToward &&
+				(owner == SteerOwner.Hearing || owner == SteerOwner.Scent);
+			if (investigation)
+				Perception.DampVanillaHoming(npc);
+
 			// Capped bias: nudge velocity toward desired, never set it.
 			Vector2 delta = (desired - npc.velocity) * weight * 0.10f;
 			if (traits.Movement == MovementFamily.Ground)
@@ -457,7 +464,8 @@ namespace MoonlitNeighbors.Common.NPCs
 			// toward an unperceived player does not survive
 			// the tick either. Flee/away velocity is untouched
 			// (damp only removes toward-player component).
-			Perception.DampVanillaHoming(npc);
+			if (!investigation)
+				Perception.DampVanillaHoming(npc);
 
 			// Face travel direction for ground humanoids so fleeing
 			// does not moonwalk. Direction only, never ai[].
