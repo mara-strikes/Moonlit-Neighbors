@@ -405,6 +405,14 @@ namespace MoonlitNeighbors.Common.NPCs
 		{
 			if (Main.netMode == NetmodeID.MultiplayerClient)
 				return;
+			// Scripted-phase yield (#174): no new flee roll,
+			// cower or morale decay decision while the source
+			// mod owns this instance. A flee already in flight
+			// keeps its absolute expiry; the expiry/cooldown
+			// bookkeeping below runs on the first tick after
+			// the yield ends, not mid-phase.
+			if (SteerGlobalNPC.IsYielded(npc))
+				return;
 
 			int now = (int)Main.GameUpdateCount;
 			UpdateCower(npc, now);
