@@ -134,8 +134,10 @@ namespace MoonlitNeighbors.Common.NPCs
 		// new steer lands, PostAI applies no bias or homing
 		// damp, and the targeting/ecology gates that read
 		// IsYielded (BehaviourSystem.Usable, RaidSystem,
-		// Defence, Appetite, PreyMatrix, ProbeSystem) make
-		// no new decisions for this instance. A same-type
+		// Defence, Appetite, PreyMatrix, ProbeSystem, and
+		// the Affinities/Morale/Hunger/Hearing/Scent
+		// PostAI thinks) make no new decisions for this
+		// instance. A same-type
 		// sibling keeps its own state; slot reuse resets
 		// it (ResetState). Resume after expiry goes through
 		// the ordinary fresh-eligibility gates, so a
