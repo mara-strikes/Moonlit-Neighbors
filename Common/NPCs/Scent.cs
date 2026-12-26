@@ -499,6 +499,11 @@ namespace MoonlitNeighbors.Common.NPCs
 
 		private void Think(NPC npc, int now)
 		{
+			// Scripted-phase yield (#174): no scent decision
+			// or deposit from this instance while the source
+			// mod owns it.
+			if (SteerGlobalNPC.IsYielded(npc))
+				return;
 			// 30-tick think, phase offset from affinities (15-tick,
 			// *7) so the two ambient layers do not stack frames.
 			if (!Enabled || !npc.active || npc.life <= 0)

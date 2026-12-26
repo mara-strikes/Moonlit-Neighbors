@@ -247,6 +247,11 @@ namespace MoonlitNeighbors.Common.NPCs
 		private void Think(NPC npc, int now)
 		{
 			if (!npc.active || npc.life <= 0) return;
+			// Scripted-phase yield (#174): no hearing decision
+			// while the source mod owns this instance (the
+			// steer would be refused anyway; do not spend the
+			// think or consume the noise read mid-phase).
+			if (SteerGlobalNPC.IsYielded(npc)) return;
 			if (!Enabled || Hearing.Count == 0)
 			{
 				// Disabled (or world cleared): owned steer clears

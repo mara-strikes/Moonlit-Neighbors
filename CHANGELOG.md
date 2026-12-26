@@ -7,6 +7,12 @@ release says otherwise.
 
 ## Unreleased
 
+- Compatibility (#174): a `PhaseYieldV1` scripted-phase suspension now
+  also pauses perception, morale, hunger, hearing and scent decisions
+  for the yielded instance, not just steering/targeting gates; the
+  cached perception verdict goes stale during the pause so resume
+  re-checks fresh eligibility.
+
 - Tactics tuning (#120): repositioning now triggers on damage
   taken from one attacker inside a 1 second window instead of
   one hit (Instinct 10% of max life, Cunning/Tactician 6%,
